@@ -124,6 +124,8 @@ static int key_from_name(const char *name)
     if (strcmp(name, "right") == 0) return MOS_KEY_RIGHT;
     if (strcmp(name, "ok") == 0) return MOS_KEY_OK;
     if (strcmp(name, "back") == 0) return MOS_KEY_BACK;
+    if (strcmp(name, "softleft") == 0) return MOS_KEY_SOFT_LEFT;
+    if (strcmp(name, "softright") == 0) return MOS_KEY_SOFT_RIGHT;
     return MOS_KEY_NONE;
 }
 

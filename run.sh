@@ -4,7 +4,8 @@
 #   ./run.sh                     launcher + build/games.img
 #   ./run.sh --class game.class  run one class file directly
 #
-# Keys: arrows move, Enter/Space = OK, Backspace/Esc = BACK, 0-9 * # = keypad.
+# Keys: arrows move, Enter/Space = OK, Backspace/Esc = BACK, 0-9 * # = keypad,
+#       F1 = left softkey (Options), F2 = right softkey.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"

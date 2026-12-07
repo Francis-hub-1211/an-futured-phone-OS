@@ -1,8 +1,9 @@
 /* MasstelOS - home screen / game launcher UI.
  *
  * Pure drawing + input state, no platform calls, so tests can drive it and dump
- * frames. The visual language: dark navy shell, teal header, amber selection bar,
- * 5x7 caps type. Designed for 240x320 at scale 1 and 2.
+ * frames. The visual language: dark navy shell, S60 title band, 5x7 caps type,
+ * a frame around the focused grid item (S60 p.32) and a filled bar for the
+ * focused row of the Options list. Designed for 240x320 at scale 1 and 2.
  */
 #ifndef MOS_LAUNCHER_H
 #define MOS_LAUNCHER_H
@@ -23,7 +24,13 @@ typedef struct {
     u32 blob_size[MOS_LAUNCHER_MAX_GAMES];
     int count;
     int selected;
+    /* First item of the top visible row, so it is always a multiple of
+     * MOS_LAUNCHER_COLS: the grid scrolls, it does not page (S60 p.34). */
     int top;
+    /* Options pop-up list (S60 p.37) and its modal info panel. */
+    int menu_open;
+    int menu_index;
+    int info_open;
 } mos_launcher;
 
 enum {

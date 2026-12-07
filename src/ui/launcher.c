@@ -9,13 +9,14 @@
  *
  *   0    status bar: signal bars, battery
  *   16   title: application icon + "GAMES", white with a drop shadow
- *   50   a 3x3 icon grid (one page = 9 applications), label under each icon
- *   ...  page chevrons and soft keys, white on the wallpaper
+ *   50   a 3x3 icon grid, label under each icon, scrollbar when it overflows
+ *   ...  soft keys "Options" / "Exit", the Options pop-up list and the info panel
  *
- * Colours and proportions follow real S60 3rd Edition screenshots: dark blue
- * themed wallpaper, icons in a light tile, the selected cell drawn as a pale
- * translucent block behind the icon, soft-key labels at the bottom. No Nokia
- * image or font is bundled - icons are drawn from primitives.
+ * Layout follows the Nokia S60 UI Style Guide v1.2 (see docs/S60_UI_CHECKLIST.md):
+ * a grid item in focus is drawn as a FRAME over the item (p.32, Figure 23b), a
+ * list item in focus as a filled bar (Figure 23a); browsing goes down a column
+ * and wraps to the next column (p.35); empty cells are never focused (p.34).
+ * No Nokia image or font is bundled - icons are drawn from primitives.
  */
 #define STATUS_H 16
 #define TITLE_H 30
@@ -26,21 +27,97 @@
 #define FOOTER_H 24
 #define LABEL_MAX 12
 
-static int page_of(int index)
+/* Options pop-up list (S60 p.37). */
+#define MENU_ITEMS 3
+
+static const char *const k_menu_items[MENU_ITEMS] = {"Play", "Game info", "Back"};
+
+/* ------------------------------------------------------------- navigation -- */
+
+/* Items fill the grid left-to-right, then top-to-bottom (S60 p.34, Figure 25),
+ * so the item index doubles as its row-major position. */
+static int rows_total(const mos_launcher *ui)
 {
-    return (index / MOS_LAUNCHER_PAGE) * MOS_LAUNCHER_PAGE;
+    return (ui->count + MOS_LAUNCHER_COLS - 1) / MOS_LAUNCHER_COLS;
 }
 
-static void clamp_top(mos_launcher *ui)
+/* Top-most and bottom-most filled item of a column, or -1 when it is empty. */
+static int top_of_col(const mos_launcher *ui, int col)
 {
-    int top = page_of(ui->selected);
-    if (top > ui->count - 1 && ui->count > 0) {
-        top = page_of(ui->count - 1);
+    const int rows = rows_total(ui);
+    for (int r = 0; r < rows; r++) {
+        const int index = r * MOS_LAUNCHER_COLS + col;
+        if (index < ui->count) {
+            return index;
+        }
     }
-    if (top < 0) {
-        top = 0;
+    return -1;
+}
+
+static int bottom_of_col(const mos_launcher *ui, int col)
+{
+    const int rows = rows_total(ui);
+    int best = -1;
+    for (int r = 0; r < rows; r++) {
+        const int index = r * MOS_LAUNCHER_COLS + col;
+        if (index < ui->count) {
+            best = index;
+        }
     }
-    ui->top = top;
+    return best;
+}
+
+/* Down from the bottom of a column moves to the item at the top of the next
+ * column, and the last column loops back to the first (S60 p.35). */
+static int move_down(const mos_launcher *ui)
+{
+    const int col = ui->selected % MOS_LAUNCHER_COLS;
+    const int next = ui->selected + MOS_LAUNCHER_COLS;
+    if (next < ui->count) {
+        return next;
+    }
+    for (int k = 1; k <= MOS_LAUNCHER_COLS; k++) {
+        const int candidate = top_of_col(ui, (col + k) % MOS_LAUNCHER_COLS);
+        if (candidate >= 0) {
+            return candidate;
+        }
+    }
+    return ui->selected;
+}
+
+/* Mirror image: up from the top of a column goes to the bottom of the previous
+ * column, and the first column loops back to the last. */
+static int move_up(const mos_launcher *ui)
+{
+    const int col = ui->selected % MOS_LAUNCHER_COLS;
+    const int prev = ui->selected - MOS_LAUNCHER_COLS;
+    if (prev >= 0) {
+        return prev;
+    }
+    for (int k = 1; k <= MOS_LAUNCHER_COLS; k++) {
+        const int candidate = bottom_of_col(ui, (col - k + MOS_LAUNCHER_COLS) % MOS_LAUNCHER_COLS);
+        if (candidate >= 0) {
+            return candidate;
+        }
+    }
+    return ui->selected;
+}
+
+/* The grid scrolls only when the item coming into focus is not fully visible
+ * (S60 p.35); `top` is always the first item of a row. */
+static void ensure_visible(mos_launcher *ui)
+{
+    const int row = ui->selected / MOS_LAUNCHER_COLS;
+    int top_row = ui->top / MOS_LAUNCHER_COLS;
+    if (row < top_row) {
+        top_row = row;
+    } else if (row > top_row + MOS_LAUNCHER_ROWS - 1) {
+        top_row = row - (MOS_LAUNCHER_ROWS - 1);
+    }
+    if (top_row < 0) {
+        top_row = 0;
+    }
+    ui->top = top_row * MOS_LAUNCHER_COLS;
 }
 
 void mos_ui_init(mos_launcher *ui)
@@ -53,6 +130,9 @@ void mos_ui_set_games(mos_launcher *ui, const mos_image *img)
     ui->count = 0;
     ui->selected = 0;
     ui->top = 0;
+    ui->menu_open = 0;
+    ui->menu_index = 0;
+    ui->info_open = 0;
 
     if (img == MOS_NULL || !img->valid) {
         return;
@@ -201,8 +281,11 @@ static void draw_cell(const mos_fb *fb, const mos_launcher *ui, int cell_x, int 
     const int cell_w = fb->width / MOS_LAUNCHER_COLS;
 
     if (is_sel) {
-        mos_fb_fill(fb, cell_x + 3, cell_y + 2, cell_w - 6, CELL_H - 6, MOS_COL_SEL);
+        /* S60 p.32, Figure 23b: a grid item in focus gets a frame over it, not a
+         * filled bar - the bar is the list highlight. Two rings keep the frame
+         * readable on both the wallpaper and the bright icon. */
         mos_fb_frame(fb, cell_x + 3, cell_y + 2, cell_w - 6, CELL_H - 6, MOS_COL_SEL_EDGE);
+        mos_fb_frame(fb, cell_x + 4, cell_y + 3, cell_w - 8, CELL_H - 8, MOS_COL_SEL_EDGE);
     }
 
     const int icon_x = cell_x + (cell_w - ICON_SIZE) / 2;
@@ -214,33 +297,44 @@ static void draw_cell(const mos_fb *fb, const mos_launcher *ui, int cell_x, int 
     text_centered(fb, cell_x + cell_w / 2, icon_y + ICON_SIZE + 5, label, MOS_COL_TEXT, 1);
 }
 
-static void draw_page_hint(const mos_fb *fb, const mos_launcher *ui)
+/* S60 scrolls a grid vertically instead of paging it (p.34) and shows a
+ * scrollbar on the right edge while there is more than one screen of items. */
+static void draw_scrollbar(const mos_fb *fb, const mos_launcher *ui)
 {
     if (ui->count <= MOS_LAUNCHER_PAGE) {
         return;
     }
-    /* S60 shows a small up/down pair in the middle of the soft-key bar when the
-     * menu has more than one page. */
-    const int cx = fb->width / 2;
-    const int y = fb->height - 15;
-    for (int i = 0; i < 3; i++) {
-        const int w = 7 - i * 2;
-        mos_fb_fill(fb, cx - w / 2, y + i * 2, w, 1, MOS_COL_TEXT_DIM);
-        mos_fb_fill(fb, cx - w / 2, y + 12 - i * 2, w, 1, MOS_COL_TEXT_DIM);
+    const int track_x = fb->width - 4;
+    const int track_y = GRID_TOP;
+    const int track_h = MOS_LAUNCHER_ROWS * CELL_H;
+    const int rows = rows_total(ui);
+    int thumb_h = track_h * MOS_LAUNCHER_ROWS / rows;
+    if (thumb_h < 12) {
+        thumb_h = 12;
     }
-    char pages[16];
-    mos_snprintf(pages, sizeof(pages), "%d/%d", ui->top / MOS_LAUNCHER_PAGE + 1,
-                 (ui->count + MOS_LAUNCHER_PAGE - 1) / MOS_LAUNCHER_PAGE);
-    mos_fb_text(fb, cx + 8, y + 5, pages, MOS_COL_TEXT_FAINT, 1);
+    if (thumb_h > track_h) {
+        thumb_h = track_h;
+    }
+    int thumb_y = track_y;
+    const int max_row = rows - MOS_LAUNCHER_ROWS;
+    if (max_row > 0) {
+        thumb_y += (track_h - thumb_h) * (ui->top / MOS_LAUNCHER_COLS) / max_row;
+    }
+    mos_fb_fill(fb, track_x, track_y, 2, track_h, MOS_COL_TEXT_FAINT);
+    mos_fb_fill(fb, track_x - 1, thumb_y, 4, thumb_h, MOS_COL_SEL_EDGE);
 }
 
 static void draw_softkeys(const mos_fb *fb, const mos_launcher *ui)
 {
     const int y = fb->height - FOOTER_H + 7;
     const int half = fb->width / 2;
-    text_shadow(fb, (half - mos_fb_text_width("PLAY", 1)) / 2, y, "PLAY", MOS_COL_TEXT, 1);
-    text_shadow(fb, half + (half - mos_fb_text_width("EXIT", 1)) / 2, y, "EXIT", MOS_COL_TEXT, 1);
+    /* S60 application shell: the left soft key opens Options, the right one
+     * exits (p.82, Figure 91). */
+    const char *left = "Options";
+    const char *right = "Exit";
     (void)ui;
+    text_shadow(fb, (half - mos_fb_text_width(left, 1)) / 2, y, left, MOS_COL_TEXT, 1);
+    text_shadow(fb, half + (half - mos_fb_text_width(right, 1)) / 2, y, right, MOS_COL_TEXT, 1);
 }
 
 static void draw_empty_state(const mos_fb *fb)
@@ -258,6 +352,51 @@ static void draw_empty_state(const mos_fb *fb)
     text_centered(fb, cx, card_y + 70, "NO GAMES", MOS_COL_TEXT, 2);
     text_centered(fb, cx, card_y + 92, "LOADED", MOS_COL_TEXT_DIM, 2);
     text_centered(fb, cx, card_y + 124, "PUSH GAMES.IMG OVER USB", MOS_COL_TEXT_FAINT, 1);
+}
+
+/* Options pop-up list. The focused row is a filled bar, which is exactly the
+ * list highlight from S60 p.32, Figure 23a. */
+static void draw_options_menu(const mos_fb *fb, const mos_launcher *ui)
+{
+    const int w = 136;
+    const int row_h = 17;
+    const int h = MENU_ITEMS * row_h + 4;
+    const int x = 4;
+    const int y = fb->height - FOOTER_H - h - 2;
+
+    mos_fb_fill(fb, x, y, w, h, MOS_COL_PANEL);
+    mos_fb_frame(fb, x, y, w, h, MOS_COL_PANEL_EDGE);
+    for (int i = 0; i < MENU_ITEMS; i++) {
+        const int ry = y + 2 + i * row_h;
+        if (i == ui->menu_index) {
+            mos_fb_fill(fb, x + 2, ry, w - 4, row_h - 1, MOS_COL_SEL);
+            mos_fb_text(fb, x + 7, ry + 5, k_menu_items[i], MOS_COL_STATUS, 1);
+        } else {
+            mos_fb_text(fb, x + 7, ry + 5, k_menu_items[i], MOS_COL_TEXT, 1);
+        }
+    }
+}
+
+/* Modal panel with the focused entry's name and blob size. */
+static void draw_info_panel(const mos_fb *fb, const mos_launcher *ui)
+{
+    const int w = 190;
+    const int h = 96;
+    const int x = (fb->width - w) / 2;
+    const int y = 96;
+
+    mos_fb_fill(fb, x, y, w, h, MOS_COL_PANEL);
+    mos_fb_frame(fb, x, y, w, h, MOS_COL_SEL_EDGE);
+    text_centered(fb, fb->width / 2, y + 10, "GAME INFO", MOS_COL_TEXT_DIM, 1);
+
+    char name[LABEL_MAX + 1];
+    truncate_label(name, ui->names[ui->selected]);
+    text_centered(fb, fb->width / 2, y + 30, name, MOS_COL_TEXT, 2);
+
+    char size[32];
+    mos_snprintf(size, sizeof(size), "%u BYTES", (unsigned)ui->blob_size[ui->selected]);
+    text_centered(fb, fb->width / 2, y + 60, size, MOS_COL_TEXT_DIM, 1);
+    text_centered(fb, fb->width / 2, y + 78, "PRESS ANY KEY", MOS_COL_TEXT_FAINT, 1);
 }
 
 void mos_ui_draw(const mos_launcher *ui, const mos_fb *fb)
@@ -280,8 +419,14 @@ void mos_ui_draw(const mos_launcher *ui, const mos_fb *fb)
             }
         }
     }
-    draw_page_hint(fb, ui);
+    draw_scrollbar(fb, ui);
     draw_softkeys(fb, ui);
+    if (ui->menu_open) {
+        draw_options_menu(fb, ui);
+    }
+    if (ui->info_open) {
+        draw_info_panel(fb, ui);
+    }
 }
 
 void mos_ui_draw_splash(const mos_fb *fb, int progress_percent)
@@ -326,43 +471,78 @@ int mos_ui_handle(mos_launcher *ui, int key)
         return key == MOS_KEY_BACK ? MOS_UI_EXIT : MOS_UI_NONE;
     }
 
+    /* The info panel is modal: any key dismisses it. */
+    if (ui->info_open) {
+        ui->info_open = 0;
+        return MOS_UI_NONE;
+    }
+
+    /* Options list: Up/Down move, OK picks, Back/soft-left closes (S60 p.37). */
+    if (ui->menu_open) {
+        switch (key) {
+        case MOS_KEY_UP:
+            ui->menu_index = (ui->menu_index + MENU_ITEMS - 1) % MENU_ITEMS;
+            return MOS_UI_NONE;
+        case MOS_KEY_DOWN:
+            ui->menu_index = (ui->menu_index + 1) % MENU_ITEMS;
+            return MOS_UI_NONE;
+        case MOS_KEY_OK:
+            if (ui->menu_index == 0) {
+                ui->menu_open = 0;
+                return MOS_UI_PLAY;
+            }
+            if (ui->menu_index == 1) {
+                ui->menu_open = 0;
+                ui->info_open = 1;
+                return MOS_UI_NONE;
+            }
+            ui->menu_open = 0;
+            return MOS_UI_NONE;
+        case MOS_KEY_BACK:
+        case MOS_KEY_SOFT_LEFT:
+        case MOS_KEY_SOFT_RIGHT:
+            ui->menu_open = 0;
+            return MOS_UI_NONE;
+        default:
+            return MOS_UI_NONE;
+        }
+    }
+
     switch (key) {
     case MOS_KEY_UP:
-        if (ui->selected >= MOS_LAUNCHER_COLS) {
-            ui->selected -= MOS_LAUNCHER_COLS;
-        }
+        ui->selected = move_up(ui);
         break;
     case MOS_KEY_DOWN:
-        if (ui->selected + MOS_LAUNCHER_COLS < ui->count) {
-            ui->selected += MOS_LAUNCHER_COLS;
-        }
+        ui->selected = move_down(ui);
         break;
     case MOS_KEY_LEFT:
-        if (ui->selected > 0) {
-            ui->selected--;
-        }
+        ui->selected = ui->selected > 0 ? ui->selected - 1 : ui->count - 1;
         break;
     case MOS_KEY_RIGHT:
-        if (ui->selected + 1 < ui->count) {
-            ui->selected++;
-        }
+        ui->selected = ui->selected + 1 < ui->count ? ui->selected + 1 : 0;
         break;
     case MOS_KEY_OK:
         return MOS_UI_PLAY;
+    case MOS_KEY_SOFT_LEFT:
+        ui->menu_index = 0;
+        ui->menu_open = 1;
+        return MOS_UI_NONE;
     case MOS_KEY_BACK:
     case MOS_KEY_SOFT_RIGHT:
         return MOS_UI_EXIT;
     default:
-        /* Number keys jump straight to a cell of the current page, as S60 does
-         * with its 3x3 keypad layout. */
+        /* Number keys jump to the cell with that position on screen, as the S60
+         * 3x3 keypad does. */
         if (key >= MOS_KEY_1 && key <= MOS_KEY_9) {
-            const int index = ui->top + (key - MOS_KEY_1);
+            const int row = ui->top / MOS_LAUNCHER_COLS + (key - MOS_KEY_1) / MOS_LAUNCHER_COLS;
+            const int col = (key - MOS_KEY_1) % MOS_LAUNCHER_COLS;
+            const int index = row * MOS_LAUNCHER_COLS + col;
             if (index < ui->count) {
                 ui->selected = index;
             }
         }
         return MOS_UI_NONE;
     }
-    clamp_top(ui);
+    ensure_visible(ui);
     return MOS_UI_NONE;
 }

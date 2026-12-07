@@ -575,47 +575,57 @@ static void test_launcher(void)
     }
     CHECK(non_bg > 5000);
 
-    /* The focused cell is the pale S60 selection block; labels are white. */
+    /* S60 p.32, Figure 23b: the focused grid item is framed, not filled. */
     int sel_hits = 0;
+    int edge_hits = 0;
     int white_hits = 0;
     for (int i = 0; i < FB_W * FB_H; i++) {
         if (g_fb_pixels[i] == MOS_COL_SEL) {
             sel_hits++;
+        } else if (g_fb_pixels[i] == MOS_COL_SEL_EDGE) {
+            edge_hits++;
         } else if (g_fb_pixels[i] == MOS_COL_TITLE) {
             white_hits++;
         }
     }
-    CHECK(sel_hits > 1000);
+    CHECK(edge_hits > 200); /* two 1px rings around the focused cell */
+    CHECK(sel_hits == 0);   /* the grid never uses the list highlight bar */
     CHECK(white_hits > 300);
 
-    /* Grid navigation: three columns, so Down moves by three. */
+    /* Inside the frame the wallpaper still shows: the tile is not filled. */
+    CHECK(g_fb_pixels[60 * FB_W + 10] != MOS_COL_SEL);
+    CHECK(g_fb_pixels[60 * FB_W + 10] != MOS_COL_SEL_EDGE);
+
+    /* S60 p.35 browsing: down a column, then the top of the next column. */
     CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_DOWN), MOS_UI_NONE);
     CHECK_EQ(ui.selected, 3);
+    CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_DOWN), MOS_UI_NONE);
+    CHECK_EQ(ui.selected, 6);
+    CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_DOWN), MOS_UI_NONE);
+    CHECK_EQ(ui.selected, 1);
     CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_RIGHT), MOS_UI_NONE);
+    CHECK_EQ(ui.selected, 2);
+    /* Up from the top of a column goes to the bottom of the previous one. */
+    CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_UP), MOS_UI_NONE);
     CHECK_EQ(ui.selected, 4);
+    CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_UP), MOS_UI_NONE);
+    CHECK_EQ(ui.selected, 1);
+
+    /* Row ends wrap, so the arrow keys can reach every item. */
+    mos_ui_handle(&ui, MOS_KEY_7);
+    CHECK_EQ(ui.selected, 6);
+    CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_RIGHT), MOS_UI_NONE);
+    CHECK_EQ(ui.selected, 0);
     CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_LEFT), MOS_UI_NONE);
-    CHECK_EQ(ui.selected, 3);
-    CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_UP), MOS_UI_NONE);
-    CHECK_EQ(ui.selected, 0);
-
-    /* Already on the top row: Up stays put instead of wrapping. */
-    CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_UP), MOS_UI_NONE);
-    CHECK_EQ(ui.selected, 0);
-
-    /* Down stops on the last complete row (6 + 3 would be past 7 entries). */
-    mos_ui_handle(&ui, MOS_KEY_DOWN);
-    mos_ui_handle(&ui, MOS_KEY_DOWN);
-    CHECK_EQ(ui.selected, 6);
-    mos_ui_handle(&ui, MOS_KEY_DOWN);
     CHECK_EQ(ui.selected, 6);
 
-    /* Number keys jump straight to a cell, as the S60 3x3 keypad does. */
+    /* Number keys jump to a cell of the visible screen. */
     mos_ui_handle(&ui, MOS_KEY_1);
     CHECK_EQ(ui.selected, 0);
     mos_ui_handle(&ui, MOS_KEY_7);
     CHECK_EQ(ui.selected, 6);
 
-    /* More than nine entries: the selection carries its page with it. */
+    /* More than nine entries: the grid scrolls instead of paging (S60 p.34). */
     const u32 twelve = build_test_image(buffer, 12, 24 + 12 * 40 + 48);
     mos_image big_img;
     CHECK(mos_image_parse(&big_img, buffer, twelve));
@@ -623,28 +633,55 @@ static void test_launcher(void)
     mos_ui_init(&big_ui);
     mos_ui_set_games(&big_ui, &big_img);
     CHECK_EQ(big_ui.count, 12);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 3; i++) {
         mos_ui_handle(&big_ui, MOS_KEY_DOWN);
     }
     CHECK_EQ(big_ui.selected, 9);
-    CHECK_EQ(big_ui.top, 9);
-    mos_ui_handle(&big_ui, MOS_KEY_UP);
-    CHECK_EQ(big_ui.selected, 6);
+    CHECK_EQ(big_ui.top, 3); /* row 3 is the bottom visible row */
+    mos_ui_handle(&big_ui, MOS_KEY_DOWN);
+    CHECK_EQ(big_ui.selected, 1); /* bottom of column 0 -> top of column 1 */
     CHECK_EQ(big_ui.top, 0);
+    mos_ui_draw(&big_ui, &fb); /* scrollbar path with more than one screen */
+
+    /* Options list (S60 p.37): soft-left opens it, OK picks, Back closes. */
+    const int kept = ui.selected;
+    CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_SOFT_LEFT), MOS_UI_NONE);
+    CHECK_EQ(ui.menu_open, 1);
+    CHECK_EQ(ui.menu_index, 0);
+    CHECK_EQ(ui.selected, kept);
+    mos_ui_draw(&ui, &fb);
+    CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_DOWN), MOS_UI_NONE);
+    CHECK_EQ(ui.menu_index, 1);
+    CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_OK), MOS_UI_NONE); /* Game info */
+    CHECK_EQ(ui.menu_open, 0);
+    CHECK_EQ(ui.info_open, 1);
+    mos_ui_draw(&ui, &fb);
+    CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_OK), MOS_UI_NONE); /* any key closes */
+    CHECK_EQ(ui.info_open, 0);
+
+    CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_SOFT_LEFT), MOS_UI_NONE);
+    CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_OK), MOS_UI_PLAY);
+    CHECK_EQ(ui.menu_open, 0);
+
+    CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_SOFT_LEFT), MOS_UI_NONE);
+    CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_BACK), MOS_UI_NONE);
+    CHECK_EQ(ui.menu_open, 0);
 
     CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_OK), MOS_UI_PLAY);
     CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_BACK), MOS_UI_EXIT);
     CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_1), MOS_UI_NONE);
 
-    /* Empty launcher: still drawable, no playback possible. */
+    /* Empty launcher: still drawable, no playback, no Options list. */
     mos_launcher empty;
     mos_ui_init(&empty);
     mos_ui_draw(&empty, &fb);
     CHECK_EQ(mos_ui_selected_index(&empty), -1);
     CHECK_EQ(mos_ui_handle(&empty, MOS_KEY_OK), MOS_UI_NONE);
+    CHECK_EQ(mos_ui_handle(&empty, MOS_KEY_SOFT_LEFT), MOS_UI_NONE);
+    CHECK_EQ(empty.menu_open, 0);
     CHECK_EQ(mos_ui_handle(&empty, MOS_KEY_BACK), MOS_UI_EXIT);
 
-    /* Selector must stay consistent for an image with fewer games than rows. */
+    /* Two items: Down cycles 0 -> 1 -> 0 through the column wrap. */
     const u32 two = build_test_image(buffer, 2, 24 + 2 * 40 + 8);
     mos_image small_img;
     CHECK(mos_image_parse(&small_img, buffer, two));
@@ -653,6 +690,7 @@ static void test_launcher(void)
     mos_ui_set_games(&small_ui, &small_img);
     CHECK_EQ(small_ui.count, 2);
     mos_ui_handle(&small_ui, MOS_KEY_DOWN);
+    CHECK_EQ(small_ui.selected, 1);
     mos_ui_handle(&small_ui, MOS_KEY_DOWN);
     CHECK_EQ(small_ui.selected, 0);
     CHECK_EQ(small_ui.top, 0);

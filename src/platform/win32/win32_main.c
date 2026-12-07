@@ -292,6 +292,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case VK_SPACE:  push_key(MOS_KEY_OK); break;
         case VK_BACK:   push_key(MOS_KEY_BACK); break;
         case VK_ESCAPE: push_key(MOS_KEY_BACK); break;
+        case VK_F1:     push_key(MOS_KEY_SOFT_LEFT); break;
+        case VK_F2:     push_key(MOS_KEY_SOFT_RIGHT); break;
         default: break;
         }
         return 0;
