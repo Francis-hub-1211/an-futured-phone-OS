@@ -19,8 +19,7 @@
  * No Nokia image or font is bundled - icons are drawn from primitives.
  */
 #define STATUS_H 16
-#define TITLE_H 30
-#define HEADER_H (STATUS_H + TITLE_H)
+#define HEADER_H MOS_UI_HEADER_H
 #define CELL_H 76
 #define GRID_TOP (HEADER_H + 4)
 #define ICON_SIZE 44
@@ -234,7 +233,12 @@ static void draw_icon(const mos_fb *fb, int x, int y, int size, const char *name
     mos_fb_text(fb, gx, gy, glyph, MOS_COL_TITLE, scale);
 }
 
-static void draw_status_bar(const mos_fb *fb)
+void mos_ui_icon(const mos_fb *fb, int x, int y, int size, const char *name, u16 accent)
+{
+    draw_icon(fb, x, y, size, name, accent);
+}
+
+void mos_ui_status_bar(const mos_fb *fb)
 {
     mos_fb_fill(fb, 0, 0, fb->width, STATUS_H, MOS_COL_STATUS);
 
@@ -250,16 +254,21 @@ static void draw_status_bar(const mos_fb *fb)
     mos_fb_fill(fb, bx + 16, 6, 2, 3, MOS_COL_TEXT_DIM);
 }
 
-static void draw_title(const mos_fb *fb, const mos_launcher *ui)
+void mos_ui_header(const mos_fb *fb, const char *title, const char *glyph, u16 tint)
 {
-    const u16 accent = ui->count > 0 ? tint_for(ui->selected) : MOS_COL_ACCENT;
-    draw_icon(fb, 8, STATUS_H + 3, 24, "G", MOS_COL_APP0);
-    text_shadow(fb, 40, STATUS_H + 8, "GAMES", MOS_COL_TITLE, 2);
-    /* Thin accent rule under the header, tinted by the focused application. */
+    draw_icon(fb, 8, STATUS_H + 3, 24, glyph, tint);
+    text_shadow(fb, 40, STATUS_H + 8, title, MOS_COL_TITLE, 2);
+    /* Thin accent rule under the header, tinted by the screen's icon. */
     for (int x = 0; x < fb->width; x += 4) {
-        const u16 c = mix565(accent, MOS_COL_BG, (x * 160) / fb->width);
+        const u16 c = mix565(tint, MOS_COL_BG, (x * 160) / fb->width);
         mos_fb_fill(fb, x, HEADER_H - 2, 4, 2, c);
     }
+}
+
+static void draw_title(const mos_fb *fb, const mos_launcher *ui)
+{
+    const u16 accent = ui->count > 0 ? tint_for(ui->selected) : MOS_COL_APP0;
+    mos_ui_header(fb, "GAMES", "G", accent);
 }
 
 static void truncate_label(char *out, const char *name)
@@ -330,9 +339,8 @@ static void draw_softkeys(const mos_fb *fb, const mos_launcher *ui)
     const int half = fb->width / 2;
     /* S60 application shell: the left soft key opens Options, the right one
      * exits (p.82, Figure 91). */
-    const char *left = "Options";
-    const char *right = "Exit";
-    (void)ui;
+    const char *left = ui->soft_left != MOS_NULL ? ui->soft_left : "Options";
+    const char *right = ui->soft_right != MOS_NULL ? ui->soft_right : "Exit";
     text_shadow(fb, (half - mos_fb_text_width(left, 1)) / 2, y, left, MOS_COL_TEXT, 1);
     text_shadow(fb, half + (half - mos_fb_text_width(right, 1)) / 2, y, right, MOS_COL_TEXT, 1);
 }
@@ -402,7 +410,7 @@ static void draw_info_panel(const mos_fb *fb, const mos_launcher *ui)
 void mos_ui_draw(const mos_launcher *ui, const mos_fb *fb)
 {
     mos_fb_gradient(fb, 0, 0, fb->width, fb->height, MOS_COL_BG, MOS_COL_BG_BOTTOM);
-    draw_status_bar(fb);
+    mos_ui_status_bar(fb);
     draw_title(fb, ui);
 
     if (ui->count == 0) {

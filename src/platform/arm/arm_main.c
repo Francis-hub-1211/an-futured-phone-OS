@@ -12,7 +12,7 @@
 #include "mos_fb.h"
 #include "mos_game.h"
 #include "mos_image.h"
-#include "mos_launcher.h"
+#include "mos_shell.h"
 #include "mos_platform.h"
 #include "mos_string.h"
 
@@ -31,7 +31,7 @@ static char g_log_ring[4096];
 static volatile u32 g_log_len;
 
 static u32 g_ticks;
-static mos_launcher g_ui;
+static mos_shell g_ui;
 static int g_need_redraw = 1;
 
 /* Virtual key queue; a real keypad ISR will push into this later. */
@@ -102,7 +102,7 @@ const mos_platform *mos_plat = &g_platform;
 
 static void draw_frame(void)
 {
-    mos_ui_draw(&g_ui, &g_fb);
+    mos_shell_draw(&g_ui, &g_fb);
     if (mos_plat->panel_present != MOS_NULL) {
         mos_plat->panel_present(g_fb.pixels, g_fb.width, g_fb.height);
     }
@@ -110,7 +110,7 @@ static void draw_frame(void)
 
 static void play_selected(const mos_image *img)
 {
-    const int index = mos_ui_selected_index(&g_ui);
+    const int index = mos_shell_selected_index(&g_ui);
     if (index < 0) {
         return;
     }
@@ -159,9 +159,9 @@ int kmain(void)
         mos_log("image: none at 0x%08x\n", (unsigned)MOS_IMAGE_BASE);
     }
 
-    mos_ui_init(&g_ui);
+    mos_shell_init(&g_ui);
     if (have_image) {
-        mos_ui_set_games(&g_ui, &img);
+        mos_shell_set_games(&g_ui, &img);
     }
 
     for (;;) {
@@ -171,7 +171,7 @@ int kmain(void)
         }
         const int key = arm_key_poll();
         if (key != MOS_KEY_NONE) {
-            const int action = mos_ui_handle(&g_ui, key);
+            const int action = mos_shell_handle(&g_ui, key);
             g_need_redraw = 1;
             if (action == MOS_UI_PLAY && have_image) {
                 play_selected(&img);

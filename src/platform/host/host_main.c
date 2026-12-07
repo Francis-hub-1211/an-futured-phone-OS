@@ -16,7 +16,7 @@
 #include "mos_fb.h"
 #include "mos_game.h"
 #include "mos_image.h"
-#include "mos_launcher.h"
+#include "mos_shell.h"
 #include "mos_platform.h"
 
 #define PANEL_W 240
@@ -129,6 +129,17 @@ static int key_from_name(const char *name)
     return MOS_KEY_NONE;
 }
 
+/* Local wall clock, so the home and clock screens show real time. */
+static void apply_local_time(mos_shell *sh)
+{
+    const time_t now = time(NULL);
+    const struct tm *lt = localtime(&now);
+    if (lt != NULL) {
+        mos_shell_set_time(sh, lt->tm_year + 1900, lt->tm_mon + 1, lt->tm_mday, lt->tm_hour,
+                           lt->tm_min, lt->tm_sec);
+    }
+}
+
 int main(int argc, char **argv)
 {
     const char *image_path = NULL;
@@ -186,18 +197,20 @@ int main(int argc, char **argv)
                 free(raw);
                 return 1;
             }
-            mos_launcher ui;
-            mos_ui_init(&ui);
-            mos_ui_set_games(&ui, &img);
+            mos_shell sh;
+            mos_shell_init(&sh);
+            mos_shell_set_games(&sh, &img);
+            apply_local_time(&sh);
             if (keys != NULL) {
                 char buffer[256];
                 snprintf(buffer, sizeof(buffer), "%s", keys);
                 for (char *tok = strtok(buffer, ","); tok != NULL; tok = strtok(NULL, ",")) {
-                    mos_ui_handle(&ui, key_from_name(tok));
+                    mos_shell_handle(&sh, key_from_name(tok));
                 }
             }
-            mos_ui_draw(&ui, &g_fb);
-            printf("image ok: %d games, selected %d\n", ui.count, ui.selected);
+            mos_shell_draw(&sh, &g_fb);
+            printf("image ok: %d games, screen %d, selected %d\n", sh.games.count, sh.screen,
+                   mos_shell_selected_index(&sh));
             free(raw);
         } else {
             printf("usage: moshost [--image games.img] [--class game.class] [--keys up,ok] [--ppm out.ppm]\n");

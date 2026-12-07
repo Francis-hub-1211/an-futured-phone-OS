@@ -17,6 +17,8 @@
 #define MOS_LAUNCHER_COLS 3
 #define MOS_LAUNCHER_ROWS 3
 #define MOS_LAUNCHER_PAGE (MOS_LAUNCHER_COLS * MOS_LAUNCHER_ROWS)
+/* Height of the status bar plus the title band, shared with the shell screens. */
+#define MOS_UI_HEADER_H 46
 
 typedef struct {
     char names[MOS_LAUNCHER_MAX_GAMES][MOS_IMAGE_NAME_LEN];
@@ -31,6 +33,10 @@ typedef struct {
     int menu_open;
     int menu_index;
     int info_open;
+    /* Footer soft-key labels; NULL falls back to "Options" / "Exit". The shell
+     * swaps the right one for "Back" while the grid is a sub-screen. */
+    const char *soft_left;
+    const char *soft_right;
 } mos_launcher;
 
 enum {
@@ -46,6 +52,12 @@ void mos_ui_set_games(mos_launcher *ui, const mos_image *img);
 int mos_ui_add_name(mos_launcher *ui, const char *name);
 void mos_ui_draw(const mos_launcher *ui, const mos_fb *fb);
 void mos_ui_draw_splash(const mos_fb *fb, int progress_percent);
+
+/* Drawing pieces shared with the shell screens (src/ui/shell.c). */
+void mos_ui_status_bar(const mos_fb *fb);
+void mos_ui_header(const mos_fb *fb, const char *title, const char *glyph, u16 tint);
+void mos_ui_icon(const mos_fb *fb, int x, int y, int size, const char *name, u16 accent);
+
 int mos_ui_handle(mos_launcher *ui, int key);
 int mos_ui_selected_index(const mos_launcher *ui);
 

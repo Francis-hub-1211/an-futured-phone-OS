@@ -29,7 +29,7 @@
 #include "mos_image.h"
 #include "mos_j2me.h"
 #include "mos_jars.h"
-#include "mos_launcher.h"
+#include "mos_shell.h"
 #include "mos_platform.h"
 
 #define PANEL_W 240
@@ -557,6 +557,14 @@ static void play_jar(const char *jar_path)
     SetForegroundWindow(g_hwnd);
 }
 
+/* Windows' own clock feeds the shell, so the home screen shows real time. */
+static void sync_clock(mos_shell *sh)
+{
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    mos_shell_set_time(sh, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+}
+
 int main(int argc, char **argv)
 {
     const char *image_path = NULL;
@@ -644,14 +652,14 @@ int main(int argc, char **argv)
         fprintf(stderr, "mosemu: no --image given, showing the empty launcher\n");
     }
 
-    mos_launcher ui;
-    mos_ui_init(&ui);
+    mos_shell sh;
+    mos_shell_init(&sh);
     if (have_image) {
-        mos_ui_set_games(&ui, &img);
+        mos_shell_set_games(&sh, &img);
     }
     /* Image entries come first, then every jar embedded in the OS. The split
      * index is what tells the OK handler which loader to use. */
-    const int blob_count = ui.count;
+    const int blob_count = sh.games.count;
     if (load_jar_image()) {
         unpack_games();
         for (int i = 0; i < g_jar_count; i++) {
@@ -659,27 +667,37 @@ int main(int argc, char **argv)
             if (entry == MOS_NULL) {
                 break;
             }
-            if (mos_ui_add_name(&ui, entry->name) < 0) {
+            if (mos_shell_add_name(&sh, entry->name) < 0) {
                 mos_log("jars: menu full, %d game(s) not listed\n", g_jar_count - i);
                 break;
             }
         }
     }
-    mos_log("menu: %d image game(s), %d jar(s)\n", blob_count, ui.count - blob_count);
+    mos_log("menu: %d image game(s), %d jar(s)\n", blob_count, sh.games.count - blob_count);
 
     int need_redraw = 1;
+    int last_second = -1;
     while (!g_quit) {
+        sync_clock(&sh);
+        /* Home and Clock show live time, so a new second means a redraw; every
+         * other screen only redraws after a key. */
+        if (sh.second != last_second) {
+            last_second = sh.second;
+            if (sh.screen == MOS_SCREEN_HOME || sh.screen == MOS_SCREEN_CLOCK) {
+                need_redraw = 1;
+            }
+        }
         if (need_redraw) {
-            mos_ui_draw(&ui, &g_fb);
+            mos_shell_draw(&sh, &g_fb);
             present();
             need_redraw = 0;
         }
         const int key = win32_key_poll();
         if (key != MOS_KEY_NONE) {
-            const int action = mos_ui_handle(&ui, key);
+            const int action = mos_shell_handle(&sh, key);
             need_redraw = 1;
             if (action == MOS_UI_PLAY) {
-                const int index = mos_ui_selected_index(&ui);
+                const int index = mos_shell_selected_index(&sh);
                 if (index >= 0 && index < blob_count && have_image) {
                     play_selected(&img, index);
                 } else if (index >= blob_count && index - blob_count < g_jar_count) {

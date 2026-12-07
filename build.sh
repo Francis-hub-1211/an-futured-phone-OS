@@ -39,7 +39,7 @@ $PY tools/mkclass.py --out-dir tests/data
 
 CFLAGS="-std=c11 -Wall -Wextra -O2 -Isrc/include"
 COMMON="src/core/mos_string.c src/core/mos_printf.c src/core/mos_log.c \
-        src/ui/fb.c src/ui/font5x7.c src/ui/image.c src/ui/launcher.c \
+        src/ui/fb.c src/ui/font5x7.c src/ui/image.c src/ui/launcher.c src/ui/shell.c \
         src/jvm/classfile.c src/jvm/vm.c src/jvm/natives.c src/jvm/game.c"
 
 echo "== jar image =="
@@ -118,7 +118,9 @@ if uname -s 2>/dev/null | grep -qiE 'mingw|msys|cygwin'; then
             j2me/src/j2me_embed.cpp \
             build/obj32/*.o \
             -o build/mosemu.exe -static -static-libgcc -luser32 -lgdi32 -lole32
-        rm -f build/mosemu
+        # No "rm -f build/mosemu" here: on MSYS/Git Bash that name also matches
+        # and deletes the mosemu.exe we just linked (coreutils strips the
+        # .exe suffix), which is why the emulator went missing after builds.
         cp j2me/lib/java.base.jar j2me/lib/flint.io.jar j2me/lib/flint.net.jar \
            j2me/lib/flint.drawing.jar j2me/lib/midp.jar build/
     fi

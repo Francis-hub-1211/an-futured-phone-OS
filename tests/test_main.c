@@ -12,6 +12,7 @@
 #include "mos_game.h"
 #include "mos_image.h"
 #include "mos_launcher.h"
+#include "mos_shell.h"
 #include "mos_platform.h"
 #include "mos_printf.h"
 #include "mos_string.h"
@@ -700,6 +701,113 @@ static void test_launcher(void)
     mos_ui_draw_splash(&fb, -20);
 }
 
+static void test_shell(void)
+{
+    mos_fb fb;
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+
+    mos_shell sh;
+    mos_shell_init(&sh);
+    CHECK_EQ(sh.screen, MOS_SCREEN_HOME);
+    CHECK_EQ(sh.games.count, 0);
+    CHECK_EQ(mos_shell_selected_index(&sh), -1);
+
+    /* No clock source yet: the shell says so instead of inventing a time. */
+    char text[32];
+    mos_shell_clock_text(&sh, text, sizeof(text));
+    CHECK_STR(text, "--:--");
+    mos_shell_date_text(&sh, text, sizeof(text));
+    CHECK_STR(text, "--");
+
+    /* 7 Dec 2026 is a Monday; Jan 1st 2026 is a Thursday. */
+    mos_shell_set_time(&sh, 2026, 12, 7, 9, 5, 3);
+    mos_shell_clock_text(&sh, text, sizeof(text));
+    CHECK_STR(text, "09:05:03");
+    sh.show_seconds = 0;
+    mos_shell_clock_text(&sh, text, sizeof(text));
+    CHECK_STR(text, "09:05");
+    sh.clock24 = 0;
+    mos_shell_clock_text(&sh, text, sizeof(text));
+    CHECK_STR(text, "9:05 AM");
+    mos_shell_set_time(&sh, 2026, 12, 7, 21, 5, 0);
+    mos_shell_clock_text(&sh, text, sizeof(text));
+    CHECK_STR(text, "9:05 PM");
+    mos_shell_date_text(&sh, text, sizeof(text));
+    CHECK_STR(text, "MON 7 DEC 2026");
+    sh.clock24 = 1;
+    mos_shell_set_time(&sh, 2026, 1, 1, 0, 0, 0);
+    mos_shell_date_text(&sh, text, sizeof(text));
+    CHECK_STR(text, "THU 1 JAN 2026");
+
+    /* Home -> Menu -> Clock, and Back unwinds one level at a time. */
+    mos_fb_clear(&fb, MOS_COL_BG);
+    mos_shell_draw(&sh, &fb);
+    int non_bg = 0;
+    for (int i = 0; i < FB_W * FB_H; i++) {
+        if (g_fb_pixels[i] != MOS_COL_BG) {
+            non_bg++;
+        }
+    }
+    CHECK(non_bg > 5000);
+
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_OK), MOS_UI_NONE);
+    CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
+    mos_shell_draw(&sh, &fb);
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_DOWN), MOS_UI_NONE);
+    CHECK_EQ(sh.app, 1);
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_OK), MOS_UI_NONE);
+    CHECK_EQ(sh.screen, MOS_SCREEN_CLOCK);
+    mos_shell_draw(&sh, &fb);
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_BACK), MOS_UI_NONE);
+    CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
+
+    /* Settings rows change real shell state. */
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_DOWN), MOS_UI_NONE);
+    CHECK_EQ(sh.app, 2);
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_OK), MOS_UI_NONE);
+    CHECK_EQ(sh.screen, MOS_SCREEN_SETTINGS);
+    CHECK_EQ(sh.setting, 0);
+    const int date_before = sh.show_date;
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_OK), MOS_UI_NONE);
+    CHECK(sh.show_date != date_before);
+    mos_shell_handle(&sh, MOS_KEY_DOWN);
+    const int hour_before = sh.clock24;
+    mos_shell_handle(&sh, MOS_KEY_RIGHT);
+    CHECK(sh.clock24 != hour_before);
+    mos_shell_handle(&sh, MOS_KEY_DOWN);
+    const int seconds_before = sh.show_seconds;
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK(sh.show_seconds != seconds_before);
+    mos_shell_draw(&sh, &fb);
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_BACK), MOS_UI_NONE);
+    CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_BACK), MOS_UI_NONE);
+    CHECK_EQ(sh.screen, MOS_SCREEN_HOME);
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_BACK), MOS_UI_EXIT);
+
+    /* The grid is a sub-screen: Back returns to the menu, it does not quit. */
+    u8 buffer[4096];
+    const u32 total = build_test_image(buffer, 4, 24 + 4 * 40 + 16);
+    mos_image img;
+    CHECK(mos_image_parse(&img, buffer, total));
+    mos_shell sh2;
+    mos_shell_init(&sh2);
+    mos_shell_set_games(&sh2, &img);
+    CHECK_EQ(sh2.games.count, 4);
+    CHECK_EQ(mos_shell_handle(&sh2, MOS_KEY_OK), MOS_UI_NONE); /* Menu */
+    CHECK_EQ(mos_shell_handle(&sh2, MOS_KEY_OK), MOS_UI_NONE); /* Games */
+    CHECK_EQ(sh2.screen, MOS_SCREEN_GAMES);
+    mos_shell_draw(&sh2, &fb);
+    CHECK_EQ(mos_shell_handle(&sh2, MOS_KEY_DOWN), MOS_UI_NONE);
+    CHECK_EQ(mos_shell_selected_index(&sh2), 3);
+    CHECK_EQ(mos_shell_handle(&sh2, MOS_KEY_BACK), MOS_UI_NONE);
+    CHECK_EQ(sh2.screen, MOS_SCREEN_APPS);
+    CHECK_EQ(mos_shell_selected_index(&sh2), 3);
+    CHECK_EQ(mos_shell_handle(&sh2, MOS_KEY_OK), MOS_UI_NONE);
+    CHECK_EQ(sh2.screen, MOS_SCREEN_GAMES);
+    CHECK_EQ(mos_shell_handle(&sh2, MOS_KEY_OK), MOS_UI_PLAY);
+}
+
 int main(void)
 {
     printf("MasstelOS host tests\n");
@@ -711,6 +819,7 @@ int main(void)
     test_vm();
     test_game_runner();
     test_launcher();
+    test_shell();
     test_panel_be565();
 
     printf("%d checks, %d failure(s)\n", g_checks, g_failures);

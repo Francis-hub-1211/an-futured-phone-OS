@@ -1,0 +1,70 @@
+/* MasstelOS - application shell: home screen, menu, clock and settings.
+ *
+ * The shell owns one mos_launcher (the games grid) and the screens around it,
+ * so a single key handler drives the whole OS:
+ *
+ *   HOME --OK--> MENU --OK--> GAMES (grid) / CLOCK / SETTINGS
+ *          <-Back--         <-Back--
+ *
+ * Layout follows the same S60 rules as the launcher: a frame for the focused
+ * grid item, a filled bar for the focused list row, soft keys in the footer.
+ * No platform calls happen here, so host tests can drive every screen.
+ */
+#ifndef MOS_SHELL_H
+#define MOS_SHELL_H
+
+#include "mos_fb.h"
+#include "mos_image.h"
+#include "mos_launcher.h"
+
+enum {
+    MOS_SCREEN_HOME = 0,
+    MOS_SCREEN_APPS,
+    MOS_SCREEN_GAMES,
+    MOS_SCREEN_CLOCK,
+    MOS_SCREEN_SETTINGS
+};
+
+/* Rows of the menu and of the settings list. */
+#define MOS_SHELL_APPS 3
+#define MOS_SHELL_SETTINGS 3
+
+typedef struct {
+    mos_launcher games;
+    int screen;
+    /* Focused row of the menu and of the settings list. */
+    int app;
+    int setting;
+    /* Settings. Each one changes what the shell draws right away. */
+    int show_date;
+    int clock24;
+    int show_seconds;
+    /* Time source. Stays 0 when the platform has no clock (the ARM payload
+     * today), so the UI shows "--:--" instead of inventing a time. */
+    int time_valid;
+    int year, month, day;
+    int hour, minute, second;
+} mos_shell;
+
+void mos_shell_init(mos_shell *sh);
+void mos_shell_set_games(mos_shell *sh, const mos_image *img);
+/* Appends one more game entry; same contract as mos_ui_add_name. */
+int mos_shell_add_name(mos_shell *sh, const char *name);
+/* Feeds the wall clock. Call it every frame from a platform that has one. */
+void mos_shell_set_time(mos_shell *sh, int year, int month, int day, int hour, int minute,
+                        int second);
+void mos_shell_draw(const mos_shell *sh, const mos_fb *fb);
+/* Returns MOS_UI_PLAY when the selected game should start, MOS_UI_EXIT only
+ * from the home screen. */
+int mos_shell_handle(mos_shell *sh, int key);
+int mos_shell_selected_index(const mos_shell *sh);
+
+/* Formatted strings, shared by the drawing code and the tests.
+ * clock: "09:05" (24h) / "9:05 PM" (12h), plus ":03" when seconds are on;
+ *        "--:--" before a time source is set.
+ * date:  "MON 7 DEC 2026"; "--" without a time source.
+ * Both return the number of characters written, like snprintf. */
+int mos_shell_clock_text(const mos_shell *sh, char *out, int cap);
+int mos_shell_date_text(const mos_shell *sh, char *out, int cap);
+
+#endif /* MOS_SHELL_H */
