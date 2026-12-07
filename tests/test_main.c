@@ -711,6 +711,7 @@ static void test_shell(void)
     CHECK_EQ(sh.screen, MOS_SCREEN_HOME);
     CHECK_EQ(sh.games.count, 0);
     CHECK_EQ(mos_shell_selected_index(&sh), -1);
+    CHECK_EQ(sh.app_top, 0);
 
     /* No clock source yet: the shell says so instead of inventing a time. */
     char text[32];
@@ -752,9 +753,11 @@ static void test_shell(void)
 
     CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_OK), MOS_UI_NONE);
     CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
-    mos_shell_draw(&sh, &fb);
-    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_DOWN), MOS_UI_NONE);
-    CHECK_EQ(sh.app, 1);
+    CHECK_EQ(sh.app, 0);
+    for (int i = 0; i < 5; i++) {
+        mos_shell_handle(&sh, MOS_KEY_DOWN);
+    }
+    CHECK_EQ(sh.app, 5); /* Clock */
     CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_OK), MOS_UI_NONE);
     CHECK_EQ(sh.screen, MOS_SCREEN_CLOCK);
     mos_shell_draw(&sh, &fb);
@@ -763,7 +766,7 @@ static void test_shell(void)
 
     /* Settings rows change real shell state. */
     CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_DOWN), MOS_UI_NONE);
-    CHECK_EQ(sh.app, 2);
+    CHECK_EQ(sh.app, 6); /* Settings */
     CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_OK), MOS_UI_NONE);
     CHECK_EQ(sh.screen, MOS_SCREEN_SETTINGS);
     CHECK_EQ(sh.setting, 0);
@@ -808,6 +811,180 @@ static void test_shell(void)
     CHECK_EQ(mos_shell_handle(&sh2, MOS_KEY_OK), MOS_UI_PLAY);
 }
 
+static void test_apps(void)
+{
+    mos_fb fb;
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+
+    /* Calculator: integer arithmetic, chained operators, divide by zero. */
+    mos_calc calc;
+    mos_calc_init(&calc);
+    char text[24];
+    mos_calc_text(&calc, text, sizeof(text));
+    CHECK_STR(text, "0");
+    mos_calc_key(&calc, MOS_KEY_1);
+    mos_calc_key(&calc, MOS_KEY_2);
+    mos_calc_text(&calc, text, sizeof(text));
+    CHECK_STR(text, "12");
+    mos_calc_key(&calc, MOS_KEY_UP); /* + */
+    mos_calc_key(&calc, MOS_KEY_3);
+    CHECK_EQ(mos_calc_key(&calc, MOS_KEY_OK), 1);
+    mos_calc_text(&calc, text, sizeof(text));
+    CHECK_STR(text, "15");
+
+    mos_calc_init(&calc);
+    mos_calc_key(&calc, MOS_KEY_5);
+    mos_calc_key(&calc, MOS_KEY_DOWN); /* - */
+    mos_calc_key(&calc, MOS_KEY_9);
+    mos_calc_key(&calc, MOS_KEY_HASH);
+    mos_calc_text(&calc, text, sizeof(text));
+    CHECK_STR(text, "-4");
+
+    mos_calc_init(&calc);
+    mos_calc_key(&calc, MOS_KEY_8);
+    mos_calc_key(&calc, MOS_KEY_RIGHT); /* / */
+    mos_calc_key(&calc, MOS_KEY_0);
+    mos_calc_key(&calc, MOS_KEY_OK);
+    CHECK_EQ(calc.error, 1);
+    mos_calc_text(&calc, text, sizeof(text));
+    CHECK_STR(text, "ERR");
+    mos_calc_key(&calc, MOS_KEY_7); /* a digit clears the error */
+    CHECK_EQ(calc.error, 0);
+    mos_calc_text(&calc, text, sizeof(text));
+    CHECK_STR(text, "7");
+
+    /* Calendar: month lengths, navigation across month and year borders. */
+    CHECK_EQ(mos_app_days_in_month(2026, 2), 28);
+    CHECK_EQ(mos_app_days_in_month(2024, 2), 29);
+    CHECK_EQ(mos_app_days_in_month(2100, 2), 28);
+    CHECK_EQ(mos_app_weekday(2026, 12, 7), 1);
+    CHECK_EQ(mos_app_weekday(2026, 1, 1), 4);
+    CHECK_EQ(mos_app_weekday(2026, 13, 1), -1);
+
+    mos_cal cal;
+    mos_cal_set(&cal, 2026, 1, 31);
+    mos_cal_step_days(&cal, 1);
+    CHECK_EQ(cal.month, 2);
+    CHECK_EQ(cal.day, 1);
+    mos_cal_set(&cal, 2026, 3, 1);
+    mos_cal_step_days(&cal, -1);
+    CHECK_EQ(cal.month, 2);
+    CHECK_EQ(cal.day, 28);
+    mos_cal_set(&cal, 2026, 12, 31);
+    mos_cal_step_days(&cal, 1);
+    CHECK_EQ(cal.year, 2027);
+    CHECK_EQ(cal.month, 1);
+    CHECK_EQ(cal.day, 1);
+    mos_cal_month_text(&cal, text, sizeof(text));
+    CHECK_STR(text, "JAN 2027");
+
+    /* Stopwatch: start, stop, elapsed and the MM:SS.CC text. */
+    mos_stopwatch sw;
+    mos_stopwatch_init(&sw, 0);
+    CHECK_EQ(mos_stopwatch_elapsed(&sw, 5000), 0);
+    mos_stopwatch_toggle(&sw, 1000);
+    CHECK_EQ(sw.running, 1);
+    CHECK_EQ(mos_stopwatch_elapsed(&sw, 3500), 2500);
+    mos_stopwatch_toggle(&sw, 3500);
+    CHECK_EQ(sw.running, 0);
+    CHECK_EQ(mos_stopwatch_elapsed(&sw, 9000), 2500);
+    mos_stopwatch_reset(&sw, 9000);
+    CHECK_EQ(mos_stopwatch_elapsed(&sw, 12000), 0);
+    mos_stopwatch_text(754321, text, sizeof(text));
+    CHECK_STR(text, "12:34.32");
+    mos_stopwatch_text(6000000, text, sizeof(text));
+    CHECK_STR(text, "99:00.00");
+
+    /* Converter: two-decimal fixed point, and the temperature shortcut. */
+    mos_conv conv;
+    mos_conv_init(&conv);
+    mos_conv_key(&conv, MOS_KEY_2);
+    mos_conv_key(&conv, MOS_KEY_5);
+    char from[24];
+    char to[24];
+    mos_conv_text(&conv, from, sizeof(from), to, sizeof(to));
+    CHECK_STR(from, "25 CM");
+    CHECK_STR(to, "9.84 IN");
+    mos_conv_key(&conv, MOS_KEY_RIGHT);
+    mos_conv_key(&conv, MOS_KEY_STAR);
+    mos_conv_key(&conv, MOS_KEY_1);
+    mos_conv_key(&conv, MOS_KEY_0);
+    mos_conv_text(&conv, from, sizeof(from), to, sizeof(to));
+    CHECK_STR(from, "10 KG");
+    CHECK_STR(to, "22.04 LB");
+    mos_conv_key(&conv, MOS_KEY_RIGHT);
+    mos_conv_text(&conv, from, sizeof(from), to, sizeof(to));
+    CHECK_STR(from, "10 C");
+    CHECK_STR(to, "50 F");
+
+    /* The shell reaches each app from the menu and gives it the keyboard. */
+    mos_shell sh;
+    mos_shell_init(&sh);
+    mos_shell_handle(&sh, MOS_KEY_OK); /* menu */
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_DOWN), MOS_UI_NONE);
+    CHECK_EQ(sh.app, 1);
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_OK), MOS_UI_NONE);
+    CHECK_EQ(sh.screen, MOS_SCREEN_CALC);
+    mos_shell_handle(&sh, MOS_KEY_2);
+    mos_shell_handle(&sh, MOS_KEY_3);
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    mos_calc_text(&sh.calc, text, sizeof(text));
+    CHECK_STR(text, "23");
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_BACK), MOS_UI_NONE);
+    CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
+
+    mos_shell_handle(&sh, MOS_KEY_DOWN); /* Calendar */
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_OK), MOS_UI_NONE);
+    CHECK_EQ(sh.screen, MOS_SCREEN_CALENDAR);
+    const int day_before = sh.cal.day;
+    mos_shell_handle(&sh, MOS_KEY_RIGHT);
+    CHECK(sh.cal.day != day_before || sh.cal.month != 12);
+    CHECK_EQ(sh.cal_today, 0);
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT); /* Today */
+    CHECK_EQ(sh.cal_today, 1);
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_BACK), MOS_UI_NONE);
+    CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
+
+    mos_shell_handle(&sh, MOS_KEY_DOWN); /* Timer */
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_OK), MOS_UI_NONE);
+    CHECK_EQ(sh.screen, MOS_SCREEN_STOPWATCH);
+    CHECK_EQ(sh.stopwatch.running, 0);
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.stopwatch.running, 1);
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT); /* Reset */
+    CHECK_EQ(sh.stopwatch.running, 0);
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_BACK), MOS_UI_NONE);
+
+    mos_shell_handle(&sh, MOS_KEY_DOWN); /* Units */
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_OK), MOS_UI_NONE);
+    CHECK_EQ(sh.screen, MOS_SCREEN_CONVERTER);
+    mos_shell_handle(&sh, MOS_KEY_4);
+    mos_conv_text(&sh.conv, from, sizeof(from), to, sizeof(to));
+    CHECK_STR(from, "4 CM");
+    mos_shell_handle(&sh, MOS_KEY_SOFT_RIGHT);
+    CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
+
+    /* The menu scrolls: Up from the first row wraps to the last and moves
+     * the visible window with it. */
+    mos_shell_handle(&sh, MOS_KEY_BACK); /* home */
+    mos_shell_handle(&sh, MOS_KEY_OK);   /* menu */
+    CHECK_EQ(sh.app, 0);
+    mos_shell_handle(&sh, MOS_KEY_UP);
+    CHECK_EQ(sh.app, 6);
+    CHECK_EQ(sh.app_top, 1);
+    mos_shell_handle(&sh, MOS_KEY_DOWN);
+    CHECK_EQ(sh.app, 0);
+    CHECK_EQ(sh.app_top, 0);
+
+    /* Every app screen draws without touching out-of-range pixels. */
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+    for (int screen = MOS_SCREEN_CALC; screen <= MOS_SCREEN_CONVERTER; screen++) {
+        sh.screen = screen;
+        mos_shell_draw(&sh, &fb);
+    }
+    sh.screen = MOS_SCREEN_APPS;
+    mos_shell_draw(&sh, &fb);
+}
 int main(void)
 {
     printf("MasstelOS host tests\n");
@@ -820,6 +997,7 @@ int main(void)
     test_game_runner();
     test_launcher();
     test_shell();
+    test_apps();
     test_panel_be565();
 
     printf("%d checks, %d failure(s)\n", g_checks, g_failures);

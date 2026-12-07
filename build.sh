@@ -40,6 +40,7 @@ $PY tools/mkclass.py --out-dir tests/data
 CFLAGS="-std=c11 -Wall -Wextra -O2 -Isrc/include"
 COMMON="src/core/mos_string.c src/core/mos_printf.c src/core/mos_log.c \
         src/ui/fb.c src/ui/font5x7.c src/ui/image.c src/ui/launcher.c src/ui/shell.c \
+        src/ui/apps.c \
         src/jvm/classfile.c src/jvm/vm.c src/jvm/natives.c src/jvm/game.c"
 
 echo "== jar image =="

@@ -126,6 +126,12 @@ static int key_from_name(const char *name)
     if (strcmp(name, "back") == 0) return MOS_KEY_BACK;
     if (strcmp(name, "softleft") == 0) return MOS_KEY_SOFT_LEFT;
     if (strcmp(name, "softright") == 0) return MOS_KEY_SOFT_RIGHT;
+    if (strcmp(name, "star") == 0) return MOS_KEY_STAR;
+    if (strcmp(name, "hash") == 0) return MOS_KEY_HASH;
+    /* Digits, so a script can type into the calculator and converter. */
+    if (name[0] >= '0' && name[0] <= '9' && name[1] == '\0') {
+        return MOS_KEY_0 + (name[0] - '0');
+    }
     return MOS_KEY_NONE;
 }
 

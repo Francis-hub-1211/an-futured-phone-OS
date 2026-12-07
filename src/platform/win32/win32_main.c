@@ -687,6 +687,9 @@ int main(int argc, char **argv)
                 need_redraw = 1;
             }
         }
+        if (sh.screen == MOS_SCREEN_STOPWATCH && sh.stopwatch.running) {
+            need_redraw = 1;
+        }
         if (need_redraw) {
             mos_shell_draw(&sh, &g_fb);
             present();

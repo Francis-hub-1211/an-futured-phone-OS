@@ -13,6 +13,7 @@
 #ifndef MOS_SHELL_H
 #define MOS_SHELL_H
 
+#include "mos_apps.h"
 #include "mos_fb.h"
 #include "mos_image.h"
 #include "mos_launcher.h"
@@ -22,19 +23,35 @@ enum {
     MOS_SCREEN_APPS,
     MOS_SCREEN_GAMES,
     MOS_SCREEN_CLOCK,
-    MOS_SCREEN_SETTINGS
+    MOS_SCREEN_SETTINGS,
+    MOS_SCREEN_CALC,
+    MOS_SCREEN_CALENDAR,
+    MOS_SCREEN_STOPWATCH,
+    MOS_SCREEN_CONVERTER
 };
 
-/* Rows of the menu and of the settings list. */
-#define MOS_SHELL_APPS 3
+/* Rows of the menu and of the settings list. The menu scrolls when it has more
+ * entries than fit on one screen. */
+#define MOS_SHELL_APPS 7
 #define MOS_SHELL_SETTINGS 3
+#define MOS_SHELL_APPS_ROWS 6
 
 typedef struct {
     mos_launcher games;
     int screen;
-    /* Focused row of the menu and of the settings list. */
+    /* Focused row of the menu and of the settings list, and the first menu row
+     * on screen (the menu scrolls). */
     int app;
+    int app_top;
     int setting;
+    /* State of the built-in apps. */
+    mos_calc calc;
+    mos_cal cal;
+    mos_stopwatch stopwatch;
+    mos_conv conv;
+    /* 1 while the calendar follows the clock (cleared when the user browses
+     * to another day). */
+    int cal_today;
     /* Settings. Each one changes what the shell draws right away. */
     int show_date;
     int clock24;
