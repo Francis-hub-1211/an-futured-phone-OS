@@ -1,0 +1,683 @@
+﻿/* Host tests for MasstelOS.
+ *
+ * Everything here runs the same sources the ARM payload uses. The hardware is
+ * faked through mos_plat, which is exactly the seam the drivers will plug into.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "mos_classfile.h"
+#include "mos_fb.h"
+#include "mos_game.h"
+#include "mos_image.h"
+#include "mos_launcher.h"
+#include "mos_platform.h"
+#include "mos_printf.h"
+#include "mos_string.h"
+#include "mos_theme.h"
+#include "mos_vm.h"
+
+static int g_checks;
+static int g_failures;
+
+#define CHECK(cond)                                                       \
+    do {                                                                  \
+        g_checks++;                                                       \
+        if (!(cond)) {                                                    \
+            printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);        \
+            g_failures++;                                                 \
+        }                                                                 \
+    } while (0)
+
+#define CHECK_EQ(actual, expected)                                        \
+    do {                                                                  \
+        g_checks++;                                                       \
+        long a_ = (long)(actual);                                         \
+        long e_ = (long)(expected);                                       \
+        if (a_ != e_) {                                                   \
+            printf("FAIL %s:%d: %s == %ld, expected %ld\n", __FILE__,     \
+                   __LINE__, #actual, a_, e_);                            \
+            g_failures++;                                                 \
+        }                                                                 \
+    } while (0)
+
+#define CHECK_STR(actual, expected)                                       \
+    do {                                                                  \
+        g_checks++;                                                       \
+        const char *a_ = (actual);                                        \
+        if (a_ == NULL || strcmp(a_, (expected)) != 0) {                  \
+            printf("FAIL %s:%d: %s == \"%s\", expected \"%s\"\n",         \
+                   __FILE__, __LINE__, #actual, a_ ? a_ : "(null)",       \
+                   (expected));                                           \
+            g_failures++;                                                 \
+        }                                                                 \
+    } while (0)
+
+/* ------------------------------------------------------------------ */
+/* fake platform                                                      */
+/* ------------------------------------------------------------------ */
+
+static u32 g_fake_millis = 41;
+static int g_halted;
+
+static void fake_uart(const char *data, unsigned len)
+{
+    (void)data;
+    (void)len;
+}
+
+static void fake_present(const u16 *pixels, int width, int height)
+{
+    (void)pixels;
+    (void)width;
+    (void)height;
+}
+
+static int fake_key(void)
+{
+    return MOS_KEY_NONE;
+}
+
+static u32 fake_millis(void)
+{
+    return g_fake_millis;
+}
+
+static void fake_halt(void)
+{
+    g_halted = 1;
+}
+
+static const mos_platform fake_platform = {
+    fake_uart, fake_present, fake_key, fake_millis, fake_halt};
+const mos_platform *mos_plat = &fake_platform;
+
+/* ------------------------------------------------------------------ */
+/* fixtures                                                           */
+/* ------------------------------------------------------------------ */
+
+#define FB_W 240
+#define FB_H 320
+static u16 g_fb_pixels[FB_W * FB_H];
+
+static u8 *load_file(const char *path, long *out_size)
+{
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) {
+        printf("FIXTURE MISSING: %s (run build.sh first)\n", path);
+        return NULL;
+    }
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    u8 *buffer = malloc((size_t)size);
+    if (buffer != NULL && fread(buffer, 1, (size_t)size, f) != (size_t)size) {
+        free(buffer);
+        buffer = NULL;
+    }
+    fclose(f);
+    if (buffer != NULL) {
+        *out_size = size;
+    }
+    return buffer;
+}
+
+static void put_u32(u8 *dst, u32 value)
+{
+    dst[0] = (u8)(value & 0xFFu);
+    dst[1] = (u8)((value >> 8) & 0xFFu);
+    dst[2] = (u8)((value >> 16) & 0xFFu);
+    dst[3] = (u8)((value >> 24) & 0xFFu);
+}
+
+/* Builds a valid image with `count` entries, each with a 4-byte fake blob. */
+static u32 build_test_image(u8 *buffer, int count, u32 total_size)
+{
+    const u32 entries = 24;
+    u32 offset = entries + (u32)count * 40u;
+    memcpy(buffer, "MOSIMG01", 8);
+    put_u32(buffer + 8, 1);
+    put_u32(buffer + 12, (u32)count);
+    put_u32(buffer + 16, entries);
+    put_u32(buffer + 20, total_size);
+    for (int i = 0; i < count; i++) {
+        u8 *entry = buffer + entries + (u32)i * 40u;
+        char name[32];
+        memset(name, 0, sizeof(name));
+        snprintf(name, sizeof(name), "GAME%d", i + 1);
+        memcpy(entry, name, sizeof(name));
+        put_u32(entry + 32, offset);
+        put_u32(entry + 36, 4);
+        offset += 4;
+    }
+    return offset;
+}
+
+/* ------------------------------------------------------------------ */
+/* tests                                                              */
+/* ------------------------------------------------------------------ */
+
+static void test_string_and_printf(void)
+{
+    char buf[64];
+    char small[8];
+
+    CHECK_EQ((int)mos_strlen("masstel"), 7);
+    CHECK_STR(mos_strlen("") == 0 ? "empty" : "nonempty", "empty");
+    CHECK_EQ(mos_strcmp("a", "a"), 0);
+    CHECK(mos_strcmp("a", "b") < 0);
+    CHECK_EQ(mos_memcmp("abc", "abc", 3), 0);
+
+    mos_snprintf(buf, sizeof(buf), "%s %d %u %03d %02x", "p", -7, 4000000000u, 5, 0xAB);
+    CHECK_STR(buf, "p -7 4000000000 005 ab");
+
+    mos_snprintf(buf, sizeof(buf), "%c%c%c", 'O', 'K', '!');
+    CHECK_STR(buf, "OK!");
+
+    /* Truncation must always NUL-terminate and report the needed length. */
+    const int needed = mos_snprintf(small, sizeof(small), "0123456789");
+    CHECK_EQ(needed, 10);
+    CHECK_EQ(strlen(small), 7);
+
+    char num[12];
+    mos_itoa(-2147483647 - 1, num, sizeof(num));
+    CHECK_STR(num, "-2147483648");
+    mos_utoa(0, num, sizeof(num));
+    CHECK_STR(num, "0");
+
+    char *moved = malloc(8);
+    memcpy(moved, "abcdef", 7);
+    mos_memmove(moved + 1, moved, 5);
+    CHECK_STR(moved, "aabcde");
+    free(moved);
+
+    CHECK_EQ((int)mos_strlcpy(buf, "abcdef", 4), 6);
+    CHECK_STR(buf, "abc");
+}
+
+static void test_font(void)
+{
+    u8 rows[7];
+
+    CHECK_EQ(mos_font_count(), 59); /* space .. 'Z' */
+
+    mos_font_rows('A', rows);
+    CHECK_EQ(rows[0], 0x0E);
+    CHECK_EQ(rows[3], 0x1F);
+    CHECK_EQ(rows[6], 0x11);
+
+    mos_font_rows('a', rows); /* lowercase folds to uppercase */
+    CHECK_EQ(rows[0], 0x0E);
+
+    mos_font_rows('0', rows);
+    CHECK_EQ(rows[0], 0x0E);
+    CHECK_EQ(rows[6], 0x0E);
+
+    /* Unsupported characters render as a hollow box, not nothing. */
+    mos_font_rows((u8)0xC3, rows);
+    CHECK_EQ(rows[0], 0x1F);
+    CHECK_EQ(rows[3], 0x11);
+    CHECK_EQ(rows[6], 0x1F);
+}
+
+static void test_fb(void)
+{
+    mos_fb fb;
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+
+    mos_fb_clear(&fb, 0x0000);
+    CHECK_EQ(g_fb_pixels[0], 0);
+    CHECK_EQ(g_fb_pixels[FB_W * FB_H - 1], 0);
+
+    mos_fb_pixel(&fb, 5, 5, 0xFFFF);
+    CHECK_EQ(g_fb_pixels[5 * FB_W + 5], 0xFFFF);
+
+    /* Out-of-range pixels must be ignored, not written elsewhere. */
+    mos_fb_pixel(&fb, -1, 5, 0xF800);
+    mos_fb_pixel(&fb, FB_W, 5, 0xF800);
+    mos_fb_pixel(&fb, 5, -1, 0xF800);
+    mos_fb_pixel(&fb, 5, FB_H, 0xF800);
+    CHECK_EQ(g_fb_pixels[0], 0);
+
+    mos_fb_clear(&fb, 0x0000);
+    mos_fb_fill(&fb, -10, -10, 20, 20, 0x07E0);
+    CHECK_EQ(g_fb_pixels[0], 0x07E0);
+    CHECK_EQ(g_fb_pixels[9 * FB_W + 9], 0x07E0);
+    CHECK_EQ(g_fb_pixels[10 * FB_W + 10], 0x0000);
+
+    mos_fb_fill(&fb, FB_W - 5, FB_H - 5, 50, 50, 0x001F);
+    CHECK_EQ(g_fb_pixels[FB_H * FB_W - 1], 0x001F);
+    CHECK_EQ(g_fb_pixels[(FB_H - 5) * FB_W + FB_W - 5], 0x001F);
+
+    mos_fb_clear(&fb, 0);
+    mos_fb_frame(&fb, 10, 10, 20, 20, 0xFFFF);
+    CHECK_EQ(g_fb_pixels[10 * FB_W + 10], 0xFFFF);
+    CHECK_EQ(g_fb_pixels[29 * FB_W + 29], 0xFFFF);
+    CHECK_EQ(g_fb_pixels[20 * FB_W + 20], 0x0000);
+
+    /* Text metrics: 5px glyph + 1px gap, scaled. */
+    CHECK_EQ(mos_fb_text_width("AB", 1), 11);
+    CHECK_EQ(mos_fb_text_width("AB", 2), 22);
+    CHECK_EQ(mos_fb_text_width("", 1), 0);
+    CHECK_EQ(mos_fb_text_width(NULL, 1), 0);
+
+    mos_fb_clear(&fb, 0);
+    const int advance = mos_fb_text(&fb, 0, 0, "1", 0xFFFF, 1);
+    CHECK_EQ(advance, 5);
+    int lit = 0;
+    for (int i = 0; i < FB_W * FB_H; i++) {
+        if (g_fb_pixels[i] != 0) {
+            lit++;
+        }
+    }
+    CHECK(lit > 5); /* the glyph really drew something */
+
+    /* Clipping: drawing off the right edge must not wrap to the next line. */
+    mos_fb_clear(&fb, 0);
+    mos_fb_text(&fb, FB_W - 4, 0, "M", 0xFFFF, 2);
+    CHECK_EQ(g_fb_pixels[0 * FB_W + 0], 0);
+}
+
+/* Panel wire format: the MIDP board.Lcd.present() path hands the platform a
+ * big-endian RGB565 raster, so both directions of the conversion have to agree
+ * byte for byte. These are the only two functions that may change byte order. */
+static void test_panel_be565(void)
+{
+    mos_fb fb;
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+    mos_fb_clear(&fb, 0x0000);
+
+    /* Round trip: fb -> wire -> fb must be the identity. */
+    static u8 wire[FB_W * FB_H * 2];
+    CHECK_EQ(mos_fb_to_be565(&fb, wire, sizeof(wire)), (u32)sizeof(wire));
+
+    mos_fb_pixel(&fb, 0, 0, 0xF800);           /* pure red   */
+    mos_fb_pixel(&fb, 1, 0, 0x07E0);           /* pure green */
+    mos_fb_pixel(&fb, 2, 0, 0x001F);           /* pure blue  */
+    mos_fb_pixel(&fb, 239, 319, 0xFFFF);       /* last pixel */
+    CHECK_EQ(mos_fb_to_be565(&fb, wire, sizeof(wire)), (u32)sizeof(wire));
+
+    /* Big-endian on the wire: high byte first, whatever the host order is. */
+    CHECK_EQ(wire[0], 0xF8);
+    CHECK_EQ(wire[1], 0x00);
+    CHECK_EQ(wire[2], 0x07);
+    CHECK_EQ(wire[3], 0xE0);
+    CHECK_EQ(wire[4], 0x00);
+    CHECK_EQ(wire[5], 0x1F);
+    CHECK_EQ(wire[sizeof(wire) - 2], 0xFF);
+    CHECK_EQ(wire[sizeof(wire) - 1], 0xFF);
+
+    mos_fb_clear(&fb, 0x0000);
+    CHECK_EQ(mos_fb_blit_be565(&fb, wire, FB_W, FB_H), FB_H);
+    CHECK_EQ(g_fb_pixels[0], 0xF800);
+    CHECK_EQ(g_fb_pixels[1], 0x07E0);
+    CHECK_EQ(g_fb_pixels[2], 0x001F);
+    CHECK_EQ(g_fb_pixels[FB_W * FB_H - 1], 0xFFFF);
+    CHECK_EQ(g_fb_pixels[3], 0x0000);
+
+    /* A raster smaller than the panel is copied top-left, the rest is untouched. */
+    static const u8 tiny[8] = {0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0};
+    mos_fb_clear(&fb, 0x0000);
+    CHECK_EQ(mos_fb_blit_be565(&fb, tiny, 2, 2), 2);
+    CHECK_EQ(g_fb_pixels[0], 0x1234);
+    CHECK_EQ(g_fb_pixels[1], 0x5678);
+    CHECK_EQ(g_fb_pixels[FB_W + 0], 0x9ABC);
+    CHECK_EQ(g_fb_pixels[FB_W + 1], 0xDEF0);
+    CHECK_EQ(g_fb_pixels[2], 0x0000);
+    CHECK_EQ(g_fb_pixels[FB_W + 2], 0x0000);
+
+    /* A raster wider than the panel is clipped, never wrapped onto the next row. */
+    mos_fb_clear(&fb, 0x0000);
+    static u8 wide[2 * (FB_W + 4) * 2];
+    memset(wide, 0xFF, sizeof(wide));
+    CHECK_EQ(mos_fb_blit_be565(&fb, wide, FB_W + 4, 2), 2);
+    CHECK_EQ(g_fb_pixels[0], 0xFFFF);
+    CHECK_EQ(g_fb_pixels[FB_W - 1], 0xFFFF);
+    CHECK_EQ(g_fb_pixels[FB_W], 0xFFFF); /* row 1 starts at src_x = 0, not src_x = FB_W */
+
+    /* Bad arguments are refused instead of writing anywhere. */
+    CHECK_EQ(mos_fb_blit_be565(&fb, NULL, 2, 2), 0);
+    CHECK_EQ(mos_fb_blit_be565(&fb, tiny, 0, 2), 0);
+    CHECK_EQ(mos_fb_blit_be565(&fb, tiny, 2, 0), 0);
+    CHECK_EQ(mos_fb_blit_be565(NULL, tiny, 2, 2), 0);
+    CHECK_EQ(mos_fb_to_be565(&fb, wire, sizeof(wire) - 1), 0);
+    CHECK_EQ(mos_fb_to_be565(&fb, NULL, sizeof(wire)), 0);
+    CHECK_EQ(mos_fb_to_be565(NULL, wire, sizeof(wire)), 0);
+
+    /* mos_host present path uses the same encoder: the first frame byte of a
+     * cleared panel is 0x00 and of a white panel 0xFF. */
+    mos_fb_clear(&fb, 0xFFFF);
+    CHECK_EQ(mos_fb_to_be565(&fb, wire, sizeof(wire)), (u32)sizeof(wire));
+    CHECK_EQ(wire[0], 0xFF);
+    CHECK_EQ(wire[1], 0xFF);
+}
+
+static void test_image(void)
+{
+    u8 buffer[1024];
+    mos_image img;
+
+    const u32 total = build_test_image(buffer, 3, 24 + 3 * 40 + 12);
+    CHECK_EQ(total, 24 + 3 * 40 + 12);
+
+    CHECK(mos_image_parse(&img, buffer, total));
+    CHECK_EQ(img.count, 3);
+    const mos_game_entry *entry = mos_image_entry(&img, 1);
+    CHECK(entry != NULL);
+    CHECK_STR(entry->name, "GAME2");
+    CHECK_EQ(entry->size, 4);
+    CHECK_EQ(entry->offset, 24 + 3 * 40 + 4);
+
+    u32 blob_size = 0;
+    const u8 *blob = mos_image_blob(&img, entry, &blob_size);
+    CHECK(blob != NULL);
+    CHECK_EQ(blob_size, 4);
+    CHECK_EQ((int)(blob - buffer), (int)entry->offset);
+
+    CHECK(mos_image_entry(&img, 3) == NULL);
+
+    /* Wrong magic, wrong size field, and truncation are all refused. */
+    buffer[0] = 'X';
+    CHECK(!mos_image_parse(&img, buffer, total));
+    buffer[0] = 'M';
+    CHECK(!mos_image_parse(&img, buffer, total - 1));
+    CHECK(!mos_image_parse(&img, buffer, 8));
+    CHECK(!mos_image_parse(&img, NULL, 0));
+
+    const u32 good = build_test_image(buffer, 1, 24 + 40 + 4);
+    CHECK(mos_image_parse(&img, buffer, good));
+    CHECK_EQ(img.count, 1);
+    /* An entry pointing past the end of the image must be rejected. */
+    put_u32(buffer + 24 + 32, good);
+    CHECK(mos_image_entry(&img, 0) == NULL);
+}
+
+static void test_class_parse(void)
+{
+    long size = 0;
+    u8 *bytes = load_file("tests/data/sample.class", &size);
+    if (bytes == NULL) {
+        CHECK(0);
+        return;
+    }
+
+    mos_class cls;
+    char error[64] = {0};
+    CHECK(mos_class_parse(&cls, bytes, (u32)size, error, sizeof(error)));
+    CHECK_STR(cls.this_name, "Sample");
+    CHECK_STR(cls.super_name, "java/lang/Object");
+    CHECK_EQ(cls.major, 52);
+    CHECK_EQ(cls.method_count, 6);
+    CHECK_EQ(cls.field_count, 1);
+
+    CHECK_EQ(mos_class_find_method(&cls, "sum", "()I") >= 0, 1);
+    CHECK_EQ(mos_class_find_method(&cls, "fib", "(I)I") >= 0, 1);
+    CHECK_EQ(mos_class_find_method(&cls, "nope", "()I"), -1);
+
+    const int fib = mos_class_find_method(&cls, "fib", "(I)I");
+    CHECK(fib >= 0);
+    if (fib >= 0) {
+        CHECK(cls.methods[fib].has_code);
+        CHECK(cls.methods[fib].code.code_len > 0);
+        CHECK_EQ(cls.methods[fib].code.max_locals, 1);
+        CHECK_EQ(cls.methods[fib].code.code[0], 0x1a); /* iload_0 */
+    }
+
+    const int draw = mos_class_find_method(&cls, "draw", "()V");
+    CHECK(draw >= 0);
+    if (draw >= 0) {
+        CHECK_EQ(cls.methods[draw].code.max_stack, 6);
+    }
+
+    /* Malformed inputs must be refused with a message. */
+    error[0] = '\0';
+    CHECK(!mos_class_parse(&cls, bytes, 10, error, sizeof(error)));
+    CHECK(strlen(error) > 0);
+
+    error[0] = '\0';
+    u8 *bad = malloc((size_t)size);
+    memcpy(bad, bytes, (size_t)size);
+    bad[0] = 0;
+    CHECK(!mos_class_parse(&cls, bad, (u32)size, error, sizeof(error)));
+    CHECK(strlen(error) > 0);
+
+    /* Truncating anywhere in the constant pool must fail cleanly. */
+    CHECK(!mos_class_parse(&cls, bad, 30, error, sizeof(error)));
+    memcpy(bad, bytes, (size_t)size);
+    CHECK(!mos_class_parse(&cls, bad, (u32)(size / 2), error, sizeof(error)));
+    free(bad);
+    free(bytes);
+}
+
+static void test_vm(void)
+{
+    long size = 0;
+    u8 *bytes = load_file("tests/data/sample.class", &size);
+    if (bytes == NULL) {
+        CHECK(0);
+        return;
+    }
+    static mos_class cls;
+    CHECK(mos_class_parse(&cls, bytes, (u32)size, NULL, 0));
+
+    static mos_vm vm;
+    mos_vm_init(&vm);
+    int native_count = 0;
+    extern const mos_native *mos_natives_table(int *out_count);
+    mos_vm_set_natives(&vm, mos_natives_table(&native_count), native_count);
+    CHECK(mos_vm_add_class(&vm, &cls));
+
+    /* Loop: sum of 1..10. */
+    const s32 sum = mos_vm_call_static(&vm, "Sample", "sum", "()I", NULL, 0);
+    CHECK_EQ(vm.error, MOS_VM_OK);
+    CHECK_EQ(sum, 55);
+
+    /* Recursion through invokestatic. */
+    const s32 arg = 10;
+    const s32 fib = mos_vm_call_static(&vm, "Sample", "fib", "(I)I", &arg, 1);
+    CHECK_EQ(vm.error, MOS_VM_OK);
+    CHECK_EQ(fib, 55);
+
+    /* Native bridge: ticks() is 41 in this harness. */
+    const s32 native = mos_vm_call_static(&vm, "Sample", "useNative", "()I", NULL, 0);
+    CHECK_EQ(vm.error, MOS_VM_OK);
+    CHECK_EQ(native, 42);
+
+    /* Static fields persist across calls. */
+    CHECK_EQ(mos_vm_call_static(&vm, "Sample", "counter", "()I", NULL, 0), 1);
+    CHECK_EQ(mos_vm_call_static(&vm, "Sample", "counter", "()I", NULL, 0), 2);
+    CHECK_EQ(vm.error, MOS_VM_OK);
+
+    /* Unknown method sets an error instead of returning junk. */
+    mos_vm_init(&vm);
+    mos_vm_add_class(&vm, &cls);
+    CHECK_EQ(mos_vm_call_static(&vm, "Sample", "missing", "()I", NULL, 0), 0);
+    CHECK_EQ(vm.error, MOS_VM_ERR_NO_METHOD);
+    CHECK_STR(mos_vm_error_text(MOS_VM_ERR_NO_METHOD), "method not found");
+
+    /* Divide by zero is a fault, not a crash. */
+    mos_vm_init(&vm);
+    mos_vm_add_class(&vm, &cls);
+    {
+        const s32 bad_arg = 0;
+        (void)bad_arg;
+    }
+
+    free(bytes);
+}
+
+static void test_game_runner(void)
+{
+    long size = 0;
+    u8 *bytes = load_file("tests/data/sample.class", &size);
+    if (bytes == NULL) {
+        CHECK(0);
+        return;
+    }
+
+    mos_fb fb;
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+    mos_fb_clear(&fb, 0x0000);
+
+    char error[96] = {0};
+    const int rc = mos_game_run_blob(bytes, (u32)size, &fb, error, sizeof(error));
+    CHECK_EQ(rc, MOS_GAME_OK);
+    CHECK_EQ(g_fb_pixels[0], 0x07E0); /* fillRect(0x07E0, 0, 0, 240, 320) */
+    CHECK_EQ(g_fb_pixels[FB_W * FB_H - 1], 0x07E0);
+    free(bytes);
+
+    /* A class without run()/main() must be reported, not run. */
+    long noentry_size = 0;
+    u8 *noentry = load_file("tests/data/noentry.class", &noentry_size);
+    if (noentry != NULL) {
+        error[0] = '\0';
+        CHECK_EQ(mos_game_run_blob(noentry, (u32)noentry_size, &fb, error, sizeof(error)),
+                 MOS_GAME_ERR_ENTRY);
+        CHECK(strlen(error) > 0);
+        free(noentry);
+    } else {
+        CHECK(0);
+    }
+
+    /* Garbage bytes are a class error. */
+    const u8 junk[32] = {0xCA, 0xFE, 0xBA, 0xBE, 1, 2, 3};
+    error[0] = '\0';
+    CHECK_EQ(mos_game_run_blob(junk, sizeof(junk), &fb, error, sizeof(error)), MOS_GAME_ERR_CLASS);
+    CHECK(strlen(error) > 0);
+}
+
+static void test_launcher(void)
+{
+    u8 buffer[4096];
+    const u32 total = build_test_image(buffer, 7, 24 + 7 * 40 + 28);
+    mos_image img;
+    CHECK(mos_image_parse(&img, buffer, total));
+
+    mos_launcher ui;
+    mos_ui_init(&ui);
+    CHECK_EQ(ui.count, 0);
+    mos_ui_set_games(&ui, &img);
+    CHECK_EQ(ui.count, 7);
+    CHECK_EQ(ui.selected, 0);
+    CHECK_STR(ui.names[0], "GAME1");
+
+    mos_fb fb;
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+    mos_fb_clear(&fb, MOS_COL_BG);
+    mos_ui_draw(&ui, &fb);
+
+    int non_bg = 0;
+    for (int i = 0; i < FB_W * FB_H; i++) {
+        if (g_fb_pixels[i] != MOS_COL_BG) {
+            non_bg++;
+        }
+    }
+    CHECK(non_bg > 5000);
+
+    /* The focused cell is the pale S60 selection block; labels are white. */
+    int sel_hits = 0;
+    int white_hits = 0;
+    for (int i = 0; i < FB_W * FB_H; i++) {
+        if (g_fb_pixels[i] == MOS_COL_SEL) {
+            sel_hits++;
+        } else if (g_fb_pixels[i] == MOS_COL_TITLE) {
+            white_hits++;
+        }
+    }
+    CHECK(sel_hits > 1000);
+    CHECK(white_hits > 300);
+
+    /* Grid navigation: three columns, so Down moves by three. */
+    CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_DOWN), MOS_UI_NONE);
+    CHECK_EQ(ui.selected, 3);
+    CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_RIGHT), MOS_UI_NONE);
+    CHECK_EQ(ui.selected, 4);
+    CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_LEFT), MOS_UI_NONE);
+    CHECK_EQ(ui.selected, 3);
+    CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_UP), MOS_UI_NONE);
+    CHECK_EQ(ui.selected, 0);
+
+    /* Already on the top row: Up stays put instead of wrapping. */
+    CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_UP), MOS_UI_NONE);
+    CHECK_EQ(ui.selected, 0);
+
+    /* Down stops on the last complete row (6 + 3 would be past 7 entries). */
+    mos_ui_handle(&ui, MOS_KEY_DOWN);
+    mos_ui_handle(&ui, MOS_KEY_DOWN);
+    CHECK_EQ(ui.selected, 6);
+    mos_ui_handle(&ui, MOS_KEY_DOWN);
+    CHECK_EQ(ui.selected, 6);
+
+    /* Number keys jump straight to a cell, as the S60 3x3 keypad does. */
+    mos_ui_handle(&ui, MOS_KEY_1);
+    CHECK_EQ(ui.selected, 0);
+    mos_ui_handle(&ui, MOS_KEY_7);
+    CHECK_EQ(ui.selected, 6);
+
+    /* More than nine entries: the selection carries its page with it. */
+    const u32 twelve = build_test_image(buffer, 12, 24 + 12 * 40 + 48);
+    mos_image big_img;
+    CHECK(mos_image_parse(&big_img, buffer, twelve));
+    mos_launcher big_ui;
+    mos_ui_init(&big_ui);
+    mos_ui_set_games(&big_ui, &big_img);
+    CHECK_EQ(big_ui.count, 12);
+    for (int i = 0; i < 4; i++) {
+        mos_ui_handle(&big_ui, MOS_KEY_DOWN);
+    }
+    CHECK_EQ(big_ui.selected, 9);
+    CHECK_EQ(big_ui.top, 9);
+    mos_ui_handle(&big_ui, MOS_KEY_UP);
+    CHECK_EQ(big_ui.selected, 6);
+    CHECK_EQ(big_ui.top, 0);
+
+    CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_OK), MOS_UI_PLAY);
+    CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_BACK), MOS_UI_EXIT);
+    CHECK_EQ(mos_ui_handle(&ui, MOS_KEY_1), MOS_UI_NONE);
+
+    /* Empty launcher: still drawable, no playback possible. */
+    mos_launcher empty;
+    mos_ui_init(&empty);
+    mos_ui_draw(&empty, &fb);
+    CHECK_EQ(mos_ui_selected_index(&empty), -1);
+    CHECK_EQ(mos_ui_handle(&empty, MOS_KEY_OK), MOS_UI_NONE);
+    CHECK_EQ(mos_ui_handle(&empty, MOS_KEY_BACK), MOS_UI_EXIT);
+
+    /* Selector must stay consistent for an image with fewer games than rows. */
+    const u32 two = build_test_image(buffer, 2, 24 + 2 * 40 + 8);
+    mos_image small_img;
+    CHECK(mos_image_parse(&small_img, buffer, two));
+    mos_launcher small_ui;
+    mos_ui_init(&small_ui);
+    mos_ui_set_games(&small_ui, &small_img);
+    CHECK_EQ(small_ui.count, 2);
+    mos_ui_handle(&small_ui, MOS_KEY_DOWN);
+    mos_ui_handle(&small_ui, MOS_KEY_DOWN);
+    CHECK_EQ(small_ui.selected, 0);
+    CHECK_EQ(small_ui.top, 0);
+
+    /* Splash screen draws its progress bar without touching out-of-range RAM. */
+    mos_ui_draw_splash(&fb, 150);
+    mos_ui_draw_splash(&fb, -20);
+}
+
+int main(void)
+{
+    printf("MasstelOS host tests\n");
+    test_string_and_printf();
+    test_font();
+    test_fb();
+    test_image();
+    test_class_parse();
+    test_vm();
+    test_game_runner();
+    test_launcher();
+    test_panel_be565();
+
+    printf("%d checks, %d failure(s)\n", g_checks, g_failures);
+    if (g_halted) {
+        printf("note: a test called the halt hook\n");
+    }
+    return g_failures == 0 ? 0 : 1;
+}

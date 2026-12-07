@@ -1,0 +1,45 @@
+/* MasstelOS - home screen / game launcher UI.
+ *
+ * Pure drawing + input state, no platform calls, so tests can drive it and dump
+ * frames. The visual language: dark navy shell, teal header, amber selection bar,
+ * 5x7 caps type. Designed for 240x320 at scale 1 and 2.
+ */
+#ifndef MOS_LAUNCHER_H
+#define MOS_LAUNCHER_H
+
+#include "mos_fb.h"
+#include "mos_image.h"
+
+/* Room for the built-in image entries plus every .jar found on the SD card. */
+#define MOS_LAUNCHER_MAX_GAMES 128
+/* S60 main menu: a 3x3 icon grid, one page of nine applications. */
+#define MOS_LAUNCHER_COLS 3
+#define MOS_LAUNCHER_ROWS 3
+#define MOS_LAUNCHER_PAGE (MOS_LAUNCHER_COLS * MOS_LAUNCHER_ROWS)
+
+typedef struct {
+    char names[MOS_LAUNCHER_MAX_GAMES][MOS_IMAGE_NAME_LEN];
+    u32 blob_offset[MOS_LAUNCHER_MAX_GAMES];
+    u32 blob_size[MOS_LAUNCHER_MAX_GAMES];
+    int count;
+    int selected;
+    int top;
+} mos_launcher;
+
+enum {
+    MOS_UI_NONE = 0,
+    MOS_UI_PLAY,  /* OK pressed: caller should run the selected blob */
+    MOS_UI_EXIT   /* BACK / right soft key */
+};
+
+void mos_ui_init(mos_launcher *ui);
+void mos_ui_set_games(mos_launcher *ui, const mos_image *img);
+/* Appends one more entry (used for .jar games found on the card). Returns the
+ * new index, or -1 when the menu is full. The caller keeps the path. */
+int mos_ui_add_name(mos_launcher *ui, const char *name);
+void mos_ui_draw(const mos_launcher *ui, const mos_fb *fb);
+void mos_ui_draw_splash(const mos_fb *fb, int progress_percent);
+int mos_ui_handle(mos_launcher *ui, int key);
+int mos_ui_selected_index(const mos_launcher *ui);
+
+#endif /* MOS_LAUNCHER_H */

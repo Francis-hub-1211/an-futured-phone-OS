@@ -1,0 +1,9 @@
+build/
+.tools/
+dumps/
+tests/data/
+*.bin
+*.elf
+*.img
+*.ppm
+__pycache__/

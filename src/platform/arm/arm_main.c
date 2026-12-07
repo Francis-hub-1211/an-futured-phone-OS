@@ -1,0 +1,185 @@
+/* MasstelOS ARM platform: what runs on the phone today.
+ *
+ * Every hardware hook here is a deliberate stub. No peripheral register address
+ * in this file is guessed: the UMS9117 UART/SPI/LCD/keypad bases still have to
+ * come out of a firmware dump (Phase 3 of the plan). Until then the payload
+ * boots, builds its UI in RAM, logs to an in-RAM ring buffer that a debugger can
+ * read, and draws nothing on the panel.
+ *
+ * What this buys us: the launcher and the JVM are exercised on real ARM code
+ * with the real memory layout, so the only missing pieces are the drivers.
+ */
+#include "mos_fb.h"
+#include "mos_game.h"
+#include "mos_image.h"
+#include "mos_launcher.h"
+#include "mos_platform.h"
+#include "mos_string.h"
+
+#define MOS_PANEL_W 240
+#define MOS_PANEL_H 320
+
+/* Fixed by convention with the uploader (tools/flash.py): the game image is
+ * loaded at 0x80800000, 7 MiB above the payload. */
+#define MOS_IMAGE_BASE 0x80800000u
+
+static u16 g_framebuffer[MOS_PANEL_W * MOS_PANEL_H];
+static mos_fb g_fb;
+
+/* Log ring: readable from a debugger as `g_log_ring`/`g_log_len`. */
+static char g_log_ring[4096];
+static volatile u32 g_log_len;
+
+static u32 g_ticks;
+static mos_launcher g_ui;
+static int g_need_redraw = 1;
+
+/* Virtual key queue; a real keypad ISR will push into this later. */
+#define KEY_QUEUE_LEN 16
+static volatile int g_key_queue[KEY_QUEUE_LEN];
+static volatile u32 g_key_head;
+static volatile u32 g_key_tail;
+
+void arm_key_push(int key)
+{
+    const u32 next = (g_key_head + 1u) % KEY_QUEUE_LEN;
+    if (next != g_key_tail) {
+        g_key_queue[g_key_head] = key;
+        g_key_head = next;
+    }
+}
+
+static int arm_key_poll(void)
+{
+    if (g_key_tail == g_key_head) {
+        return MOS_KEY_NONE;
+    }
+    const int key = g_key_queue[g_key_tail];
+    g_key_tail = (g_key_tail + 1u) % KEY_QUEUE_LEN;
+    return key;
+}
+
+static void arm_uart_write(const char *data, unsigned len)
+{
+    for (unsigned i = 0; i < len; i++) {
+        g_log_ring[g_log_len % sizeof(g_log_ring)] = data[i];
+        g_log_len++;
+    }
+    /* TODO(phase-3): write to the UART once its base address is known from the
+     * firmware dump. Do not invent one: a wrong address can hang the bus. */
+}
+
+static void arm_panel_present(const u16 *pixels, int width, int height)
+{
+    (void)pixels;
+    (void)width;
+    (void)height;
+    /* TODO(phase-3): SPI panel flush (GC9305 on TA-1278; TA-1272 unknown). */
+}
+
+static u32 arm_millis(void)
+{
+    /* No timer driver yet: the counter only advances on each main-loop pass so
+     * that game code polling ticks() still makes progress. */
+    return g_ticks;
+}
+
+static void arm_halt(void)
+{
+    for (;;) {
+        __asm__ volatile("wfi");
+    }
+}
+
+static const mos_platform g_platform = {
+    .uart_write = arm_uart_write,
+    .panel_present = arm_panel_present,
+    .key_poll = arm_key_poll,
+    .millis = arm_millis,
+    .halt = arm_halt,
+};
+const mos_platform *mos_plat = &g_platform;
+
+static void draw_frame(void)
+{
+    mos_ui_draw(&g_ui, &g_fb);
+    if (mos_plat->panel_present != MOS_NULL) {
+        mos_plat->panel_present(g_fb.pixels, g_fb.width, g_fb.height);
+    }
+}
+
+static void play_selected(const mos_image *img)
+{
+    const int index = mos_ui_selected_index(&g_ui);
+    if (index < 0) {
+        return;
+    }
+    const mos_game_entry *entry = mos_image_entry(img, (u32)index);
+    if (entry == MOS_NULL) {
+        return;
+    }
+    u32 size = 0;
+    const u8 *blob = mos_image_blob(img, entry, &size);
+    if (blob == MOS_NULL) {
+        return;
+    }
+
+    char err[64];
+    const int rc = mos_game_run_blob(blob, size, &g_fb, err, sizeof(err));
+    if (rc != MOS_GAME_OK && rc != MOS_GAME_ERR_EXIT) {
+        mos_log("game failed: %s\n", err);
+        mos_fb_fill(&g_fb, 12, 128, MOS_PANEL_W - 24, 56, MOS_RGB565(120, 20, 20));
+        mos_fb_text(&g_fb, 20, 140, "GAME ERROR", MOS_RGB565(255, 240, 240), 2);
+        mos_fb_text(&g_fb, 20, 160, err, MOS_RGB565(255, 200, 200), 1);
+        if (mos_plat->panel_present != MOS_NULL) {
+            mos_plat->panel_present(g_fb.pixels, g_fb.width, g_fb.height);
+        }
+    }
+    g_need_redraw = 1;
+}
+
+int kmain(void)
+{
+    /* Declaration lives in mos_platform.h indirectly; keep the signature the
+     * same as the C entry point the assembly stub calls. */
+    mos_fb_attach(&g_fb, g_framebuffer, MOS_PANEL_W, MOS_PANEL_H);
+
+    mos_log("MasstelOS payload %s\n", "0.1");
+    mos_ui_draw_splash(&g_fb, 100);
+
+    mos_image img;
+    const u32 declared = *(const u32 *)(MOS_IMAGE_BASE + 20);
+    /* Never trust a size field read out of uninitialised RAM: cap it at the
+     * amount the uploader is allowed to place there. */
+    const u32 image_size = declared <= (8u * 1024u * 1024u) ? declared : 0u;
+    const int have_image = mos_image_parse(&img, (const u8 *)MOS_IMAGE_BASE, image_size);
+    if (have_image) {
+        mos_log("image: %u games\n", (unsigned)img.count);
+    } else {
+        mos_log("image: none at 0x%08x\n", (unsigned)MOS_IMAGE_BASE);
+    }
+
+    mos_ui_init(&g_ui);
+    if (have_image) {
+        mos_ui_set_games(&g_ui, &img);
+    }
+
+    for (;;) {
+        if (g_need_redraw) {
+            draw_frame();
+            g_need_redraw = 0;
+        }
+        const int key = arm_key_poll();
+        if (key != MOS_KEY_NONE) {
+            const int action = mos_ui_handle(&g_ui, key);
+            g_need_redraw = 1;
+            if (action == MOS_UI_PLAY && have_image) {
+                play_selected(&img);
+            } else if (action == MOS_UI_EXIT) {
+                mos_log("exit requested (nothing to return to yet)\n");
+            }
+        }
+        g_ticks++;
+    }
+    return 0;
+}
