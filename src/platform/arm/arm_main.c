@@ -97,6 +97,12 @@ static const mos_platform g_platform = {
     .key_poll = arm_key_poll,
     .millis = arm_millis,
     .halt = arm_halt,
+    /* No flash/key-value store driver yet, so Settings values live in RAM for
+     * the session and Settings > System reports "RAM ONLY". Both hooks become
+     * real once the UMS9117 flash layout is known from a dump - do not fake a
+     * write to an unverified address. */
+    .settings_read = MOS_NULL,
+    .settings_write = MOS_NULL,
 };
 const mos_platform *mos_plat = &g_platform;
 

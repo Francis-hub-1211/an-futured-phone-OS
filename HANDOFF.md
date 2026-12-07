@@ -21,7 +21,9 @@ Java thì phải tự mang theo máy ảo. Trên PC đã chạy được; trên 
 | Hạng mục | Trạng thái |
 | --- | --- |
 | Build host + ARM (`./build.sh`) | ✅ chạy được, không cần admin |
-| Test host (`./build/mostest`) | ✅ **142 checks, 0 failure** (README còn ghi 132 — đã cũ) |
+| Test host (`./build/mostest`) | ✅ **462 checks, 0 failure** (README còn ghi 132 — đã cũ) |
+| Settings app (`src/ui/settings.c`) | ✅ 5 nhóm, 27 mục; DISPLAY + SYSTEM chạy thật, SOUND/STORAGE/SECURITY báo N/A |
+| Lưu cài đặt | ✅ blob 29 byte qua `settings_read/write` (host+emulator = file, ARM = RAM) |
 | Launcher 240×320 | ✅ render ra `build/frame.png` |
 | J2ME runtime (Flint JVM + MIDP) trên PC | ✅ chạy jar gốc qua `build/j2merun.exe` |
 | Bộ game mẫu | ✅ **100 jar** trong `sdcard/games/`, copy vào `build/games/` khi build |
@@ -34,8 +36,8 @@ Java thì phải tự mang theo máy ảo. Trên PC đã chạy được; trên 
 
 ```
 src/boot/        start_arm.S, link.ld
-src/core/        string/printf/log freestanding
-src/ui/          framebuffer, font 5x7, launcher, đọc ảnh game
+src/core/        string/printf/log freestanding, mos_settings (model + blob)
+src/ui/          framebuffer, font 5x7, launcher, shell, settings app, đọc ảnh game
 src/jvm/         parser class file + interpreter số nguyên (SNAKE-level)
 src/platform/    host/ (PC), win32/ (cửa sổ giả lập), arm/ (payload, stub)
 j2me/src/        lớp platform của Flint/MIDP cho PC — 5 file phải port sang ARM
@@ -77,7 +79,10 @@ stack cellular nằm trong kernel đã ký.
 3. **Đưa `build/jars_blob.o` vào link ARM** — hiện 1.9 MB jar không nằm trong payload điện thoại.
 4. **Âm thanh**: `board.Audio` chưa có → game chạy im lặng. Thêm native/stub khi cần.
 5. **Driver thật** (UART/LCD/keypad): chỉ làm khi có dump TA-1272. Không suy đoán địa chỉ.
-6. **Dọn tài liệu**: README ghi 132 test → sửa thành 142; ghi rõ `build/games/` có 100 jar.
+6. **Dọn tài liệu**: README ghi 132 test → sửa thành 462; ghi rõ `build/games/` có 100 jar.
+7. **Settings còn thiếu driver** (xem `docs/SETTINGS.md` §6): backlight hook → BRIGHTNESS,
+   idle timer → SCREEN TIMEOUT, `board.Audio` → cả nhóm SOUND, flash+FAT → STORAGE và
+   lưu cài đặt bền, lock screen + secure store → SECURITY. UI đã sẵn, chỉ cần hook.
 
 ## 7. Quy tắc khi làm việc trong repo này
 

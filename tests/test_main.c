@@ -90,8 +90,39 @@ static void fake_halt(void)
     g_halted = 1;
 }
 
-static const mos_platform fake_platform = {
-    fake_uart, fake_present, fake_key, fake_millis, fake_halt};
+/* Settings store behind the two optional mos_platform hooks: a RAM buffer with
+ * the exact contract a flash-backed store will have. */
+static u8 g_store[MOS_SET_BLOB_LEN];
+static int g_store_len;
+static int g_store_writes;
+
+static int fake_settings_read(u8 *dst, int cap)
+{
+    if (g_store_len <= 0 || cap < g_store_len) {
+        return 0;
+    }
+    memcpy(dst, g_store, (size_t)g_store_len);
+    return g_store_len;
+}
+
+static int fake_settings_write(const u8 *src, int len)
+{
+    if (len <= 0 || len > (int)sizeof(g_store)) {
+        return 0;
+    }
+    memcpy(g_store, src, (size_t)len);
+    g_store_len = len;
+    g_store_writes++;
+    return len;
+}
+
+static const mos_platform fake_platform = {fake_uart,
+                                           fake_present,
+                                           fake_key,
+                                           fake_millis,
+                                           fake_halt,
+                                           fake_settings_read,
+                                           fake_settings_write};
 const mos_platform *mos_plat = &fake_platform;
 
 /* ------------------------------------------------------------------ */
@@ -724,10 +755,10 @@ static void test_shell(void)
     mos_shell_set_time(&sh, 2026, 12, 7, 9, 5, 3);
     mos_shell_clock_text(&sh, text, sizeof(text));
     CHECK_STR(text, "09:05:03");
-    sh.show_seconds = 0;
+    sh.cfg.show_seconds = 0;
     mos_shell_clock_text(&sh, text, sizeof(text));
     CHECK_STR(text, "09:05");
-    sh.clock24 = 0;
+    sh.cfg.clock24 = 0;
     mos_shell_clock_text(&sh, text, sizeof(text));
     CHECK_STR(text, "9:05 AM");
     mos_shell_set_time(&sh, 2026, 12, 7, 21, 5, 0);
@@ -735,7 +766,8 @@ static void test_shell(void)
     CHECK_STR(text, "9:05 PM");
     mos_shell_date_text(&sh, text, sizeof(text));
     CHECK_STR(text, "MON 7 DEC 2026");
-    sh.clock24 = 1;
+    sh.cfg.clock24 = 1;
+    sh.cfg.show_seconds = 1;
     mos_shell_set_time(&sh, 2026, 1, 1, 0, 0, 0);
     mos_shell_date_text(&sh, text, sizeof(text));
     CHECK_STR(text, "THU 1 JAN 2026");
@@ -764,24 +796,30 @@ static void test_shell(void)
     CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_BACK), MOS_UI_NONE);
     CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
 
-    /* Settings rows change real shell state. */
+    /* Settings is its own app: group list -> items -> value change, and the
+     * shell reads the same mos_settings the app writes. */
     CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_DOWN), MOS_UI_NONE);
     CHECK_EQ(sh.app, 6); /* Settings */
     CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_OK), MOS_UI_NONE);
     CHECK_EQ(sh.screen, MOS_SCREEN_SETTINGS);
-    CHECK_EQ(sh.setting, 0);
-    const int date_before = sh.show_date;
-    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_OK), MOS_UI_NONE);
-    CHECK(sh.show_date != date_before);
-    mos_shell_handle(&sh, MOS_KEY_DOWN);
-    const int hour_before = sh.clock24;
-    mos_shell_handle(&sh, MOS_KEY_RIGHT);
-    CHECK(sh.clock24 != hour_before);
-    mos_shell_handle(&sh, MOS_KEY_DOWN);
-    const int seconds_before = sh.show_seconds;
-    mos_shell_handle(&sh, MOS_KEY_OK);
-    CHECK(sh.show_seconds != seconds_before);
+    CHECK_EQ(sh.setapp.level, MOS_SET_LEVEL_GROUPS);
+    CHECK_EQ(sh.setapp.group, MOS_SET_GROUP_DISPLAY);
     mos_shell_draw(&sh, &fb);
+
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_OK), MOS_UI_NONE); /* open DISPLAY */
+    CHECK_EQ(sh.setapp.level, MOS_SET_LEVEL_ITEMS);
+    const int theme_before = sh.cfg.theme;
+    mos_shell_handle(&sh, MOS_KEY_DOWN); /* THEME */
+    CHECK_EQ(sh.setapp.item, 1);
+    mos_shell_handle(&sh, MOS_KEY_RIGHT);
+    CHECK(sh.cfg.theme != theme_before);
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_LEFT), MOS_UI_NONE);
+    CHECK_EQ(sh.cfg.theme, theme_before);
+    mos_shell_draw(&sh, &fb); /* draws with the theme palette */
+
+    /* Back unwinds the app, then the shell; leaving saves the blob. */
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_BACK), MOS_UI_NONE);
+    CHECK_EQ(sh.setapp.level, MOS_SET_LEVEL_GROUPS);
     CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_BACK), MOS_UI_NONE);
     CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
     CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_BACK), MOS_UI_NONE);
@@ -985,6 +1023,300 @@ static void test_apps(void)
     sh.screen = MOS_SCREEN_APPS;
     mos_shell_draw(&sh, &fb);
 }
+/* Settings: model, blob, palettes, item table, the app's key flow and the way
+ * the shell honours the values. */
+static void test_settings(void)
+{
+    mos_fb fb;
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+
+    mos_settings s;
+    mos_settings_defaults(&s);
+    CHECK_EQ(s.wallpaper, 0);
+    CHECK_EQ(s.theme, 0);
+    CHECK_EQ(s.font, 0);
+    CHECK_EQ(s.show_clock, 1);
+    CHECK_EQ(s.show_date, 1);
+    CHECK_EQ(s.clock24, 1);
+    CHECK_EQ(s.show_seconds, 1);
+    CHECK_STR(s.name, "MASSTEL 215");
+    CHECK_EQ(mos_settings_label_scale(&s), 2);
+    s.font = 1;
+    CHECK_EQ(mos_settings_label_scale(&s), 3);
+    mos_settings_defaults(&s);
+
+    /* Names and palettes fall back instead of reading out of range. */
+    CHECK_STR(mos_settings_wallpaper_name(0), "DUSK");
+    CHECK_STR(mos_settings_wallpaper_name(3), "PLAIN");
+    CHECK_STR(mos_settings_wallpaper_name(9), "DUSK");
+    CHECK_STR(mos_settings_theme_name(1), "AMBER");
+    CHECK_STR(mos_settings_theme_name(-1), "S60 BLUE");
+    CHECK_EQ(mos_settings_palette(0)->bg, MOS_COL_BG);
+    CHECK(mos_settings_palette(1)->bg != MOS_COL_BG);
+    CHECK_EQ(mos_settings_palette(42)->bg, MOS_COL_BG);
+
+    /* Blob round trip, then rejection of anything damaged. */
+    s.wallpaper = 2;
+    s.theme = 1;
+    s.font = 1;
+    s.show_clock = 0;
+    s.show_date = 0;
+    s.clock24 = 0;
+    s.show_seconds = 0;
+    mos_strlcpy(s.name, "FRANCIS", sizeof(s.name));
+    u8 blob[MOS_SET_BLOB_LEN];
+    CHECK_EQ(mos_settings_encode(&s, blob, (int)sizeof(blob)), MOS_SET_BLOB_LEN);
+    CHECK_EQ(blob[0], 'M');
+    CHECK_EQ(mos_settings_encode(&s, blob, 8), 0);
+
+    mos_settings out;
+    mos_settings_defaults(&out);
+    CHECK_EQ(mos_settings_decode(&out, blob, MOS_SET_BLOB_LEN), 1);
+    CHECK_EQ(out.wallpaper, 2);
+    CHECK_EQ(out.theme, 1);
+    CHECK_EQ(out.font, 1);
+    CHECK_EQ(out.show_clock, 0);
+    CHECK_EQ(out.show_seconds, 0);
+    CHECK_STR(out.name, "FRANCIS");
+
+    u8 bad[MOS_SET_BLOB_LEN];
+    memcpy(bad, blob, sizeof(bad));
+    bad[5] = 9; /* wallpaper out of range */
+    CHECK_EQ(mos_settings_decode(&out, bad, MOS_SET_BLOB_LEN), 0);
+    CHECK_EQ(out.wallpaper, 2); /* rejected blobs do not touch the struct */
+    CHECK_EQ(mos_settings_decode(&out, blob, 4), 0);
+    CHECK_EQ(mos_settings_decode(&out, NULL, MOS_SET_BLOB_LEN), 0);
+
+    /* Store hooks: save once, load back, and fall back on a damaged blob. */
+    g_store_len = 0;
+    g_store_writes = 0;
+    CHECK_EQ(mos_settings_persistent(), 1);
+    CHECK_EQ(mos_settings_save(&s), 1);
+    CHECK_EQ(g_store_writes, 1);
+    mos_settings loaded;
+    CHECK_EQ(mos_settings_load(&loaded), 1);
+    CHECK_EQ(loaded.theme, 1);
+    CHECK_STR(loaded.name, "FRANCIS");
+    g_store[6] = 9; /* theme byte: checksum no longer matches */
+    CHECK_EQ(mos_settings_load(&loaded), 0); /* damaged blob: defaults, no junk */
+    CHECK_EQ(loaded.theme, 0);
+    g_store_len = 0;
+    CHECK_EQ(mos_settings_load(&loaded), 0);
+    CHECK_EQ(loaded.theme, 0);
+
+    /* Item table: counts, support flags, values and hints. */
+    CHECK_EQ(mos_settings_item_count(MOS_SET_GROUP_DISPLAY), 9);
+    CHECK_EQ(mos_settings_item_count(MOS_SET_GROUP_SOUND), 6);
+    CHECK_EQ(mos_settings_item_count(MOS_SET_GROUP_STORAGE), 4);
+    CHECK_EQ(mos_settings_item_count(MOS_SET_GROUP_SECURITY), 3);
+    CHECK_EQ(mos_settings_item_count(MOS_SET_GROUP_SYSTEM), 5);
+    CHECK_EQ(mos_settings_item_count(99), 0);
+    CHECK_STR(mos_settings_item_name(MOS_SET_GROUP_DISPLAY, 0), "WALLPAPER");
+    CHECK_STR(mos_settings_item_name(MOS_SET_GROUP_SYSTEM, 4), "RESET");
+    CHECK_STR(mos_settings_item_name(MOS_SET_GROUP_SOUND, 12), "");
+    CHECK_EQ(mos_settings_item_supported(MOS_SET_GROUP_DISPLAY, 6), 1);
+    CHECK_EQ(mos_settings_item_supported(MOS_SET_GROUP_DISPLAY, 7), 0); /* brightness */
+    CHECK_EQ(mos_settings_item_supported(MOS_SET_GROUP_SOUND, 0), 0);
+    CHECK_EQ(mos_settings_item_supported(MOS_SET_GROUP_STORAGE, 0), 0);
+    CHECK_EQ(mos_settings_item_supported(MOS_SET_GROUP_SECURITY, 1), 0);
+    CHECK_EQ(mos_settings_item_supported(MOS_SET_GROUP_SYSTEM, 4), 1);
+    CHECK(mos_settings_item_hint(MOS_SET_GROUP_SOUND, 0)[0] != '\0');
+    CHECK(strstr(mos_settings_item_hint(MOS_SET_GROUP_SOUND, 0), "AUDIO") != NULL);
+
+    mos_settings_defaults(&s);
+    char value[24];
+    mos_settings_item_value(&s, MOS_SET_GROUP_DISPLAY, 0, value, sizeof(value));
+    CHECK_STR(value, "DUSK");
+    mos_settings_item_value(&s, MOS_SET_GROUP_DISPLAY, 5, value, sizeof(value));
+    CHECK_STR(value, "24 HOUR");
+    mos_settings_item_value(&s, MOS_SET_GROUP_DISPLAY, 7, value, sizeof(value));
+    CHECK_STR(value, "N/A");
+    mos_settings_item_value(&s, MOS_SET_GROUP_SOUND, 0, value, sizeof(value));
+    CHECK_STR(value, "N/A");
+    mos_settings_item_value(&s, MOS_SET_GROUP_SYSTEM, 1, value, sizeof(value));
+    CHECK_STR(value, MOS_OS_VERSION);
+    mos_settings_item_value(&s, MOS_SET_GROUP_SYSTEM, 0, value, sizeof(value));
+    CHECK_STR(value, "MASSTEL 215");
+    mos_settings_item_value(&s, MOS_SET_GROUP_SYSTEM, 4, value, sizeof(value));
+    CHECK_STR(value, "");
+    mos_settings_item_value(&s, MOS_SET_GROUP_SYSTEM, 3, value, sizeof(value));
+    CHECK_STR(value, "SAVED"); /* the fake platform has a store */
+
+    /* App: groups wrap, OK opens, values change, Back unwinds. */
+    mos_settings_app a;
+    mos_settings_app_init(&a);
+    CHECK_EQ(a.level, MOS_SET_LEVEL_GROUPS);
+    CHECK_EQ(a.group, 0);
+    CHECK_EQ(mos_settings_app_key(&a, &s, MOS_KEY_UP), MOS_SET_NONE);
+    CHECK_EQ(a.group, MOS_SET_GROUPS - 1);
+    CHECK_EQ(mos_settings_app_key(&a, &s, MOS_KEY_DOWN), MOS_SET_NONE);
+    CHECK_EQ(a.group, MOS_SET_GROUP_DISPLAY);
+    CHECK_EQ(mos_settings_app_key(&a, &s, MOS_KEY_OK), MOS_SET_NONE);
+    CHECK_EQ(a.level, MOS_SET_LEVEL_ITEMS);
+    CHECK_EQ(a.item, 0);
+
+    const int wp = s.wallpaper;
+    CHECK_EQ(mos_settings_app_key(&a, &s, MOS_KEY_RIGHT), MOS_SET_CHANGED);
+    CHECK_EQ(s.wallpaper, (wp + 1) % MOS_SET_WALLPAPERS);
+    CHECK_EQ(mos_settings_app_key(&a, &s, MOS_KEY_LEFT), MOS_SET_CHANGED);
+    CHECK_EQ(s.wallpaper, wp);
+
+    /* Every display value is reachable and changes the right field. */
+    for (int i = 0; i < 7; i++) {
+        a.item = i;
+        const int before = i == 0 ? s.wallpaper
+                          : i == 1 ? s.theme
+                          : i == 2 ? s.font
+                          : i == 3 ? s.show_clock
+                          : i == 4 ? s.show_date
+                          : i == 5 ? s.clock24
+                                   : s.show_seconds;
+        CHECK_EQ(mos_settings_app_key(&a, &s, MOS_KEY_OK), MOS_SET_CHANGED);
+        const int after = i == 0 ? s.wallpaper
+                         : i == 1 ? s.theme
+                         : i == 2 ? s.font
+                         : i == 3 ? s.show_clock
+                         : i == 4 ? s.show_date
+                         : i == 5 ? s.clock24
+                                  : s.show_seconds;
+        CHECK(after != before);
+    }
+
+    /* An unsupported row opens the note instead of changing a value. */
+    a.item = 7; /* BRIGHTNESS */
+    const int wall_before = s.wallpaper;
+    CHECK_EQ(mos_settings_app_key(&a, &s, MOS_KEY_OK), MOS_SET_NONE);
+    CHECK_EQ(a.notice, 1);
+    CHECK_EQ(a.confirm, 0);
+    CHECK_EQ(s.wallpaper, wall_before);
+    CHECK_EQ(mos_settings_app_key(&a, &s, MOS_KEY_BACK), MOS_SET_NONE);
+    CHECK_EQ(a.notice, 0);
+    CHECK_EQ(mos_settings_app_key(&a, &s, MOS_KEY_LEFT), MOS_SET_NONE);
+    CHECK_EQ(a.notice, 1); /* LEFT/RIGHT also explains the gap */
+    mos_settings_app_key(&a, &s, MOS_KEY_OK);
+
+    /* Scroll window follows the focused row in the long DISPLAY list. */
+    mos_settings_app_key(&a, &s, MOS_KEY_UP); /* item 6 */
+    for (int i = 0; i < 6; i++) {
+        mos_settings_app_key(&a, &s, MOS_KEY_DOWN);
+    }
+    CHECK_EQ(a.item, 3); /* 9 items, down from 6 wraps to 3 */
+    CHECK_EQ(a.top, 0);
+
+    /* Back: items -> groups -> leave (save). */
+    CHECK_EQ(mos_settings_app_key(&a, &s, MOS_KEY_BACK), MOS_SET_NONE);
+    CHECK_EQ(a.level, MOS_SET_LEVEL_GROUPS);
+    CHECK_EQ(mos_settings_app_key(&a, &s, MOS_KEY_BACK), MOS_SET_BACK);
+
+    /* Device name editor: multi-tap, backspace, save and cancel. */
+    mos_settings_defaults(&s);
+    mos_settings_app_open(&a);
+    a.group = MOS_SET_GROUP_SYSTEM;
+    mos_settings_app_key(&a, &s, MOS_KEY_OK);
+    a.item = 0;
+    mos_settings_app_key(&a, &s, MOS_KEY_OK);
+    CHECK_EQ(a.level, MOS_SET_LEVEL_EDIT);
+    CHECK_STR(a.edit, "MASSTEL 215");
+    for (int i = 0; i < MOS_SET_NAME_LEN; i++) {
+        mos_settings_app_key(&a, &s, MOS_KEY_STAR);
+    }
+    CHECK_EQ(a.edit_len, 0);
+    mos_settings_app_key(&a, &s, MOS_KEY_4); /* G */
+    mos_settings_app_key(&a, &s, MOS_KEY_4); /* H (same key advances) */
+    mos_settings_app_key(&a, &s, MOS_KEY_5); /* J */
+    CHECK_STR(a.edit, "HJ");
+    mos_settings_app_key(&a, &s, MOS_KEY_0); /* space */
+    mos_settings_app_key(&a, &s, MOS_KEY_2); /* A */
+    CHECK_STR(a.edit, "HJ A");
+    CHECK_EQ(mos_settings_app_key(&a, &s, MOS_KEY_OK), MOS_SET_NONE);
+    CHECK_EQ(a.level, MOS_SET_LEVEL_ITEMS);
+    CHECK_STR(s.name, "HJ A");
+
+    mos_settings_app_key(&a, &s, MOS_KEY_OK); /* edit again */
+    mos_settings_app_key(&a, &s, MOS_KEY_STAR);
+    CHECK_STR(a.edit, "HJ ");
+    CHECK_EQ(mos_settings_app_key(&a, &s, MOS_KEY_BACK), MOS_SET_NONE);
+    CHECK_STR(s.name, "HJ A"); /* cancel keeps the saved name */
+
+    /* Reset question: NO keeps values, YES restores the defaults. */
+    s.wallpaper = 3;
+    s.theme = 2;
+    a.level = MOS_SET_LEVEL_ITEMS;
+    a.group = MOS_SET_GROUP_SYSTEM;
+    a.item = 4;
+    CHECK_EQ(mos_settings_app_key(&a, &s, MOS_KEY_OK), MOS_SET_NONE);
+    CHECK_EQ(a.confirm, 1);
+    CHECK_EQ(a.confirm_yes, 0);
+    CHECK_EQ(mos_settings_app_key(&a, &s, MOS_KEY_OK), MOS_SET_NONE); /* NO */
+    CHECK_EQ(a.notice, 0);
+    CHECK_EQ(s.wallpaper, 3);
+    CHECK_EQ(mos_settings_app_key(&a, &s, MOS_KEY_OK), MOS_SET_NONE);
+    CHECK_EQ(mos_settings_app_key(&a, &s, MOS_KEY_RIGHT), MOS_SET_NONE);
+    CHECK_EQ(a.confirm_yes, 1);
+    CHECK_EQ(mos_settings_app_key(&a, &s, MOS_KEY_OK), MOS_SET_CHANGED);
+    CHECK_EQ(s.wallpaper, 0);
+    CHECK_EQ(s.theme, 0);
+    CHECK_STR(s.name, "MASSTEL 215");
+
+    /* Every level draws without touching out-of-range pixels. */
+    mos_settings_app_open(&a);
+    mos_settings_app_draw(&a, &s, &fb);
+    a.level = MOS_SET_LEVEL_ITEMS;
+    mos_settings_app_draw(&a, &s, &fb);
+    a.notice = 1;
+    mos_settings_app_draw(&a, &s, &fb);
+    a.notice = 0;
+    a.level = MOS_SET_LEVEL_EDIT;
+    mos_settings_app_draw(&a, &s, &fb);
+    a.level = MOS_SET_LEVEL_ITEMS;
+    a.group = MOS_SET_GROUP_DISPLAY;
+    a.item = 8;
+    a.notice = 1;
+    mos_settings_app_draw(&a, &s, &fb);
+    a.notice = 1;
+    a.confirm = 1;
+    mos_settings_app_draw(&a, &s, &fb);
+
+    /* The shell honours theme, wallpaper and the clock switch. */
+    mos_shell sh;
+    mos_shell_init(&sh);
+    mos_shell_draw(&sh, &fb);
+    const u16 status_blue = g_fb_pixels[8];
+    sh.cfg.theme = 1;
+    mos_shell_draw(&sh, &fb);
+    CHECK(g_fb_pixels[8] != status_blue);
+    sh.cfg.theme = 0;
+    sh.cfg.wallpaper = 3; /* PLAIN */
+    mos_shell_draw(&sh, &fb);
+    const u16 plain_pixel = g_fb_pixels[200 * FB_W + 200];
+    sh.cfg.wallpaper = 0;
+    mos_shell_draw(&sh, &fb);
+    CHECK(g_fb_pixels[200 * FB_W + 200] != plain_pixel);
+    CHECK_EQ(plain_pixel, MOS_COL_BG);
+
+    int white_on = 0;
+    for (int y = 84; y < 118; y++) {
+        for (int x = 0; x < FB_W; x++) {
+            if (g_fb_pixels[y * FB_W + x] == MOS_COL_TITLE) {
+                white_on++;
+            }
+        }
+    }
+    CHECK(white_on > 100);
+    sh.cfg.show_clock = 0;
+    mos_shell_draw(&sh, &fb);
+    int white_off = 0;
+    for (int y = 84; y < 118; y++) {
+        for (int x = 0; x < FB_W; x++) {
+            if (g_fb_pixels[y * FB_W + x] == MOS_COL_TITLE) {
+                white_off++;
+            }
+        }
+    }
+    CHECK_EQ(white_off, 0);
+    g_store_len = 0;
+}
+
 int main(void)
 {
     printf("MasstelOS host tests\n");
@@ -998,6 +1330,7 @@ int main(void)
     test_launcher();
     test_shell();
     test_apps();
+    test_settings();
     test_panel_be565();
 
     printf("%d checks, %d failure(s)\n", g_checks, g_failures);

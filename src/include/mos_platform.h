@@ -47,6 +47,15 @@ typedef struct {
     u32 (*millis)(void);
     /* Last-resort halt (bad image, unrecoverable VM error). */
     void (*halt)(void);
+    /* Optional persistence for the small settings blob (MOS_SET_BLOB_LEN
+     * bytes, see mos_settings.h). Read returns the bytes read or 0; write
+     * returns the bytes written. Leave both NULL when the platform has no
+     * flash/key-value store: settings then live in RAM for the session and
+     * Settings > System says so instead of pretending to save. This is a
+     * store hook, not a filesystem: it is called once when the user leaves the
+     * Settings app, never per key press. */
+    int (*settings_read)(u8 *dst, int cap);
+    int (*settings_write)(const u8 *src, int len);
 } mos_platform;
 
 extern const mos_platform *mos_plat;

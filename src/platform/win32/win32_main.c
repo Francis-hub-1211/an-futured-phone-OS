@@ -376,8 +376,66 @@ static void win32_halt(void)
     g_quit = 1;
 }
 
-static const mos_platform g_platform = {
-    win32_uart_write, win32_panel_present, win32_key_poll, win32_millis, win32_halt};
+/* Settings blob next to the executable (build/settings.bin), so the emulator
+ * keeps Display/System values across restarts like a real phone would. */
+static int settings_path(char *out, size_t cap)
+{
+    if (GetModuleFileNameA(NULL, out, (DWORD)cap) == 0) {
+        out[0] = '\0';
+        return 0;
+    }
+    char *slash = strrchr(out, '\\');
+    if (slash == NULL) {
+        out[0] = '\0';
+        return 0;
+    }
+    slash[1] = '\0';
+    const size_t used = strlen(out);
+    if (used + 13 >= cap) {
+        return 0;
+    }
+    snprintf(out + used, cap - used, "settings.bin");
+    return 1;
+}
+
+static int win32_settings_read(u8 *dst, int cap)
+{
+    char path[MAX_PATH];
+    if (!settings_path(path, sizeof(path))) {
+        return 0;
+    }
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) {
+        return 0;
+    }
+    const size_t got = fread(dst, 1, (size_t)cap, f);
+    fclose(f);
+    return (int)got;
+}
+
+static int win32_settings_write(const u8 *src, int len)
+{
+    char path[MAX_PATH];
+    if (!settings_path(path, sizeof(path))) {
+        return 0;
+    }
+    FILE *f = fopen(path, "wb");
+    if (f == NULL) {
+        mos_log("settings: cannot write %s\n", path);
+        return 0;
+    }
+    const int ok = fwrite(src, 1, (size_t)len, f) == (size_t)len;
+    fclose(f);
+    return ok ? len : 0;
+}
+
+static const mos_platform g_platform = {win32_uart_write,
+                                        win32_panel_present,
+                                        win32_key_poll,
+                                        win32_millis,
+                                        win32_halt,
+                                        win32_settings_read,
+                                        win32_settings_write};
 const mos_platform *mos_plat = &g_platform;
 
 static int create_window(void)

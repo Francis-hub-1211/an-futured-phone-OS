@@ -6,6 +6,11 @@
  *   HOME --OK--> MENU --OK--> GAMES (grid) / CLOCK / SETTINGS
  *          <-Back--         <-Back--
  *
+ * SETTINGS is its own app (src/ui/settings.c) working on the mos_settings in
+ * this struct: theme, wallpaper, font size, clock options and the device name
+ * really change what the shell draws; the rows the platform cannot support say
+ * so instead of pretending.
+ *
  * Layout follows the same S60 rules as the launcher: a frame for the focused
  * grid item, a filled bar for the focused list row, soft keys in the footer.
  * No platform calls happen here, so host tests can drive every screen.
@@ -17,6 +22,7 @@
 #include "mos_fb.h"
 #include "mos_image.h"
 #include "mos_launcher.h"
+#include "mos_settings.h"
 
 enum {
     MOS_SCREEN_HOME = 0,
@@ -33,7 +39,6 @@ enum {
 /* Rows of the menu and of the settings list. The menu scrolls when it has more
  * entries than fit on one screen. */
 #define MOS_SHELL_APPS 7
-#define MOS_SHELL_SETTINGS 3
 #define MOS_SHELL_APPS_ROWS 6
 
 typedef struct {
@@ -43,7 +48,6 @@ typedef struct {
      * on screen (the menu scrolls). */
     int app;
     int app_top;
-    int setting;
     /* State of the built-in apps. */
     mos_calc calc;
     mos_cal cal;
@@ -52,10 +56,10 @@ typedef struct {
     /* 1 while the calendar follows the clock (cleared when the user browses
      * to another day). */
     int cal_today;
-    /* Settings. Each one changes what the shell draws right away. */
-    int show_date;
-    int clock24;
-    int show_seconds;
+    /* System settings, loaded in mos_shell_init and owned here so every screen
+     * reads one copy. Saving happens when the Settings app is left. */
+    mos_settings cfg;
+    mos_settings_app setapp;
     /* Time source. Stays 0 when the platform has no clock (the ARM payload
      * today), so the UI shows "--:--" instead of inventing a time. */
     int time_valid;

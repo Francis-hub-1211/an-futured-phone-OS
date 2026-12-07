@@ -10,6 +10,7 @@
 
 #include "mos_fb.h"
 #include "mos_image.h"
+#include "mos_settings.h"
 
 /* Room for the built-in image entries plus every .jar found on the SD card. */
 #define MOS_LAUNCHER_MAX_GAMES 128
@@ -54,6 +55,9 @@ void mos_ui_draw(const mos_launcher *ui, const mos_fb *fb);
 void mos_ui_draw_splash(const mos_fb *fb, int progress_percent);
 
 /* Drawing pieces shared with the shell screens (src/ui/shell.c). */
+/* Palette used by the launcher and the shared header/status bar. NULL restores
+ * the built-in S60 navy; the shell sets the theme palette once per frame. */
+void mos_ui_set_palette(const mos_palette *pal);
 void mos_ui_status_bar(const mos_fb *fb);
 void mos_ui_header(const mos_fb *fb, const char *title, const char *glyph, u16 tint);
 void mos_ui_icon(const mos_fb *fb, int x, int y, int size, const char *name, u16 accent);

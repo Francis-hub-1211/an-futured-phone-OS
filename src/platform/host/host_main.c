@@ -69,8 +69,48 @@ static void host_halt(void)
     g_exit = 1;
 }
 
-static const mos_platform g_platform = {
-    host_uart_write, host_panel_present, host_key_poll, host_millis, host_halt};
+/* Settings store for the host runner: a plain file next to the output, so a
+ * scripted run can show that values survive a restart. MOS_SETTINGS_FILE
+ * overrides the path (used by the tests); --no-store turns it off. */
+#define HOST_SETTINGS_DEFAULT "build/settings.bin"
+static const char *g_settings_path = HOST_SETTINGS_DEFAULT;
+
+static int host_settings_read(u8 *dst, int cap)
+{
+    if (g_settings_path == NULL) {
+        return 0;
+    }
+    FILE *f = fopen(g_settings_path, "rb");
+    if (f == NULL) {
+        return 0;
+    }
+    const size_t got = fread(dst, 1, (size_t)cap, f);
+    fclose(f);
+    return (int)got;
+}
+
+static int host_settings_write(const u8 *src, int len)
+{
+    if (g_settings_path == NULL) {
+        return 0;
+    }
+    FILE *f = fopen(g_settings_path, "wb");
+    if (f == NULL) {
+        fprintf(stderr, "moshost: cannot write %s\n", g_settings_path);
+        return 0;
+    }
+    const int ok = fwrite(src, 1, (size_t)len, f) == (size_t)len;
+    fclose(f);
+    return ok ? len : 0;
+}
+
+static const mos_platform g_platform = {host_uart_write,
+                                        host_panel_present,
+                                        host_key_poll,
+                                        host_millis,
+                                        host_halt,
+                                        host_settings_read,
+                                        host_settings_write};
 const mos_platform *mos_plat = &g_platform;
 
 static int write_ppm(const char *path, const mos_fb *fb)
@@ -164,6 +204,10 @@ int main(int argc, char **argv)
             ppm_path = argv[++i];
         } else if (strcmp(argv[i], "--keys") == 0 && i + 1 < argc) {
             keys = argv[++i];
+        } else if (strcmp(argv[i], "--settings") == 0 && i + 1 < argc) {
+            g_settings_path = argv[++i];
+        } else if (strcmp(argv[i], "--no-store") == 0) {
+            g_settings_path = NULL;
         } else {
             fprintf(stderr, "moshost: unknown argument %s\n", argv[i]);
             return 2;
