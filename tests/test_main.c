@@ -7,8 +7,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "mos_board.h"
+#include "mos_cap.h"
 #include "mos_classfile.h"
 #include "mos_fb.h"
+#include "mos_hw.h"
 #include "mos_game.h"
 #include "mos_image.h"
 #include "mos_launcher.h"
@@ -1317,6 +1320,181 @@ static void test_settings(void)
     g_store_len = 0;
 }
 
+/* ------------------------------------------------------------------ */
+/* hardware detection manager                                          */
+/*                                                                     */
+/* HOST TEST. Everything below runs against fake devices registered    */
+/* through the public API; no phone, no panel, no driver. It proves the */
+/* state machine and the capability folding, nothing about hardware.    */
+/* ------------------------------------------------------------------ */
+
+static int g_hw_ok_calls;
+
+static int hw_test_init_ok(void)
+{
+    g_hw_ok_calls++;
+    return 0;
+}
+
+static int hw_test_init_fail(void)
+{
+    return MOS_HW_WHY_PROBE_TIMEOUT;
+}
+
+/* Names start with TEST- and say what they are, so a log can never be mistaken
+ * for a real driver (the lesson from the fake status bar). */
+static const mos_hw_desc k_hw_lcd = {MOS_DEV_LCD, MOS_HW_LEVEL_BUS, MOS_HW_EV_PRESENT, 1,
+                                     "TEST-LCD", hw_test_init_ok};
+static const mos_hw_desc k_hw_timer = {MOS_DEV_TIMER, MOS_HW_LEVEL_CORE, MOS_HW_EV_PRESENT, 1,
+                                       "TEST-TIMER", hw_test_init_ok};
+static const mos_hw_desc k_hw_batt = {MOS_DEV_BATTERY, MOS_HW_LEVEL_BUS, MOS_HW_EV_PRESENT, 0,
+                                      "TEST-BATT-NODRV", MOS_NULL};
+static const mos_hw_desc k_hw_rtc = {MOS_DEV_RTC, MOS_HW_LEVEL_BUS, MOS_HW_EV_PRESENT, 1,
+                                     "TEST-RTC-BAD", hw_test_init_fail};
+static const mos_hw_desc k_hw_cam = {MOS_DEV_CAMERA, MOS_HW_LEVEL_BUS, MOS_HW_EV_ABSENT, 0,
+                                     "TEST-CAM-ABSENT", MOS_NULL};
+static const mos_hw_desc k_hw_audio = {MOS_DEV_AUDIO, MOS_HW_LEVEL_SERVICE, MOS_HW_EV_UNKNOWN, 0,
+                                       "TEST-AUDIO-UNKNOWN", MOS_NULL};
+
+static int g_hw_events;
+static int g_hw_last_id;
+
+static void hw_test_observer(int id, int old_state, void *ctx)
+{
+    (void)old_state;
+    (void)ctx;
+    g_hw_events++;
+    g_hw_last_id = id;
+}
+
+static void test_hw_detect(void)
+{
+    /* The display needs a flush hook before it may ever be AVAILABLE. */
+    CHECK_EQ(mos_hw_note_platform(&fake_platform), 1);
+
+    mos_hw_reset();
+    CHECK_EQ(mos_hw_count(), 0);
+
+    CHECK_EQ(mos_hw_register(&k_hw_lcd), 0);
+    CHECK_EQ(mos_hw_register(&k_hw_timer), 1);
+    CHECK_EQ(mos_hw_register(&k_hw_batt), 2);
+    CHECK_EQ(mos_hw_register(&k_hw_rtc), 3);
+    CHECK_EQ(mos_hw_register(&k_hw_cam), 4);
+    CHECK_EQ(mos_hw_register(&k_hw_audio), 5);
+    CHECK_EQ(mos_hw_count(), 6);
+
+    /* registering the same id twice is refused */
+    CHECK_EQ(mos_hw_register(&k_hw_lcd), -1);
+    /* nothing is claimed before the start pass */
+    CHECK_EQ(mos_hw_get_status(MOS_DEV_LCD), MOS_HW_UNKNOWN);
+    CHECK_EQ(mos_cap_get(MOS_CAP_DISPLAY), MOS_HW_UNKNOWN);
+
+    CHECK_EQ(mos_hw_observe(hw_test_observer, MOS_NULL), 0);
+    CHECK_EQ(mos_hw_start(), 1);
+    CHECK_EQ(mos_hw_start(), 0);          /* idempotent: never re-inits      */
+    CHECK_EQ(g_hw_ok_calls, 2);           /* TIMER + LCD at most once each   */
+    CHECK_EQ(mos_hw_register(&k_hw_lcd), -1); /* registry is closed after start */
+
+    /* present + driver + init returned 0 */
+    CHECK_EQ(mos_hw_get_status(MOS_DEV_LCD), MOS_HW_AVAILABLE);
+    CHECK_EQ(mos_hw_is_available(MOS_DEV_LCD), 1);
+    CHECK_EQ(mos_hw_get_reason(MOS_DEV_LCD), MOS_HW_WHY_NONE);
+    CHECK_EQ(mos_cap_get(MOS_CAP_DISPLAY), MOS_HW_AVAILABLE);
+    CHECK_STR(mos_cap_text(MOS_CAP_DISPLAY), "READY");
+
+    /* CORE level runs before BUS level, whatever the registration order */
+    CHECK_EQ(mos_hw_get_status(MOS_DEV_TIMER), MOS_HW_AVAILABLE);
+
+    /* present but this build has no driver: NOT the same as absent */
+    CHECK_EQ(mos_hw_get_status(MOS_DEV_BATTERY), MOS_HW_DRIVER_MISSING);
+    CHECK_EQ(mos_hw_get_reason(MOS_DEV_BATTERY), MOS_HW_WHY_NO_DRIVER);
+    CHECK_EQ(mos_cap_get(MOS_CAP_BATTERY), MOS_HW_DRIVER_MISSING);
+    CHECK_STR(mos_cap_text(MOS_CAP_BATTERY), "NO DRIVER");
+
+    /* the driver's own failure reason survives */
+    CHECK_EQ(mos_hw_get_status(MOS_DEV_RTC), MOS_HW_INITIALIZATION_FAILED);
+    CHECK_EQ(mos_hw_get_reason(MOS_DEV_RTC), MOS_HW_WHY_PROBE_TIMEOUT);
+    CHECK_STR(mos_cap_text(MOS_CAP_RTC), "DRIVER FAILED");
+
+    /* negative evidence: the board does not have it */
+    CHECK_EQ(mos_hw_get_status(MOS_DEV_CAMERA), MOS_HW_UNAVAILABLE);
+    CHECK_EQ(mos_hw_get_reason(MOS_DEV_CAMERA), MOS_HW_WHY_NOT_ON_BOARD);
+    CHECK_STR(mos_hw_state_short(MOS_HW_UNAVAILABLE), "NOT IN THIS DEVICE");
+    CHECK(mos_hw_get_status(MOS_DEV_CAMERA) != mos_hw_get_status(MOS_DEV_BATTERY));
+
+    /* no evidence at all stays UNKNOWN and the UI says so */
+    CHECK_EQ(mos_hw_get_status(MOS_DEV_AUDIO), MOS_HW_UNKNOWN);
+    CHECK_EQ(mos_hw_get_reason(MOS_DEV_AUDIO), MOS_HW_WHY_NO_BOARD_DATA);
+    CHECK_STR(mos_cap_text(MOS_CAP_AUDIO), "NOT CHECKED YET");
+
+    /* observers saw the start pass (TIMER, LCD, BATTERY, RTC, CAMERA) */
+    CHECK_EQ(g_hw_events, 5);
+    CHECK_EQ(g_hw_last_id, MOS_DEV_CAMERA);
+
+    /* an illegal move is refused and changes nothing */
+    CHECK_EQ(mos_hw_set_status(MOS_DEV_BATTERY, MOS_HW_AVAILABLE, MOS_HW_WHY_NONE), 0);
+    CHECK_EQ(mos_hw_get_status(MOS_DEV_BATTERY), MOS_HW_DRIVER_MISSING);
+
+    /* runtime failure, then recovery back to ready */
+    CHECK_EQ(mos_hw_set_status(MOS_DEV_LCD, MOS_HW_ERROR, MOS_HW_WHY_BUS_ERROR), 1);
+    CHECK_EQ(mos_hw_get_reason(MOS_DEV_LCD), MOS_HW_WHY_BUS_ERROR);
+    CHECK_STR(mos_cap_text(MOS_CAP_DISPLAY), "DRIVER ERROR");
+    CHECK_EQ(mos_hw_set_status(MOS_DEV_LCD, MOS_HW_DETECTED, MOS_HW_WHY_NONE), 1);
+    CHECK_EQ(mos_hw_set_status(MOS_DEV_LCD, MOS_HW_AVAILABLE, MOS_HW_WHY_NONE), 1);
+    CHECK_EQ(mos_hw_is_available(MOS_DEV_LCD), 1);
+
+    /* mos_hw_fail picks ERROR or INITIALIZATION_FAILED by current state */
+    CHECK_EQ(mos_hw_fail(MOS_DEV_LCD, MOS_HW_WHY_SELF_TEST_FAILED), 1);
+    CHECK_EQ(mos_hw_get_status(MOS_DEV_LCD), MOS_HW_ERROR);
+    CHECK_EQ(mos_hw_fail(MOS_DEV_RTC, MOS_HW_WHY_SELF_TEST_FAILED), 1);
+    CHECK_EQ(mos_hw_get_status(MOS_DEV_RTC), MOS_HW_INITIALIZATION_FAILED);
+
+    /* no platform, no flush hook: an AVAILABLE display claim is refused */
+    CHECK_EQ(mos_hw_note_platform(MOS_NULL), 0);
+    CHECK_EQ(mos_hw_set_status(MOS_DEV_LCD, MOS_HW_DETECTED, MOS_HW_WHY_NONE), 1);
+    CHECK_EQ(mos_hw_set_status(MOS_DEV_LCD, MOS_HW_AVAILABLE, MOS_HW_WHY_NONE), 0);
+    CHECK_EQ(mos_hw_is_available(MOS_DEV_LCD), 0);
+    CHECK_EQ(mos_hw_note_platform(&fake_platform), 1);
+
+    /* invalid ids and capabilities answer, they never crash */
+    CHECK_EQ(mos_hw_get_status(99), MOS_HW_UNKNOWN);
+    CHECK_EQ(mos_hw_get_status(-1), MOS_HW_UNKNOWN);
+    CHECK_EQ(mos_hw_get_reason(99), MOS_HW_WHY_NO_BOARD_DATA);
+    CHECK(mos_hw_describe(99) == MOS_NULL);
+    CHECK(mos_hw_describe(MOS_DEV_LCD) != MOS_NULL);
+    CHECK_STR(mos_hw_describe(MOS_DEV_LCD)->name, "TEST-LCD");
+    CHECK_EQ(mos_hw_set_status(99, MOS_HW_AVAILABLE, MOS_HW_WHY_NONE), 0);
+    CHECK_EQ(mos_cap_get(-1), MOS_HW_UNKNOWN);
+    CHECK_EQ(mos_cap_get(MOS_CAP_COUNT), MOS_HW_UNKNOWN);
+    CHECK_EQ(mos_cap_is_available(MOS_CAP_COUNT), 0);
+    CHECK_STR(mos_cap_label(MOS_CAP_COUNT), "");
+    CHECK_STR(mos_cap_text(MOS_CAP_COUNT), "");
+
+    for (int i = 0; i < MOS_CAP_COUNT; i++) {
+        CHECK(mos_cap_label(i)[0] != '\0');
+        CHECK(mos_cap_text(i)[0] != '\0');
+    }
+
+    mos_hw_log_summary();
+    mos_hw_unobserve(0);
+
+    /* The real TA-1272 table: honest UNKNOWN everywhere, no AVAILABLE at all. */
+    CHECK_EQ(mos_hw_init(&mos_board_ta1272), 0);
+    CHECK_EQ(mos_hw_count(), MOS_DEV_COUNT);
+    CHECK_EQ(mos_cap_get(MOS_CAP_DISPLAY), MOS_HW_UNKNOWN);
+    CHECK_EQ(mos_cap_get(MOS_CAP_BATTERY), MOS_HW_UNKNOWN);
+    CHECK_EQ(mos_cap_get(MOS_CAP_STORAGE_INTERNAL), MOS_HW_UNKNOWN);
+    CHECK_EQ(mos_hw_get_status(MOS_DEV_CAMERA), MOS_HW_UNAVAILABLE);
+    for (int i = 0; i < MOS_DEV_COUNT; i++) {
+        CHECK_EQ(mos_hw_is_available(i), 0);
+    }
+
+    /* an empty board is legal: everything stays UNKNOWN */
+    CHECK_EQ(mos_hw_init(MOS_NULL), 0);
+    CHECK_EQ(mos_hw_count(), 0);
+    CHECK_EQ(mos_cap_get(MOS_CAP_DISPLAY), MOS_HW_UNKNOWN);
+}
+
 int main(void)
 {
     printf("MasstelOS host tests\n");
@@ -1332,6 +1510,7 @@ int main(void)
     test_apps();
     test_settings();
     test_panel_be565();
+    test_hw_detect();
 
     printf("%d checks, %d failure(s)\n", g_checks, g_failures);
     if (g_halted) {

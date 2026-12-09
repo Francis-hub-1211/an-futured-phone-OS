@@ -13,6 +13,8 @@
 #include "mos_game.h"
 #include "mos_image.h"
 #include "mos_shell.h"
+#include "mos_board.h"
+#include "mos_hw.h"
 #include "mos_platform.h"
 #include "mos_string.h"
 
@@ -152,6 +154,15 @@ int kmain(void)
 
     mos_log("MasstelOS payload %s\n", "0.1");
     mos_ui_draw_splash(&g_fb, 100);
+
+    /* Hardware detection: record the platform this payload runs on, then build
+     * the registry from the board table. On the TA-1272 every row is UNKNOWN
+     * today, so nothing reaches AVAILABLE - that is the truth, not a failure.
+     * The summary lands in the in-RAM log ring, which a debugger can read while
+     * there is still no UART driver. */
+    mos_hw_note_platform(&g_platform);
+    mos_hw_init(&mos_board_ta1272);
+    mos_hw_log_summary();
 
     mos_image img;
     const u32 declared = *(const u32 *)(MOS_IMAGE_BASE + 20);

@@ -1,0 +1,862 @@
+/* Host tests for MCR.
+ *
+ * The VXP files used here are built byte by byte in this file, from the layout
+ * measured on real MRE apps (ELF32 ET_DYN + .vm_res with an "mre-2.0" end
+ * record + a vm_entry symbol). No third-party binary is copied into the repo
+ * and no guest code is executed: the runtime is driven through the test-only
+ * backend and through the exported vm_* entry points.
+ */
+#include <stdio.h>
+#include <string.h>
+
+#include "mcr.h"
+#include "mcr_app.h"
+#include "mcr_api.h"
+#include "mcr_backend.h"
+#include "mcr_diag.h"
+#include "mcr_fs.h"
+#include "mcr_gfx.h"
+#include "mcr_input.h"
+#include "mcr_mem.h"
+#include "mcr_res.h"
+#include "mcr_time.h"
+#include "mcr_vxp.h"
+#include "mos_fb.h"
+#include "mos_platform.h"
+
+static int g_checks;
+static int g_fails;
+
+/* One backing block for every runtime test: the HOST profile asks for a 4 MB
+ * arena plus 48 slots, so anything smaller is refused by design. */
+static u8 g_backing[8u * 1024u * 1024u];
+
+#define CHECK(cond)                                                        \
+    do {                                                                   \
+        g_checks++;                                                        \
+        if (!(cond)) {                                                     \
+            printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);         \
+            g_fails++;                                                     \
+        }                                                                  \
+    } while (0)
+
+#define CHECK_EQ(a, e)                                                     \
+    do {                                                                   \
+        g_checks++;                                                        \
+        long a_ = (long)(a);                                               \
+        long e_ = (long)(e);                                               \
+        if (a_ != e_) {                                                    \
+            printf("FAIL %s:%d: %s == %ld, expected %ld\n", __FILE__,      \
+                   __LINE__, #a, a_, e_);                                  \
+            g_fails++;                                                     \
+        }                                                                  \
+    } while (0)
+
+/* ---------------------------------------------------------------- */
+/* VXP builder                                                       */
+/* ---------------------------------------------------------------- */
+
+typedef struct {
+    u32 size;
+    u32 off_text;
+    u32 off_vmres;
+    u32 off_strtab;
+    u32 off_symtab;
+    u32 res_off_field;
+    u32 marker_off;
+    u32 sym_name_field;
+    u32 sym_value_field;
+} vxp_layout;
+
+static void w16(u8 *b, u32 o, u16 v)
+{
+    b[o] = (u8)(v & 0xFF);
+    b[o + 1] = (u8)(v >> 8);
+}
+
+static void w32(u8 *b, u32 o, u32 v)
+{
+    b[o] = (u8)(v & 0xFF);
+    b[o + 1] = (u8)((v >> 8) & 0xFF);
+    b[o + 2] = (u8)((v >> 16) & 0xFF);
+    b[o + 3] = (u8)((v >> 24) & 0xFF);
+}
+
+static u32 rd32(const u8 *b, u32 o)
+{
+    return (u32)b[o] | ((u32)b[o + 1] << 8) | ((u32)b[o + 2] << 16) | ((u32)b[o + 3] << 24);
+}
+
+static void section(u8 *b, u32 shoff, int i, u32 name, u32 type, u32 off, u32 size,
+                    u32 link, u32 entsize)
+{
+    u32 s = shoff + (u32)i * 40;
+    w32(b, s + 0, name);
+    w32(b, s + 4, type);
+    w32(b, s + 8, 0);
+    w32(b, s + 12, 0);
+    w32(b, s + 16, off);
+    w32(b, s + 20, size);
+    w32(b, s + 24, link);
+    w32(b, s + 28, 0);
+    w32(b, s + 32, 4);
+    w32(b, s + 36, entsize);
+}
+
+/* Builds one valid VXP. Returns its size, 0 when cap is too small. */
+static u32 build_vxp(u8 *b, u32 cap, vxp_layout *L)
+{
+    static const char shstr[] = "\0.text\0.symtab\0.strtab\0.vm_res\0.shstrtab\0";
+    const u32 shstr_len = (u32)sizeof(shstr);
+    u32 off_text = 52;
+    u32 off_strtab = off_text + 16;
+    u32 off_symtab = off_strtab + 16;
+    u32 off_vmres = off_symtab + 32;
+    u32 off_shstr = off_vmres + 32;
+    u32 shoff = (off_shstr + shstr_len + 3u) & ~3u;
+    u32 size = shoff + 6u * 40u;
+    u32 i;
+
+    if (size > cap) {
+        return 0;
+    }
+    for (i = 0; i < cap; i++) {
+        b[i] = 0;
+    }
+
+    /* .text: 16 bytes of recognisable payload */
+    for (i = 0; i < 16; i++) {
+        b[off_text + i] = (u8)(0xA0 + i);
+    }
+
+    /* .strtab: "\0vm_entry\0" */
+    b[off_strtab] = 0;
+    memcpy(b + off_strtab + 1, "vm_entry", 8);
+
+    /* .symtab: null symbol + vm_entry (odd st_value = Thumb) */
+    w32(b, off_symtab + 16 + 0, 1);
+    w32(b, off_symtab + 16 + 4, 9);
+    w32(b, off_symtab + 16 + 8, 16);
+    b[off_symtab + 16 + 12] = 0x12;
+    b[off_symtab + 16 + 13] = 0;
+    w16(b, off_symtab + 16 + 14, 1);
+
+    /* .vm_res: "res.bin" + offset + size, then the "mre-2.0" end record */
+    memcpy(b + off_vmres, "res.bin", 7);
+    w32(b, off_vmres + 8, off_text);
+    w32(b, off_vmres + 12, 16);
+    memcpy(b + off_vmres + 16, "mre-2.0", 7);
+    w32(b, off_vmres + 24, 0);
+    w32(b, off_vmres + 28, 0);
+
+    memcpy(b + off_shstr, shstr, shstr_len);
+
+    /* ELF header */
+    b[0] = 0x7F;
+    b[1] = 'E';
+    b[2] = 'L';
+    b[3] = 'F';
+    b[4] = 1;   /* ELFCLASS32 */
+    b[5] = 1;   /* ELFDATA2LSB */
+    b[6] = 1;   /* EV_CURRENT */
+    w16(b, 16, 3);    /* ET_DYN */
+    w16(b, 18, 40);   /* EM_ARM */
+    w32(b, 20, 1);
+    w32(b, 24, 9);    /* e_entry */
+    w32(b, 28, 0);
+    w32(b, 32, shoff);
+    w16(b, 40, 52);
+    w16(b, 42, 0);
+    w16(b, 44, 0);
+    w16(b, 46, 40);
+    w16(b, 48, 6);
+    w16(b, 50, 5);    /* .shstrtab */
+
+    section(b, shoff, 1, 1, 1, off_text, 16, 0, 0);
+    section(b, shoff, 2, 7, 2, off_symtab, 32, 3, 16);
+    section(b, shoff, 3, 15, 3, off_strtab, 16, 0, 0);
+    section(b, shoff, 4, 23, 1, off_vmres, 32, 0, 0);
+    section(b, shoff, 5, 31, 3, off_shstr, shstr_len, 0, 0);
+
+    if (L != NULL) {
+        L->size = size;
+        L->off_text = off_text;
+        L->off_vmres = off_vmres;
+        L->off_strtab = off_strtab;
+        L->off_symtab = off_symtab;
+        L->res_off_field = off_vmres + 8;
+        L->marker_off = off_vmres + 16;
+        L->sym_name_field = off_symtab + 16;
+        L->sym_value_field = off_symtab + 20;
+    }
+    return size;
+}
+
+/* ---------------------------------------------------------------- */
+/* fake platform                                                     */
+/* ---------------------------------------------------------------- */
+
+static int g_key_queue[8];
+static int g_key_head;
+static int g_key_tail;
+static u32 g_now_ms;
+static int g_panel_pushes;
+
+static void fake_uart(const char *d, unsigned n) { (void)d; (void)n; }
+static void fake_panel(const u16 *p, int w, int h) { (void)p; (void)w; (void)h; g_panel_pushes++; }
+static u32 fake_millis(void) { return g_now_ms; }
+static void fake_halt(void) {}
+static int fake_settings_read(u8 *dst, int cap) { (void)dst; (void)cap; return 0; }
+static int fake_settings_write(const u8 *src, int len) { (void)src; (void)len; return 0; }
+
+static int fake_key_poll(void)
+{
+    if (g_key_head == g_key_tail) {
+        return MOS_KEY_NONE;
+    }
+    return g_key_queue[g_key_head++ % 8];
+}
+
+static const mos_platform g_plat = {
+    .uart_write = fake_uart,
+    .panel_present = fake_panel,
+    .key_poll = fake_key_poll,
+    .millis = fake_millis,
+    .halt = fake_halt,
+    .settings_read = fake_settings_read,
+    .settings_write = fake_settings_write
+};
+
+/* The OS core (mos_log, mos_settings) reads this global; MCR itself is given
+ * the same table through mcr_runtime_init. */
+const mos_platform *mos_plat = &g_plat;
+
+static void key_push(int k)
+{
+    if (g_key_tail - g_key_head < 8) {
+        g_key_queue[g_key_tail++ % 8] = k;
+    }
+}
+
+/* ---------------------------------------------------------------- */
+/* tests                                                             */
+/* ---------------------------------------------------------------- */
+
+static void test_parse(void)
+{
+    static u8 buf[1024];
+    vxp_layout L;
+    mcr_meta meta;
+    u32 n = build_vxp(buf, sizeof(buf), &L);
+
+    CHECK(n > 52);
+    CHECK_EQ(mcr_vxp_parse(buf, n, &meta), MCR_OK);
+    CHECK_EQ(meta.format, MCR_FMT_ELF_VXP);
+    CHECK_EQ(meta.e_type, 3);
+    CHECK_EQ(meta.e_machine, 40);
+    CHECK_EQ(meta.arch, MCR_ARCH_THUMB);
+    CHECK_EQ(meta.has_entry_symbol, 1);
+    CHECK_EQ(meta.entry_value, 9);
+    CHECK_EQ(meta.entry_size, 16);
+    CHECK_EQ(meta.has_vm_res, 1);
+    CHECK_EQ(meta.has_end_marker, 1);
+    CHECK_EQ(meta.res_count, 1);
+    CHECK(strcmp(meta.res[0].name, "res.bin") == 0);
+    CHECK_EQ(meta.res[0].offset, L.off_text);
+    CHECK_EQ(meta.res[0].size, 16);
+    CHECK(mcr_meta_find(&meta, "res.bin") != NULL);
+    CHECK(mcr_meta_find(&meta, "nope.bin") == NULL);
+    CHECK(mcr_meta_res(&meta, 99) == NULL);
+    CHECK_EQ(mcr_vxp_validate(buf, n, &meta, NULL), MCR_OK);
+
+    /* ARM state instead of Thumb */
+    w32(buf, L.sym_value_field, 8);
+    CHECK_EQ(mcr_vxp_parse(buf, n, &meta), MCR_OK);
+    CHECK_EQ(meta.arch, MCR_ARCH_ARM);
+    w32(buf, L.sym_value_field, 9);
+
+    /* no vm_entry symbol: still a VXP, but nothing to jump to */
+    w32(buf, L.sym_name_field, 0);
+    CHECK_EQ(mcr_vxp_parse(buf, n, &meta), MCR_OK);
+    CHECK_EQ(meta.has_entry_symbol, 0);
+    CHECK_EQ(meta.res_count, 1);
+    w32(buf, L.sym_name_field, 1);
+}
+
+static void test_parse_bad(void)
+{
+    static u8 buf[1024];
+    vxp_layout L;
+    mcr_meta meta;
+    u32 n = build_vxp(buf, sizeof(buf), &L);
+
+    /* not ELF at all */
+    buf[1] = 'X';
+    CHECK_EQ(mcr_vxp_parse(buf, n, &meta), MCR_ERR_FORMAT);
+    CHECK_EQ(meta.format, MCR_FMT_UNKNOWN);
+    buf[1] = 'E';
+
+    /* ELF but no .vm_res: a valid ELF that is not an MRE app */
+    {
+        /* rename the section in the section-name table */
+        u32 shoff = rd32(buf, 32);
+        u32 nameoff = rd32(buf, shoff + 4u * 40u);   /* relative to .shstrtab */
+        u32 strbase = rd32(buf, shoff + 5u * 40u + 16u);
+        buf[strbase + nameoff + 2] = 'z';   /* ".vm_res" -> ".vz_res" */
+    }
+    CHECK_EQ(mcr_vxp_parse(buf, n, &meta), MCR_ERR_FORMAT);
+    CHECK_EQ(meta.format, MCR_FMT_ELF_OTHER);
+}
+
+static void test_validate_bad(void)
+{
+    static u8 buf[1024];
+    vxp_layout L;
+    mcr_meta meta;
+    u32 n = build_vxp(buf, sizeof(buf), &L);
+    u32 bad = 0;
+
+    CHECK_EQ(mcr_vxp_parse(buf, n, &meta), MCR_OK);
+
+    /* resource offset outside the file */
+    w32(buf, L.res_off_field, 0xFFFFFF00u);
+    CHECK_EQ(mcr_vxp_parse(buf, n, &meta), MCR_OK);
+    CHECK_EQ(mcr_vxp_validate(buf, n, &meta, &bad), MCR_ERR_RANGE);
+    CHECK_EQ(bad, 0xFFFFFF00u);
+    w32(buf, L.res_off_field, L.off_text);
+
+    /* end marker removed: the table was cut or is not an MRE table */
+    CHECK_EQ(mcr_vxp_parse(buf, n, &meta), MCR_OK);
+    buf[L.marker_off] = 'x';
+    CHECK_EQ(mcr_vxp_parse(buf, n, &meta), MCR_OK);
+    CHECK_EQ(mcr_vxp_validate(buf, n, &meta, NULL), MCR_ERR_FORMAT);
+    buf[L.marker_off] = 'm';
+
+    /* size ceiling is checked before anything else */
+    CHECK_EQ(mcr_vxp_parse(buf, n, &meta), MCR_OK);
+    CHECK_EQ(mcr_vxp_validate(buf, MCR_MAX_VXP_BYTES + 1u, &meta, NULL), MCR_ERR_LIMIT);
+
+    /* zero-length file */
+    CHECK_EQ(mcr_vxp_parse(buf, 0, &meta), MCR_ERR_FORMAT);
+    CHECK_EQ(mcr_vxp_validate(buf, 0, &meta, NULL), MCR_ERR_FORMAT);
+}
+
+static void test_memory(void)
+{
+    static u8 backing[1024 * 1024];
+    mcr_mem mem;
+    mcr_mem_stats st;
+    const mcr_profile *p = mcr_profile_get(MCR_PROFILE_48MB);
+    void *a, *b, *slot1, *slot2;
+
+    CHECK(p != NULL);
+    CHECK_EQ(mcr_mem_init(&mem, p, backing, sizeof(backing)), MCR_OK);
+    CHECK_EQ(mcr_mem_used(&mem), 0);
+    CHECK_EQ(mcr_mem_low(&mem), 0);
+
+    a = mcr_mem_alloc(&mem, MCR_TAG_APP, 1000);
+    CHECK(a != NULL);
+    CHECK_EQ(mcr_mem_used(&mem), 1000);
+    b = mcr_mem_alloc(&mem, MCR_TAG_APP, 1000);
+    CHECK(b != NULL);
+    CHECK(b > a);
+    CHECK_EQ(mcr_mem_used(&mem), 2000);
+
+    /* the arena is 512 KB: a 1 MB request must fail and change nothing */
+    CHECK(mcr_mem_alloc(&mem, MCR_TAG_RES, 1024u * 1024u) == NULL);
+    CHECK_EQ(mcr_mem_used(&mem), 2000);
+    CHECK_EQ(mem.stats.failures, 1);
+
+    slot1 = mcr_mem_pool_get(&mem, MCR_TAG_GFX);
+    slot2 = mcr_mem_pool_get(&mem, MCR_TAG_GFX);
+    CHECK(slot1 != NULL && slot2 != NULL && slot1 != slot2);
+    CHECK_EQ(mcr_mem_check_leaks(&mem, &st), 1);
+    CHECK_EQ(st.pool_live, 2);
+    CHECK_EQ(mcr_mem_pool_put(&mem, MCR_TAG_GFX, slot1), MCR_OK);
+    CHECK_EQ(mcr_mem_pool_put(&mem, MCR_TAG_GFX, slot1), MCR_ERR_RANGE);
+    CHECK_EQ(mcr_mem_pool_put(&mem, MCR_TAG_GFX, slot2), MCR_OK);
+    CHECK_EQ(mcr_mem_check_leaks(&mem, &st), 0);
+
+    /* a pointer from outside the pool is refused, not written */
+    {
+        int local = 0;
+        CHECK_EQ(mcr_mem_pool_put(&mem, MCR_TAG_GFX, &local), MCR_ERR_RANGE);
+    }
+
+    CHECK_EQ(mcr_mem_arena_reset(&mem), 2000);
+    CHECK_EQ(mcr_mem_used(&mem), 0);
+    CHECK(mem.stats.peak >= 2000);
+
+    /* a buffer too small for the profile is refused up front */
+    CHECK_EQ(mcr_mem_init(&mem, p, backing, 64 * 1024), MCR_ERR_NO_MEM);
+}
+
+static void test_gfx(void)
+{
+    static u16 fb_pixels[240 * 320];
+    static u8 backing[1024 * 1024];
+    mos_fb fb;
+    mcr_mem mem;
+    mcr_gfx g;
+    const mcr_profile *p = mcr_profile_get(MCR_PROFILE_48MB);
+    int l0, l1, l2;
+    int handles[2];
+    int x = 0, y = 0, w = 0, h = 0;
+
+    mos_fb_attach(&fb, fb_pixels, 240, 320);
+    mos_fb_clear(&fb, 0);
+    CHECK_EQ(mcr_mem_init(&mem, p, backing, sizeof(backing)), MCR_OK);
+    CHECK_EQ(mcr_gfx_init(&g, &mem, p, &fb), MCR_OK);
+
+    l0 = mcr_gfx_create_layer(&g, 0, 0, 240, 320, MCR_GFX_NO_TRANS);
+    CHECK(l0 >= 0);
+    CHECK_EQ(mcr_gfx_create_layer(&g, 0, 0, 240, 320, MCR_GFX_NO_TRANS), -MCR_ERR_NO_MEM);
+
+    CHECK_EQ(mcr_gfx_clear(&g, l0, 0x1234), MCR_OK);
+    handles[0] = l0;
+    CHECK_EQ(mcr_gfx_flush(&g, handles, 1), MCR_OK);
+    CHECK_EQ(fb.pixels[0], 0x1234);
+    CHECK_EQ(fb.pixels[240 * 320 - 1], 0x1234);
+    CHECK_EQ(mcr_gfx_take_dirty(&g, &x, &y, &w, &h), 1);
+    CHECK_EQ(x, 0);
+    CHECK_EQ(y, 0);
+    CHECK_EQ(w, 240);
+    CHECK_EQ(h, 320);
+    CHECK_EQ(mcr_gfx_take_dirty(&g, &x, &y, &w, &h), 0);
+    CHECK_EQ(mcr_gfx_delete_layer(&g, l0), MCR_OK);
+    CHECK_EQ(mcr_gfx_delete_layer(&g, l0), MCR_ERR_STATE);
+
+    /* layer limit comes from the profile (2 at 48 MB) */
+    l0 = mcr_gfx_create_layer(&g, 0, 0, 8, 8, MCR_GFX_NO_TRANS);
+    l1 = mcr_gfx_create_layer(&g, 8, 8, 8, 8, 0xF800);
+    CHECK(l0 >= 0 && l1 >= 0);
+    l2 = mcr_gfx_create_layer(&g, 16, 16, 8, 8, MCR_GFX_NO_TRANS);
+    CHECK_EQ(l2, -MCR_ERR_LIMIT);
+
+    /* transparency: one transparent pixel of the upper layer leaves the pixel
+     * of the layer below intact, and the rest of the upper layer is drawn. */
+    CHECK_EQ(mcr_gfx_fill(&g, l0, 0, 0, 8, 8, 0x0001), MCR_OK);
+    CHECK_EQ(mcr_gfx_fill(&g, l1, 0, 0, 8, 8, 0x07E0), MCR_OK);
+    CHECK_EQ(mcr_gfx_fill(&g, l1, 0, 0, 1, 1, 0xF800), MCR_OK);
+    handles[0] = l0;
+    handles[1] = l1;
+    CHECK_EQ(mcr_gfx_flush(&g, handles, 2), MCR_OK);
+    CHECK_EQ(fb.pixels[8 * 240 + 8], 0x1234);   /* l1 at (8,8): transparent, so
+                                                 * the framebuffer keeps the
+                                                 * value from the earlier flush */
+    CHECK_EQ(fb.pixels[8 * 240 + 9], 0x07E0);   /* next pixel is drawn          */
+    CHECK_EQ(fb.pixels[0], 0x0001);             /* l0 at (0,0)                  */
+    CHECK_EQ(mcr_gfx_delete_layer(&g, l0), MCR_OK);
+    CHECK_EQ(mcr_gfx_delete_layer(&g, l1), MCR_OK);
+
+    /* out-of-order handles are ignored, not fatal */
+    CHECK_EQ(mcr_gfx_flush(&g, handles, 1), MCR_OK);
+    CHECK_EQ(mcr_gfx_flush(&g, NULL, 1), MCR_ERR_ARG);
+}
+
+static int g_key_events;
+static int g_last_event;
+static int g_last_code;
+
+static void key_handler(int event, int code)
+{
+    g_key_events++;
+    g_last_event = event;
+    g_last_code = code;
+}
+
+static void test_input(void)
+{
+    mcr_input in;
+    static const struct { int mos; int vm; } map[] = {
+        { MOS_KEY_UP, MCR_KEY_UP }, { MOS_KEY_DOWN, MCR_KEY_DOWN },
+        { MOS_KEY_LEFT, MCR_KEY_LEFT }, { MOS_KEY_RIGHT, MCR_KEY_RIGHT },
+        { MOS_KEY_OK, MCR_KEY_OK }, { MOS_KEY_SOFT_LEFT, MCR_KEY_LEFT_SOFTKEY },
+        { MOS_KEY_SOFT_RIGHT, MCR_KEY_RIGHT_SOFTKEY }, { MOS_KEY_BACK, MCR_KEY_BACK },
+        { MOS_KEY_0, MCR_KEY_NUM0 }, { MOS_KEY_5, MCR_KEY_NUM0 + 5 },
+        { MOS_KEY_9, MCR_KEY_NUM9 }, { MOS_KEY_STAR, MCR_KEY_STAR },
+        { MOS_KEY_HASH, MCR_KEY_POUND }
+    };
+    int i;
+
+    CHECK_EQ(mcr_input_init(&in), MCR_OK);
+    for (i = 0; i < (int)(sizeof(map) / sizeof(map[0])); i++) {
+        CHECK_EQ(mcr_input_map_key(map[i].mos), map[i].vm);
+    }
+    CHECK_EQ(mcr_input_map_key(MOS_KEY_NONE), 0);
+    CHECK_EQ(mcr_input_map_key(999), 0);
+
+    /* no handler: the event is dropped, not lost silently in a counter only */
+    CHECK_EQ(mcr_input_post(&in, MOS_KEY_OK, 1), MCR_ERR_STATE);
+    CHECK_EQ(in.dropped, 1);
+
+    CHECK_EQ(mcr_input_set_handler(&in, key_handler), MCR_OK);
+    CHECK_EQ(mcr_input_post(&in, MOS_KEY_OK, 1), MCR_OK);
+    CHECK_EQ(g_key_events, 1);
+    CHECK_EQ(g_last_event, MCR_KEY_EVENT_DOWN);
+    CHECK_EQ(g_last_code, MCR_KEY_OK);
+    CHECK_EQ(mcr_input_post(&in, MOS_KEY_OK, 0), MCR_OK);
+    CHECK_EQ(g_last_event, MCR_KEY_EVENT_UP);
+
+    /* draining the HAL hook delivers DOWN then UP for each press */
+    g_key_head = g_key_tail = 0;
+    key_push(MOS_KEY_1);
+    key_push(MOS_KEY_HASH);
+    g_key_events = 0;
+    CHECK_EQ(mcr_input_poll(&in, &g_plat), 4);
+    CHECK_EQ(g_key_events, 4);
+
+    /* an unmapped key is refused and counted */
+    CHECK_EQ(mcr_input_post(&in, 999, 1), MCR_ERR_UNSUPPORTED);
+    CHECK_EQ(mcr_input_set_handler(&in, NULL), MCR_OK);
+}
+
+static int g_timer_hits;
+static void timer_cb(int id, void *ctx)
+{
+    (void)id;
+    g_timer_hits += ctx != NULL ? 2 : 1;
+}
+
+static void test_time(void)
+{
+    mcr_time t;
+    int id, periodic;
+
+    g_now_ms = 1000;
+    CHECK_EQ(mcr_time_init(&t, &g_plat), MCR_OK);
+    CHECK_EQ(mcr_time_now(&t), 1000);
+    CHECK_EQ(mcr_time_start(&t, 0, 0, timer_cb, NULL), -MCR_ERR_ARG);
+
+    g_timer_hits = 0;
+    id = mcr_time_start(&t, 100, 0, timer_cb, (void *)1);
+    CHECK(id >= 0);
+    CHECK_EQ(mcr_time_tick(&t, 1050), 0);
+    CHECK_EQ(g_timer_hits, 0);
+    CHECK_EQ(mcr_time_tick(&t, 1100), 1);
+    CHECK_EQ(g_timer_hits, 2);          /* ctx != NULL -> 2 per hit */
+    CHECK_EQ(mcr_time_tick(&t, 1200), 0); /* one-shot is gone */
+    CHECK_EQ(mcr_time_stop(&t, id), MCR_ERR_STATE);
+
+    periodic = mcr_time_start(&t, 100, 1, timer_cb, NULL);
+    CHECK(periodic >= 0);
+    CHECK_EQ(mcr_time_tick(&t, 1300), 1);
+    CHECK_EQ(mcr_time_tick(&t, 1400), 1);
+    CHECK_EQ(mcr_time_stop(&t, periodic), MCR_OK);
+
+    /* wrap-safe: a timer started near 2^32 must still fire after the wrap */
+    g_now_ms = 0xFFFFFF00u;
+    CHECK_EQ(mcr_time_init(&t, &g_plat), MCR_OK);
+    CHECK(mcr_time_start(&t, 0x200, 0, timer_cb, NULL) >= 0);
+    /* 0xFFFFFF00 + 0x200 wraps to 0x00000100, so 0x150 is due and 0x50 is not */
+    CHECK_EQ(mcr_time_tick(&t, 0x00000050u), 0);
+    CHECK_EQ(mcr_time_tick(&t, 0x00000150u), 1);
+}
+
+static void test_files_and_resources(void)
+{
+    static u8 img[1024];
+    static u8 data[64];
+    vxp_layout L;
+    u32 n = build_vxp(img, sizeof(img), &L);
+    mcr_meta meta;
+    mcr_mem mem;
+    mcr_fs fs;
+    mcr_res res;
+    mcr_fs_source src;
+    const mcr_profile *p = mcr_profile_get(MCR_PROFILE_HOST);
+    u32 got = 0, cursor = 0;
+    int h;
+
+    CHECK_EQ(mcr_vxp_parse(img, n, &meta), MCR_OK);
+    mcr_fs_source_from_memory(&src, img, n);
+    CHECK_EQ(mcr_fs_init(&fs, &src), MCR_OK);
+    CHECK_EQ(mcr_mem_init(&mem, p, g_backing, sizeof(g_backing)), MCR_OK);
+    CHECK_EQ(mcr_res_init(&res, &mem, p, &fs), MCR_OK);
+
+    h = mcr_fs_open(&fs, &src, 0, n, 0);
+    CHECK(h >= 0);
+    CHECK_EQ(mcr_fs_read(&fs, h, data, 4, &got), MCR_OK);
+    CHECK_EQ(got, 4);
+    CHECK(data[0] == 0x7F && data[1] == 'E');
+    CHECK_EQ(mcr_fs_tell(&fs, h), 4);
+    CHECK_EQ(mcr_fs_seek(&fs, h, n + 1), MCR_ERR_RANGE);
+    CHECK_EQ(mcr_fs_seek(&fs, h, n), MCR_OK);
+    CHECK_EQ(mcr_fs_read(&fs, h, data, 4, &got), MCR_OK);
+    CHECK_EQ(got, 0);    /* clean EOF */
+    CHECK_EQ(mcr_fs_write(&fs, h, data, 4, NULL), MCR_ERR_UNSUPPORTED);
+    CHECK_EQ(mcr_fs_close(&fs, h), MCR_OK);
+    CHECK_EQ(mcr_fs_close(&fs, h), MCR_ERR_STATE);
+
+    /* a range past the source is refused before a byte is read */
+    CHECK_EQ(mcr_fs_open(&fs, &src, n - 2, 4, 0), -MCR_ERR_RANGE);
+
+    /* resource read: exactly the 16 bytes at .text */
+    CHECK_EQ(mcr_res_read(&res, &meta, "res.bin", data, sizeof(data), &got), MCR_OK);
+    CHECK_EQ(got, 16);
+    CHECK_EQ(data[0], 0xA0);
+    CHECK_EQ(data[15], 0xAF);
+    CHECK_EQ(res.cache_misses, 1);
+
+    /* second read hits the one-entry cache (HOST profile enables it) */
+    CHECK_EQ(mcr_res_read(&res, &meta, "res.bin", data, sizeof(data), &got), MCR_OK);
+    CHECK_EQ(res.cache_hits, 1);
+
+    /* a buffer smaller than the resource is refused, not truncated */
+    CHECK_EQ(mcr_res_read(&res, &meta, "res.bin", data, 8, &got), MCR_ERR_NO_MEM);
+
+    /* chunked read walks the whole resource and then stops */
+    cursor = 0;
+    {
+        u32 total = 0;
+        while (cursor < 16) {
+            CHECK_EQ(mcr_res_chunk(&res, &meta, "res.bin", &cursor, data, 4, &got), MCR_OK);
+            total += got;
+            if (got == 0) {
+                break;
+            }
+        }
+        CHECK_EQ(total, 16);
+        CHECK_EQ(cursor, 16);
+    }
+    CHECK_EQ(mcr_res_read(&res, &meta, "missing.bin", data, sizeof(data), &got), MCR_ERR_ARG);
+
+    mcr_res_cache_drop(&res);
+    mcr_res_shutdown(&res);
+    mcr_fs_shutdown(&fs);
+}
+
+static void test_runtime_lifecycle(void)
+{
+    static u16 fb_pixels[240 * 320];
+    static u8 img[1024];
+    static u8 backing[1024 * 1024];
+    static u8 img2[1024];
+    mos_fb fb;
+    mcr_runtime rt;
+    const mcr_profile *p = mcr_profile_get(MCR_PROFILE_48MB);
+    vxp_layout L;
+    u32 n = build_vxp(img, sizeof(img), &L);
+    u32 n2 = build_vxp(img2, sizeof(img2), NULL);
+    int slot, i;
+    u32 used_after_close = 0;
+    u32 bad = 0;
+
+    mos_fb_attach(&fb, fb_pixels, 240, 320);
+    CHECK_EQ(mcr_runtime_init(&rt, &g_plat, p, backing, sizeof(backing), &fb), MCR_OK);
+    /* ELF backend is first on purpose: a real MRE app is understood and refused. */
+    CHECK_EQ(mcr_runtime_mount(&rt, img, n), MCR_OK);
+
+    slot = mcr_app_open(&rt, "real.vxp", img, n);
+    CHECK(slot >= 0);
+    CHECK_EQ(rt.apps[slot].state, MCR_APP_LOADED);
+    CHECK(strcmp(rt.apps[slot].backend->name, "mre-elf-arm") == 0);
+    CHECK_EQ(mcr_app_start(&rt, slot), MCR_ERR_UNSUPPORTED);
+    CHECK_EQ(rt.apps[slot].state, MCR_APP_FAILED);
+    CHECK(rt.apps[slot].refusal != NULL);
+    CHECK_EQ(rt.current, -1);
+    CHECK_EQ(mcr_app_close(&rt, slot), MCR_OK);
+
+    /* lifecycle through the test-only backend */
+    CHECK_EQ(mcr_runtime_allow_test(&rt, 1), MCR_OK);
+    slot = mcr_app_open(&rt, "demo.vxp", img, n);
+    CHECK(slot >= 0);
+    CHECK_EQ(mcr_app_set_backend(&rt, slot, "host-test"), MCR_OK);
+    CHECK_EQ(mcr_app_start(&rt, slot), MCR_OK);
+    CHECK_EQ(rt.apps[slot].state, MCR_APP_RUNNING);
+    CHECK_EQ(mcr_app_current(&rt), slot);
+    CHECK_EQ(mcr_app_start(&rt, slot), MCR_ERR_STATE);
+    CHECK_EQ(mcr_app_pause(&rt, slot), MCR_OK);
+    CHECK_EQ(rt.apps[slot].state, MCR_APP_PAUSED);
+    CHECK_EQ(mcr_app_tick(&rt), MCR_OK);
+    CHECK_EQ(mcr_app_resume(&rt, slot), MCR_OK);
+    CHECK_EQ(mcr_app_tick(&rt), MCR_OK);
+    CHECK_EQ(mcr_app_close(&rt, slot), MCR_OK);
+    CHECK_EQ(mcr_app_close(&rt, slot), MCR_ERR_STATE);
+
+    /* open/close 50 times: the footprint must not grow */
+    for (i = 0; i < 50; i++) {
+        slot = mcr_app_open(&rt, "loop.vxp", img, n);
+        CHECK(slot >= 0);
+        if (slot < 0) {
+            break;
+        }
+        CHECK_EQ(mcr_app_set_backend(&rt, slot, "host-test"), MCR_OK);
+        CHECK_EQ(mcr_app_start(&rt, slot), MCR_OK);
+        CHECK_EQ(mcr_app_tick(&rt), MCR_OK);
+        if (i == 0) {
+            /* hold one layer to prove close releases it */
+            int l = mcr_gfx_create_layer(&rt.gfx, 0, 0, 16, 16, MCR_GFX_NO_TRANS);
+            CHECK(l >= 0);
+        }
+        CHECK_EQ(mcr_app_close(&rt, slot), MCR_OK);
+        used_after_close = mcr_mem_used(&rt.mem);
+        if (i == 0) {
+            CHECK_EQ(used_after_close, 0);
+        }
+    }
+    CHECK_EQ(used_after_close, 0);
+    CHECK_EQ(rt.mem.stats.pool_live, 0);
+
+    /* a second image can be mounted after the first one is closed */
+    CHECK_EQ(mcr_runtime_mount(&rt, img2, n2), MCR_OK);
+    slot = mcr_app_open(&rt, "second.vxp", img2, n2);
+    CHECK(slot >= 0);
+    CHECK_EQ(mcr_app_close(&rt, slot), MCR_OK);
+
+    /* a truncated file lands in FAILED with a reason, not in a crash */
+    slot = mcr_app_open(&rt, "cut.vxp", img, 40);
+    CHECK(slot >= 0);
+    CHECK_EQ(rt.apps[slot].state, MCR_APP_FAILED);
+    CHECK(rt.apps[slot].refusal != NULL);
+    CHECK_EQ(mcr_app_close(&rt, slot), MCR_OK);
+
+    /* four slots, then the fifth is refused */
+    for (i = 0; i < MCR_MAX_APPS; i++) {
+        CHECK(mcr_app_open(&rt, "fill.vxp", img, n) >= 0);
+    }
+    CHECK_EQ(mcr_app_open(&rt, "overflow.vxp", img, n), -MCR_ERR_LIMIT);
+    for (i = 0; i < MCR_MAX_APPS; i++) {
+        mcr_app_close(&rt, i);
+    }
+
+    /* validate still reports the offset it refused */
+    CHECK_EQ(mcr_vxp_validate(img, n, &rt.apps[0].meta, &bad), MCR_OK);
+    mcr_runtime_shutdown(&rt);
+}
+
+static void test_api(void)
+{
+    static u16 fb_pixels[240 * 320];
+    mos_fb fb;
+    mcr_runtime rt;
+    const mcr_profile *p = mcr_profile_get(MCR_PROFILE_HOST);
+    u16 count = 0;
+    const mcr_api_entry *t;
+    int layer, handles[1];
+
+    mos_fb_attach(&fb, fb_pixels, 240, 320);
+    CHECK_EQ(mcr_runtime_init(&rt, &g_plat, p, g_backing, sizeof(g_backing), &fb), MCR_OK);
+    CHECK_EQ(mcr_api_bind(&rt.api), 1);
+
+    CHECK_EQ(vm_graphic_get_screen_width(), 240);
+    CHECK_EQ(vm_graphic_get_screen_height(), 320);
+    layer = vm_graphic_create_layer(0, 0, 240, 320, -1);
+    CHECK(layer >= 0);
+    CHECK_EQ(vm_graphic_delete_layer(999), -MCR_ERR_ARG);
+    handles[0] = layer;
+    CHECK_EQ(vm_graphic_flush_layer(handles, 1), 0);
+    CHECK_EQ(vm_graphic_flush_layer(NULL, 0), -MCR_ERR_ARG);
+    vm_reg_keyboard_callback(key_handler);
+    CHECK(rt.input.handler == key_handler);
+    CHECK_EQ(vm_graphic_delete_layer(layer), 0);
+
+    t = mcr_api_table(&count);
+    CHECK_EQ(count, 14);
+    CHECK_EQ(mcr_api_implemented_count(), 6);
+    CHECK(strcmp(t[0].name, "vm_graphic_get_screen_width") == 0);
+    CHECK(strcmp(mcr_api_status_name(MCR_API_UNKNOWN_SIGNATURE), "UNKNOWN_SIGNATURE") == 0);
+    CHECK(strcmp(mcr_api_status_name(MCR_API_BLOCKED), "BLOCKED") == 0);
+
+    mcr_api_shutdown(&rt.api);
+    CHECK_EQ(vm_graphic_get_screen_width(), -MCR_ERR_STATE);
+    mcr_runtime_shutdown(&rt);
+}
+
+static void test_diagnostics(void)
+{
+    static u16 fb_pixels[240 * 320];
+    static u8 backing[1024 * 1024];
+    static u8 img[1024];
+    static char report[2048];
+    mos_fb fb;
+    mcr_runtime rt;
+    mcr_diag_snapshot snap;
+    const mcr_profile *p = mcr_profile_get(MCR_PROFILE_48MB);
+    u32 n = build_vxp(img, sizeof(img), NULL);
+    u32 len;
+    int slot;
+
+    mos_fb_attach(&fb, fb_pixels, 240, 320);
+    CHECK_EQ(mcr_runtime_init(&rt, &g_plat, p, backing, sizeof(backing), &fb), MCR_OK);
+    memset(report, 0, sizeof(report));
+
+    len = mcr_diag_report(&rt, report, sizeof(report));
+    CHECK(len > 100);
+    CHECK(strstr(report, "mcr.profile=48MB") != NULL);
+    CHECK(strstr(report, "api.implemented=6") != NULL);
+    CHECK(strstr(report, "mem.cap=1048576") != NULL);
+
+    mcr_diag_snapshot_get(&rt, &snap);
+    CHECK_EQ(snap.api_total, 14);
+    CHECK_EQ(snap.api_implemented, 6);
+    CHECK(snap.app_name[0] == '\0');
+
+    CHECK_EQ(mcr_runtime_mount(&rt, img, n), MCR_OK);
+    slot = mcr_app_open(&rt, "diag.vxp", img, n);
+    CHECK(slot >= 0);
+    CHECK_EQ(mcr_app_start(&rt, slot), MCR_ERR_UNSUPPORTED);
+    mcr_diag_snapshot_get(&rt, &snap);
+    CHECK_EQ(snap.apps_loaded, 1);
+    CHECK(snap.app_refusal != NULL);
+    (void)mcr_diag_api_lines(report, sizeof(report));
+    CHECK(strstr(report, "vm_load_resource=UNKNOWN_SIGNATURE") != NULL);
+    CHECK_EQ(mcr_app_close(&rt, slot), MCR_OK);
+    mcr_runtime_shutdown(&rt);
+}
+
+static void test_profiles(void)
+{
+    const mcr_profile *p48 = mcr_profile_get(MCR_PROFILE_48MB);
+    const mcr_profile *p64 = mcr_profile_get(MCR_PROFILE_64MB);
+    const mcr_profile *ph = mcr_profile_get(MCR_PROFILE_HOST);
+
+    CHECK(p48 != NULL && p64 != NULL && ph != NULL);
+    CHECK(mcr_profile_get(99) == NULL);
+    /* the profiles differ in policy, not in name only */
+    CHECK(p48->arena_bytes < p64->arena_bytes);
+    CHECK(p64->arena_bytes < ph->arena_bytes);
+    CHECK(p48->gfx_max_layers < p64->gfx_max_layers);
+    CHECK_EQ(p48->allow_double_buffer, 0);
+    CHECK_EQ(p64->allow_double_buffer, 1);
+    CHECK_EQ(p48->cache_enabled, 0);
+    CHECK_EQ(p64->cache_enabled, 1);
+    CHECK_EQ(p48->app_ram_cap, 1024u * 1024u);
+    CHECK(p48->app_ram_cap < p64->app_ram_cap);
+    /* 64 MB is still not the phone's whole RAM */
+    CHECK(p64->arena_bytes < 4u * 1024u * 1024u);
+}
+
+int main(void)
+{
+    /* One line per group: when a check fails, the last printed group is the
+     * one to look at first. */
+    struct { const char *name; void (*fn)(void); } groups[] = {
+        { "parse", test_parse },
+        { "parse-bad", test_parse_bad },
+        { "validate-bad", test_validate_bad },
+        { "memory", test_memory },
+        { "graphics", test_gfx },
+        { "input", test_input },
+        { "timer", test_time },
+        { "files", test_files_and_resources },
+        { "lifecycle", test_runtime_lifecycle },
+        { "api", test_api },
+        { "diagnostics", test_diagnostics },
+        { "profiles", test_profiles }
+    };
+    int i;
+
+    for (i = 0; i < (int)(sizeof(groups) / sizeof(groups[0])); i++) {
+        int before = g_fails;
+        printf("mcr test: %s\n", groups[i].name);
+        fflush(stdout);
+        groups[i].fn();
+        if (g_fails != before) {
+            printf("mcr test: %s had %d failure(s)\n", groups[i].name, g_fails - before);
+        }
+    }
+
+    printf("mcr tests: %d checks, %d failure(s)\n", g_checks, g_fails);
+    return g_fails == 0 ? 0 : 1;
+}

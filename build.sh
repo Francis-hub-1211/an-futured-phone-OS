@@ -38,11 +38,23 @@ echo "== class fixtures =="
 $PY tools/mkclass.py --out-dir tests/data
 
 CFLAGS="-std=c11 -Wall -Wextra -O2 -Isrc/include"
+# MCR (MRE/VXP compatibility runtime). Freestanding like the rest: no libc, no
+# malloc, so the same sources build for the host tests and the ARM payload.
+MCR_SRC="src/mcr/core/mcr_core.c src/mcr/core/mcr_time.c \
+         src/mcr/memory/mcr_mem.c \
+         src/mcr/parser/mcr_parser.c src/mcr/parser/mcr_validate.c \
+         src/mcr/graphics/mcr_gfx.c src/mcr/input/mcr_input.c \
+         src/mcr/filesystem/mcr_fs.c src/mcr/resources/mcr_res.c \
+         src/mcr/api/mcr_api.c src/mcr/backend/mcr_backend.c \
+         src/mcr/loader/mcr_app.c src/mcr/audio/mcr_audio.c \
+         src/mcr/diagnostics/mcr_diag.c"
 COMMON="src/core/mos_string.c src/core/mos_printf.c src/core/mos_log.c \
         src/core/mos_settings.c \
+        src/core/mos_hw.c src/core/mos_cap.c src/board/board_ta1272.c \
         src/ui/fb.c src/ui/font5x7.c src/ui/image.c src/ui/launcher.c src/ui/shell.c \
         src/ui/settings.c src/ui/apps.c \
-        src/jvm/classfile.c src/jvm/vm.c src/jvm/natives.c src/jvm/game.c"
+        src/jvm/classfile.c src/jvm/vm.c src/jvm/natives.c src/jvm/game.c \
+        $MCR_SRC"
 
 echo "== jar image =="
 # Every .jar in sdcard/games is packed into one MOSIMG01 image and embedded in
@@ -131,6 +143,10 @@ fi
 echo "== tests =="
 $ZIG $CFLAGS -o build/mostest $COMMON tests/test_main.c
 
+# MCR has its own suite: it builds VXP images in memory and drives the runtime
+# end to end, so a regression in MCR cannot hide behind the OS tests.
+$ZIG $CFLAGS -o build/mcrtest $COMMON tests/mcr/mcr_test.c
+
 echo "== ARM payload =="
 ARMFLAGS="-target arm-freestanding-eabi -mcpu=cortex_a7 -marm -mfloat-abi=soft \
           -ffreestanding -fno-builtin -fno-pic -fno-stack-protector \
@@ -151,6 +167,7 @@ $PY tools/mkimage.py --out build/games.img \
 
 echo "== tests =="
 ./build/mostest
+./build/mcrtest
 
 echo "== ui frame =="
 ./build/moshost --image build/games.img --ppm build/frame.ppm >/dev/null
