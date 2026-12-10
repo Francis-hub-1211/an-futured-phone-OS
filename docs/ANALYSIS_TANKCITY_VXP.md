@@ -160,6 +160,24 @@ không phải một định dạng file — nó là **viết lại runtime MRE**
 4. Giá trị thực tế của file này ngay bây giờ: nó là **bộ test đối chứng** cho câu hỏi "một
    game 240×320 cần bao nhiêu API đồ hoạ" — 32 hàm, và phần lớn chỉ là blt + fill + text.
 
+## 8b. MCR chạy thử trên file này (đo được)
+
+Công cụ `tools/mcr_probe.c` (host, chỉ đọc) nạp file thật vào `mcr_vxp_parse` và
+`mcr_vxp_validate`. Kết quả trên máy:
+
+```
+size            : 358250 bytes
+first 8 bytes   : 78 da d4 bd 0f 78 54 c5
+parser          : BAD FILE FORMAT (4), format = UNKNOWN, is_elf = 0
+validator       : BAD FILE FORMAT (4) bad_offset=0x0
+backend         : refused - no execution backend for this format
+```
+
+Nghĩa là MCR từ chối đúng như thiết kế: file bắt đầu bằng `78 da` (zlib), không phải
+`7f 45 4c 46` (ELF). Đây **không** phải lỗi của MCR; parser chỉ nhận ELF-VXP, còn file này
+là container nén của bộ đóng gói GMobi. Muốn đi tiếp phải viết bộ giải nén + loader
+relocation **trước** parser, rồi mới tới 59 hàm `vm_*`.
+
 ## 9. Điều chưa xác minh (ghi rõ)
 
 - Ánh xạ `N.dat` ↔ tên logic `/1.map`, `/tiles.png`.

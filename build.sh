@@ -147,6 +147,14 @@ $ZIG $CFLAGS -o build/mostest $COMMON tests/test_main.c
 # end to end, so a regression in MCR cannot hide behind the OS tests.
 $ZIG $CFLAGS -o build/mcrtest $COMMON tests/mcr/mcr_test.c
 
+# Read-only probe: points the real parser and validator at a file on disk and
+# prints what MCR would do with it. Runs no guest code and does not modify the
+# file. Build/mcrprobe "path/to/app.vxp"
+$ZIG $CFLAGS -o build/mcrprobe tools/mcr_probe.c \
+    src/mcr/core/mcr_core.c src/mcr/parser/mcr_parser.c \
+    src/mcr/parser/mcr_validate.c src/mcr/backend/mcr_backend.c \
+    src/core/mos_string.c
+
 echo "== ARM payload =="
 ARMFLAGS="-target arm-freestanding-eabi -mcpu=cortex_a7 -marm -mfloat-abi=soft \
           -ffreestanding -fno-builtin -fno-pic -fno-stack-protector \
