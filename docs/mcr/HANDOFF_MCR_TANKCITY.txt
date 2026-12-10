@@ -1,0 +1,169 @@
+MCR - BAN GIAO VIEC: DOC & CHAY TANK CITY VXP
+Ngay       : 2026-12-10
+Commit     : db9ff90 (truoc do: 432adf6)
+Nhanh      : main
+Remote     : https://github.com/Francis-hub-1211/an-futured-phone-OS.git
+File thu   : D:\Downloads\Tank City 240x320.vxp  (KHONG duoc dua vao repo)
+
+Muc tieu cua nguoi tiep theo: lam cho MCR chay duoc file nay tren Nokia 215 4G
+TA-1272 (Unisoc UMS9117, Cortex-A7, 240x320, 64 MB).
+
+===============================================================
+1. TINH HINH THUC TE: DA LAM DUOC GI
+===============================================================
+DA XONG (co test, do duoc):
+- Doc dung container cua file that.
+  build/mcrprobe in ra: 2 stream zlib, 55 resource, 20 tag, info 36 byte,
+  chu ky 64 byte, filetype 5, zipped 1.
+- Giai nen RO ra 231.244 byte. sha256 = 444f318c3ac9bbd7c7118dbb3af7d1a8a2ad4d3083c28336bc38514f57936b37
+  Trung voi Python zlib. Day la bang chung manh nhat: decoder C viet tay la dung.
+- Co decoder DEFLATE/zlib rieng (stored, fixed, dynamic, adler32), khong libc,
+  khong malloc, 7.423 B flash ARM, 0 B RAM tinh.
+- Bo test: 576 + 505 + 45 check, 0 failure.
+
+CHUA XONG (ly do cu the):
+- Khong chay duoc code trong file (khong co executor ARM).
+- Relocation cua code moi hieu mot phan.
+- 55/61 ham vm_* chua co chu ky.
+
+===============================================================
+2. BAN DO FILE (so do that, khong phai suy doan)
+===============================================================
+358.250 byte = 0x5776A
+
+0x00000..0x1765A   zlib #1  in 95.834  -> out 231.244  (code+rodata ARM32)
+0x1765A..0x17685   zlib #2  in     43  -> out      76  (du lieu khoi tao)
+0x17685..0x179C0   thu muc resource: ten\0 + u32 offset + u32 size
+0x179C0            0x00 ket thuc thu muc
+0x179C1..0x179C8   u32 0, u32 0
+0x179C9..0x574DC   du lieu resource (55 muc, 261.719 byte)
+0x574DC            4 byte 0
+0x574DC+4          9 x u32 info: ro_off, ro_size, ro_out, rw_off, rw_size, rw_out,
+                   zi_size, res_off, res_size
+0x57500            u32 36 (kich thuoc struct, bat buoc)
+0x57504            tags: u32 id, u32 size, bytes ... id 0 ket thuc (20 tag)
+0x57714            B4 "VDE10" 01 00 00 00 + 64 byte chu ky + u32 tags_pos + 8 byte 0
+                   (tong 86 byte, ket thuc file)
+
+Info cua file nay:
+  ro_off=0  ro_size=95834  ro_out=231244
+  rw_off=95834  rw_size=43  rw_out=76
+  zi_size=5360  res_off=95877  res_size=261719
+
+Tag dang chu y:
+  0x01 "GMobi"   0x04 "qvm.tank.qv"   0x0F 800 (KB RAM)
+  0x21 = 5 ("svxp (ADS)")   0x22 = 1 (zipped)   0x13 = 22 nhom API
+
+===============================================================
+3. CODE NAM O DAU
+===============================================================
+Giai nen  : src/mcr/container/mcr_inflate.c   + src/include/mcr_inflate.h
+Container : src/mcr/container/mcr_container.c + src/include/mcr_container.h
+Do thu   : tools/mcr_probe.c        -> build/mcrprobe
+Fixture   : tools/mkzlib.py         -> tests/data/zlib_fixtures.h
+Test      : tests/mcr/mcr_pack_test.c -> build/mcrpacktest
+Bang API  : src/mcr/api/mcr_api.c (61 muc, 6 implemented)
+Build     : build.sh (them mkzlib + mcrpacktest + mcrprobe)
+
+Tat ca la C freestanding: khong libc, khong malloc, khong thread.
+
+===============================================================
+4. LENH DE CHAY LAI
+===============================================================
+cd "C:/Users/Admin/.config/freebuff-desktop/local-projects/21fc50fe-59be-400a-8137-1d35c8e77bd5/MasstelOS"
+export PYTHONPATH=".tools/py"
+./build.sh                       # phai exit 0, ca 3 bo test 0 failure
+./build/mcrprobe "D:/Downloads/Tank City 240x320.vxp" --dump-ro build/tank_ro.bin
+py -3 -c "import hashlib;print(hashlib.sha256(open('build/tank_ro.bin','rb').read()).hexdigest())"
+
+May khong co compiler he thong: dung zig qua Python (.tools/py). Dung goi gcc.
+Tren Git Bash Windows: dung duong dan kieu /d/Downloads hoac "D:/...".
+
+===============================================================
+5. VIEC TIEP THEO - LAM DUNG THU TU NAY
+===============================================================
+Buoc 1 (re nhat, ~1 gio): doc MREmu/MREngine/Bridge.cpp
+  Muc tieu: biet luc nhay vao app, loader dat thanh ghi nao.
+  Can tim: ads_start(), run_cpu(), gia tri r9 (static base), r11, sp, alignment.
+  Ket qua: ghi vao docs/mcr/MCR_RELOCATION_SPEC.md.
+  Xong khi: tra loi duoc "r9 la gi, ai dat".
+
+Buoc 2: giai ma 30 lenh dau cua 231.244 byte bang Capstone (khong chep code vao MCR,
+  chi dung de doc). Muc tieu: hieu vong lap o offset 0 lam gi.
+  Xong khi: giai thich duoc 3 ban ghi 12 byte tai 0x38710: (0,0,0), (0x3D,2,0x4C), (0x89,0x4E,0).
+
+Buoc 3: kiem trong 231.244 byte co lenh SVC/SWI that khong.
+  Neu CO  -> phai viet interpreter (native khong the, vi SVC se vao kernel Mocor).
+  Neu KHONG -> co the chay native, chi can nap dung cho.
+  Day la quyet dinh lon nhat, dung bo qua.
+
+Buoc 4: lay header MRE SDK 3.0 (nguon: raspiduino/mre-sdk, CHUA doc).
+  Kiem giay phep TRUOC khi mo file.
+  Muc tieu: chu ky that cua 59 ham vm_*. Khong duoc tu dat chu ky.
+  Xong khi: moi ham co prototype + nguon (file:dòng).
+
+Buoc 5: viet executor + 59 ham, bat dau bang 6 ham da co.
+  Thu tu uu tien: vm_get_sym_entry, vm_main, callback su kien, do hoa co ban
+  (create_canvas, create_layer, blt, fill_rect, textout), roi moi den audio/file.
+
+===============================================================
+6. LUAT KHONG DUOC VI PHAM
+===============================================================
+- Khong dua file .vxp / .jar cua game vao repo.
+- Khong chep code GPL-2.0 cua MREmu vao repo. Chi hoc hanh vi, tu viet lai.
+- Khong bia dia chi thanh ghi GPIO/SPI/LCD/keypad. Moi thu qua mos_plat.
+- Khong viet ham vm_* khi chua co chu ky that.
+- Khong sua file Tank City goc.
+- Khong flash may, khong thao tac tren dien thoai.
+- Sau moi thay doi: ./build.sh, git add -A, commit, push origin main, kiem
+  git rev-list --left-right --count origin/main...HEAD = "0 0".
+  Hook post-commit tu gui Discord; phai thay dong "HTTP 204".
+
+===============================================================
+7. CAI BAY DA GAP (dung lap lai)
+===============================================================
+- Info 36 byte nam NGAY TRUOC TAGS, khong phai truoc khoi ket thuc.
+  Doc nham cho ket qua sai het.
+- So do thu muc resource la TUONG DOI so voi dau thu muc (khong phai tuyet doi).
+- Cay Huffman khoang cach co dinh co 32 ma (khong phai 30). Thieu 2 ma la giai nen sai
+  tu byte 257 tro di, trong khi do dai van dung -> rat kho tim.
+- Parser ELF hien tai TU CHOI file nay la DUNG. Dung "sua" no cho nhan file la.
+- 3 bo test phai cung xanh. Dung bo test nao de lam cai khac xanh.
+
+===============================================================
+8. SO DO DA DO (de doi chieu)
+===============================================================
+Flash ARM toan bo MCR        : 44.327 B (text 43.044 + rodata 1.283)
+  trong do inflate+container : 7.423 B
+RAM tinh                     : 12 B
+sizeof(mcr_container)        : 3.624 B
+Toc do inflate tren PC       : 40-57 MB/s dau ra (20 lan 231 KB)
+Toc do tren Cortex-A7        : CHUA DO
+RAM can khi chay (uoc tinh)  : ~3,1 MB voi profile 64MB
+Test                         : 576 + 505 + 45 check, 0 failure
+
+===============================================================
+9. TAI LIEU LIEN QUAN (docs/mcr/)
+===============================================================
+MCR_SOURCE_DEEP_RESEARCH.md      nguon nao da doc, commit nao
+MCR_TINYMRESDK_ANALYSIS.md       PackApp/PackRes lam gi
+MCR_MREMU_ANALYSIS.md            cach MREmu nap file, GPL-2.0
+MCR_TANKCITY_CONTAINER_FORMAT.md ban do day du + so do
+MCR_TANKCITY_EXECUTABLE_ANALYSIS.md  khoi code la gi, 59 ten API
+MCR_RELOCATION_SPEC.md           cai chua hieu (PARTIAL)
+MCR_MRE_API_AUDIT.md             61 muc, 6 implemented
+MCR_UMS9117_BACKEND.md           backend, BLOCKED va ly do
+MCR_LICENSE_AUDIT.md             giay phep tung nguon
+MCR_IMPLEMENTATION_STATUS.md     trang thai tung module
+docs/ANALYSIS_TANKCITY_VXP.md    phan tich cu (da cap nhat chu thich)
+
+===============================================================
+10. CAU HOI CON MO
+===============================================================
+- r9 luc vao app la gi? (can Bridge.cpp)
+- 3 ban ghi relocation nghia la (src, dst, len) dung khong?
+- Co SVC trong code khong?
+- 76 byte cua stream #2 dung lam gi?
+- Tag 0x06, 0x07, 0x17 nghia la gi?
+- Chu ky co hop le khong (khong co khoa cong khai)?
+- Tren A7, inflate 231 KB mat bao lau? (chua do duoc)
