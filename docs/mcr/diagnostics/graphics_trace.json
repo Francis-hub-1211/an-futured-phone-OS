@@ -1,0 +1,451 @@
+{
+ "backend": "mcr_gfx",
+ "trace": [
+  {
+   "seq": 361,
+   "api": "vm_graphic_active_layer",
+   "lr": 1192516,
+   "args": [
+    0,
+    2097504,
+    0,
+    240,
+    240
+   ],
+   "pixels_changed": 0,
+   "ret": 1,
+   "detail": {
+    "prev": 0,
+    "stack_args_used": false,
+    "snapshot": "frame_001.png"
+   }
+  },
+  {
+   "seq": 362,
+   "api": "vm_graphic_set_clip",
+   "lr": 1192544,
+   "args": [
+    0,
+    0,
+    239,
+    319,
+    240
+   ],
+   "pixels_changed": 0,
+   "ret": 1,
+   "detail": {
+    "clip": [
+     0,
+     0,
+     239,
+     319
+    ],
+    "empty": false,
+    "stack_args_used": false,
+    "snapshot": "frame_002.png"
+   }
+  },
+  {
+   "seq": 798,
+   "api": "vm_graphic_active_layer",
+   "lr": 1192516,
+   "args": [
+    0,
+    2097504,
+    0,
+    240,
+    240
+   ],
+   "pixels_changed": 0,
+   "ret": 1,
+   "detail": {
+    "prev": 0,
+    "stack_args_used": false,
+    "snapshot": "frame_003.png"
+   }
+  },
+  {
+   "seq": 799,
+   "api": "vm_graphic_set_clip",
+   "lr": 1192544,
+   "args": [
+    0,
+    0,
+    239,
+    319,
+    240
+   ],
+   "pixels_changed": 0,
+   "ret": 1,
+   "detail": {
+    "clip": [
+     0,
+     0,
+     239,
+     319
+    ],
+    "empty": false,
+    "stack_args_used": false,
+    "snapshot": "frame_004.png"
+   }
+  },
+  {
+   "seq": 806,
+   "api": "vm_graphic_setcolor",
+   "lr": 1192136,
+   "args": [
+    34668428,
+    2097544,
+    2016,
+    2016,
+    16777215
+   ],
+   "pixels_changed": 0,
+   "ret": 1,
+   "detail": {
+    "color_rgba": [
+     255,
+     206,
+     88,
+     255
+    ],
+    "source": "888",
+    "word565": 65535,
+    "word888": 4294954584,
+    "stack_args_used": false,
+    "snapshot": "frame_005.png"
+   }
+  },
+  {
+   "seq": 807,
+   "api": "vm_graphic_fill_rect_ex",
+   "lr": 1197096,
+   "args": [
+    0,
+    0,
+    0,
+    240,
+    320
+   ],
+   "pixels_changed": 76800,
+   "ret": 1,
+   "detail": {
+    "handle": 0,
+    "rect": [
+     0,
+     0,
+     240,
+     320
+    ],
+    "pixels_changed": 76800,
+    "clip": [
+     0,
+     0,
+     239,
+     319
+    ],
+    "skip_reason": null,
+    "stack_args_used": true,
+    "snapshot": "frame_006.png"
+   }
+  },
+  {
+   "seq": 816,
+   "api": "vm_graphic_active_layer",
+   "lr": 1192516,
+   "args": [
+    0,
+    2097504,
+    119,
+    163,
+    163
+   ],
+   "pixels_changed": 0,
+   "ret": 1,
+   "detail": {
+    "prev": 0,
+    "stack_args_used": false,
+    "snapshot": "frame_007.png"
+   }
+  },
+  {
+   "seq": 817,
+   "api": "vm_graphic_set_clip",
+   "lr": 1192544,
+   "args": [
+    38,
+    119,
+    200,
+    199,
+    163
+   ],
+   "pixels_changed": 0,
+   "ret": 1,
+   "detail": {
+    "clip": [
+     38,
+     119,
+     200,
+     199
+    ],
+    "empty": false,
+    "stack_args_used": false,
+    "snapshot": "frame_008.png"
+   }
+  },
+  {
+   "seq": 818,
+   "api": "vm_graphic_draw_image_from_memory",
+   "lr": 1200180,
+   "args": [
+    0,
+    38,
+    119,
+    67180600,
+    1760
+   ],
+   "pixels_changed": 13203,
+   "ret": 1,
+   "detail": {
+    "buffer_region": "heap",
+    "handle": 0,
+    "x": 38,
+    "y": 119,
+    "img_len": 1760,
+    "image": {
+     "format": "PNG",
+     "mode": "P",
+     "size": [
+      163,
+      81
+     ],
+     "frames": 1,
+     "info_keys": [
+      "Software"
+     ]
+    },
+    "pixels_changed": 13203,
+    "dirty": [
+     38,
+     119,
+     201,
+     200
+    ],
+    "digest_before": "1c2acdd33b76df59",
+    "digest_after": "a5d32172664b1ab5",
+    "skip_reason": null,
+    "buffer_addr": 67180600,
+    "stack_args_used": true,
+    "snapshot": "frame_009.png"
+   }
+  },
+  {
+   "seq": 819,
+   "api": "vm_graphic_active_layer",
+   "lr": 1192516,
+   "args": [
+    0,
+    2097504,
+    0,
+    240,
+    240
+   ],
+   "pixels_changed": 0,
+   "ret": 1,
+   "detail": {
+    "prev": 0,
+    "stack_args_used": false,
+    "snapshot": "frame_010.png"
+   }
+  },
+  {
+   "seq": 820,
+   "api": "vm_graphic_set_clip",
+   "lr": 1192544,
+   "args": [
+    0,
+    0,
+    239,
+    319,
+    240
+   ],
+   "pixels_changed": 0,
+   "ret": 1,
+   "detail": {
+    "clip": [
+     0,
+     0,
+     239,
+     319
+    ],
+    "empty": false,
+    "stack_args_used": false,
+    "snapshot": "frame_011.png"
+   }
+  }
+ ],
+ "snapshots": [
+  {
+   "file": "frame_000.png",
+   "tag": "initial",
+   "digest": "7818f5542a040415"
+  },
+  {
+   "file": "frame_001.png",
+   "tag": "vm_graphic_active_layer",
+   "digest": "7818f5542a040415"
+  },
+  {
+   "file": "frame_002.png",
+   "tag": "vm_graphic_set_clip",
+   "digest": "7818f5542a040415"
+  },
+  {
+   "file": "frame_003.png",
+   "tag": "vm_graphic_active_layer",
+   "digest": "7818f5542a040415"
+  },
+  {
+   "file": "frame_004.png",
+   "tag": "vm_graphic_set_clip",
+   "digest": "7818f5542a040415"
+  },
+  {
+   "file": "frame_005.png",
+   "tag": "vm_graphic_setcolor",
+   "digest": "7818f5542a040415"
+  },
+  {
+   "file": "frame_006.png",
+   "tag": "vm_graphic_fill_rect_ex",
+   "digest": "1c2acdd33b76df59"
+  },
+  {
+   "file": "frame_007.png",
+   "tag": "vm_graphic_active_layer",
+   "digest": "1c2acdd33b76df59"
+  },
+  {
+   "file": "frame_008.png",
+   "tag": "vm_graphic_set_clip",
+   "digest": "1c2acdd33b76df59"
+  },
+  {
+   "file": "frame_009.png",
+   "tag": "vm_graphic_draw_image_from_memory",
+   "digest": "a5d32172664b1ab5"
+  },
+  {
+   "file": "frame_010.png",
+   "tag": "vm_graphic_active_layer",
+   "digest": "a5d32172664b1ab5"
+  },
+  {
+   "file": "frame_011.png",
+   "tag": "vm_graphic_set_clip",
+   "digest": "a5d32172664b1ab5"
+  },
+  {
+   "file": "frame_012.png",
+   "tag": "final",
+   "digest": "a5d32172664b1ab5"
+  }
+ ],
+ "summary": {
+  "enabled": true,
+  "canvas": [
+   240,
+   320
+  ],
+  "canvas_format": "RGBA8888 host canvas (not the panel format)",
+  "pixels_written": 90003,
+  "clip_final": [
+   0,
+   0,
+   239,
+   319
+  ],
+  "color_final": [
+   255,
+   206,
+   88,
+   255
+  ],
+  "snapshots": [
+   {
+    "file": "frame_000.png",
+    "tag": "initial",
+    "digest": "7818f5542a040415"
+   },
+   {
+    "file": "frame_001.png",
+    "tag": "vm_graphic_active_layer",
+    "digest": "7818f5542a040415"
+   },
+   {
+    "file": "frame_002.png",
+    "tag": "vm_graphic_set_clip",
+    "digest": "7818f5542a040415"
+   },
+   {
+    "file": "frame_003.png",
+    "tag": "vm_graphic_active_layer",
+    "digest": "7818f5542a040415"
+   },
+   {
+    "file": "frame_004.png",
+    "tag": "vm_graphic_set_clip",
+    "digest": "7818f5542a040415"
+   },
+   {
+    "file": "frame_005.png",
+    "tag": "vm_graphic_setcolor",
+    "digest": "7818f5542a040415"
+   },
+   {
+    "file": "frame_006.png",
+    "tag": "vm_graphic_fill_rect_ex",
+    "digest": "1c2acdd33b76df59"
+   },
+   {
+    "file": "frame_007.png",
+    "tag": "vm_graphic_active_layer",
+    "digest": "1c2acdd33b76df59"
+   },
+   {
+    "file": "frame_008.png",
+    "tag": "vm_graphic_set_clip",
+    "digest": "1c2acdd33b76df59"
+   },
+   {
+    "file": "frame_009.png",
+    "tag": "vm_graphic_draw_image_from_memory",
+    "digest": "a5d32172664b1ab5"
+   },
+   {
+    "file": "frame_010.png",
+    "tag": "vm_graphic_active_layer",
+    "digest": "a5d32172664b1ab5"
+   },
+   {
+    "file": "frame_011.png",
+    "tag": "vm_graphic_set_clip",
+    "digest": "a5d32172664b1ab5"
+   },
+   {
+    "file": "frame_012.png",
+    "tag": "final",
+    "digest": "a5d32172664b1ab5"
+   }
+  ],
+  "decode_errors": [],
+  "layers": {
+   "0": {
+    "w": 240,
+    "h": 320,
+    "kind": "base"
+   }
+  },
+  "final_digest": "a5d32172664b1ab5"
+ }
+}

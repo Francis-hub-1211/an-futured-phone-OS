@@ -1,0 +1,48 @@
+MCR host harness run
+file      : D:/Downloads/Tank City 240x320.vxp
+sha256    : d0f3f6cc9338e0a3a9627fa0873d103121b5277eedef6cee4dd1039bb0c5ac2b
+ro sha256 : 444f318c3ac9bbd7c7118dbb3af7d1a8a2ad4d3083c28336bc38514f57936b37
+entry     : 0x00100000  data_base 0x02000000  ctx 0x01ffff80
+insns     : 171009 in 0.195s
+stop      : stopped at idle/return pc=0x002f0000
+stack used: 612 bytes (lowest 0x0210fd9c)
+api calls : 820 (21 unique)
+  vm_app_log                               4
+  vm_calloc                                690
+  vm_create_timer                          2
+  vm_font_set_font_style                   22
+  vm_get_tick_count                        33
+  vm_get_time                              19
+  vm_graphic_active_layer                  4
+  vm_graphic_draw_image_from_memory        1
+  vm_graphic_fill_rect_ex                  1
+  vm_graphic_get_character_height          5
+  vm_graphic_get_character_width           1
+  vm_graphic_get_screen_height             1
+  vm_graphic_get_screen_width              1
+  vm_graphic_get_string_baseline           5
+  vm_graphic_set_clip                      4
+  vm_graphic_set_font                      22
+  vm_graphic_setcolor                      1
+  vm_load_resource                         1
+  vm_reg_keyboard_callback                 1
+  vm_reg_pen_callback                      1
+  vm_reg_sysevt_callback                   1
+regs at stop:
+  r0    0x040047c8
+  r1    0x00000001
+  r2    0x00000140
+  r3    0x04005f50
+  r4    0x0200004c
+  r5    0x00132330
+  r6    0x00000000
+  r7    0x00000000
+  r8    0x00000000
+  r9    0x02000000
+  r10   0x00000000
+  r11   0x00000000
+  r12   0x00200168
+  sp    0x0210fff8
+  lr    0x00122a08
+  pc    0x002f0000
+  cpsr  0x200001d3

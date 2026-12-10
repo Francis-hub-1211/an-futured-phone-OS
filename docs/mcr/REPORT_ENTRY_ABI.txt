@@ -1,0 +1,143 @@
+MCR - BAO CAO: MOI TRUONG CPU KHI GOI ENTRY CUA APP MRE
+Ngay: 2026-12-10
+
+PHAM VI: chi nghien cuu, khong sua code C/C++, khong them API, khong executor,
+khong commit, khong push.
+
+NGUON: https://github.com/XimikBoda/MREmu
+  nhanh   : master
+  commit  : 48a30d32cafbfd5ff4300106212ae04c0dfcb2bb
+  ngay    : 2026-12-09
+  file doc: MREngine/Bridge.cpp (660 dong, doc het)
+            MREngine/ArmApp.cpp (phan start)
+            MREngine/Cpu.cpp (phan stack)
+            MREngine/Memory.cpp, MREngine/Memory.h
+
+CANH BAO VE DO TIN CAY: MREmu la emulator desktop dung Unicorn (QEMU).
+No KHONG phai loader cua MediaTek. Moi ket luan duoi day dung cho MREmu.
+Khong duoc dung no de khang dinh firmware that lam giong vay.
+
+===============================================================
+1. LUONG GOI
+===============================================================
+ArmApp::start()                                   ArmApp.cpp:253
+  data_base = mem + segments + 0x80                      :260
+  heap_base = data_base + rw_size + zi_size               :262
+  heap_limit = heap_base + 2048                           :263
+  p = vm_get_sym_entry("vm_get_sym_entry")                :255
+  ads_start(entry, p, data_base, heap_base, heap_limit, 3072)  :266
+    -> Bridge.cpp:568
+         r9 = data_base                                  :569
+         block = data_base - 0x80                         :571
+         day idle_p vao stack                             :573
+         day 0 vao stack                                  :574
+         ghi 5 word vao block                             :578-589
+         run_cpu(entry, 0)                                :591
+           -> LR = idle_p                                 :607
+           -> uc_emu_start(entry, idle_p & ~1)            :613
+
+===============================================================
+2. THANH GHI LUC NHAY VAO ENTRY (dang zipped ADS)
+===============================================================
+r0          khong dat            VERIFIED (run_cpu n=0, vong lap ghi r0-r3 khong chay)
+r1-r3       khong dat            VERIFIED
+r4-r8       khong dat            VERIFIED
+r9          = data_base          VERIFIED (Bridge.cpp:569)
+r10         khong dat            VERIFIED
+r11         khong dat            VERIFIED (app tu dat r11 = r0-1 tai offset 0x10)
+r12         khong dat            VERIFIED
+SP          = dinh stack - 8     VERIFIED tuong doi
+[SP]        = 0                  VERIFIED (Bridge.cpp:574)
+[SP+4]      = idle_p             VERIFIED (Bridge.cpp:573)
+LR          = idle_p (bit Thumb) VERIFIED (Bridge.cpp:607, idle_p tai :557)
+PC          = entry              VERIFIED
+CPSR        khong ghi            VERIFIED la khong ghi (chi nhanh GDB moi ghi)
+ARM/Thumb   ARM (entry chan)     INFERRED (Unicorn chon state theo bit 0 dia chi)
+
+DIEM QUAN TRONG: r0-r3 KHONG mang tham so. App khong nhan context qua thanh ghi.
+Day la ly do khong duoc suy ABI tu tai lieu ARM EABI.
+
+===============================================================
+3. CONTEXT 5 WORD TAI data_base - 0x80
+===============================================================
++0    SP luc ghi (= dinh stack - 8)      Bridge.cpp:576,579
++4    con tro vm_get_sym_entry           :580
++8    heap_base                           :581
++12   heap_limit                          :582
++16   stack_size = 3072                   :583, ArmApp.cpp:15
+
+MREmu chua 0x80 byte nay trong reserved_size (ArmApp.cpp:239), tuc co y danh cho no.
+UNKNOWN: dong code nao cua app doc 5 word nay. 26 word dau cua Tank City khong
+co lenh ldr voi offset am tu r9.
+
+===============================================================
+4. STACK
+===============================================================
+Kich thuoc stack emulator : 128 KiB        VERIFIED (Cpu.cpp:22)
+Cap phat                  : shared_malloc  VERIFIED (Cpu.cpp:235)
+SP ban dau                : dinh stack     VERIFIED (Cpu.cpp:295)
+SP khi vao entry          : dinh - 8       VERIFIED (2 lan day)
+Alignment                 : 8 byte         VERIFIED (Memory.h:59 align = 8;
+                                            stack_size la boi cua 8)
+Stack bao cho app         : 3072           VERIFIED (ArmApp.cpp:15)
+Gioi han stack that       : khong co       VERIFIED (3072 chi la so ghi vao context)
+
+===============================================================
+5. LR VA CACH APP "THOAT"
+===============================================================
+- LR = idle_p, va idle_p = dia chi stub | 1 (bit Thumb). Bridge.cpp:557,607.
+- uc_emu_start dung khi PC cham idle_p & ~1. Bridge.cpp:613.
+- Vay lenh "bx lr" cua app la KET THUC phien chay, khong phai tra ve ham C.
+  MREmu doc r0 sau do lam gia tri tra ve (Bridge.cpp:659).
+
+===============================================================
+6. CACH APP GOI vm_*
+===============================================================
+- vm_get_sym_entry(name) tra (func_ptr + i*2) | 1 : mot stub 2 byte, bit Thumb.
+  Bridge.cpp:492-501.
+- Stub ghi lenh "bxlr"; hook UC_HOOK_CODE bat moi lan chay trong vung stub.
+  Bridge.cpp:552, 559-560, 537-545.
+- Chi so ham duoc suy tu dia chi: ind = (address - func_ptr) / 2.
+- Tham so API: r0-r3, sau do la stack. Bridge.cpp:88-93.
+  Day la bang chung cho ABI cua loi goi TU APP VAO vm_*, khong phai luc entry.
+
+===============================================================
+7. KHAC BIET GIUA CAC LOAI APP
+===============================================================
+ELF thuong / ADS khong nen:
+  run_cpu(entry, 3, vm_get_sym_entry_p, 0, 0)   ArmApp.cpp:269
+  -> r0 = con tro vm_get_sym_entry, r1 = 0, r2 = 0
+zipped ADS (Tank City):
+  ads_start(...) -> r9 = data_base, context tai data_base-0x80
+Khac nhau theo phien ban MRE (tag 0x11):
+  khong thay xu ly trong source          UNKNOWN
+
+===============================================================
+8. CAU HOI CON UNKNOWN
+===============================================================
+1. r0-r8, r10-r12 thuc te chua gi luc entry (MREmu khong dat).
+2. Gia tri co CPSR luc entry (chi suy ra T bit = 0).
+3. App co doc context tai data_base-0x80 khong.
+4. Firmware MRE that co ghi context nhu vay khong.
+5. May that co doi hoi stack can 8 byte khong.
+6. App ADS va RVCT/GCC co khac nhau o entry khong (chi thay mot nhanh).
+7. idle_bin la lenh gi (2 byte) - chua doc noi dinh nghia.
+
+===============================================================
+9. MASSTELOS PHAI TAI TAO GI (chi muc VERIFIED)
+===============================================================
+1. Dat r9 = data_base truoc khi nhay.
+2. Cap stub ket thuc, dat LR tro vao do, co bit Thumb, de "bx lr" dung phien chay
+   va tra quyen cho MCR.
+3. Stack can 8 byte tai dinh; SP = dinh - 8; [SP] = 0; [SP+4] = stub.
+4. Ghi context 5 word tai data_base-0x80 dung thu tu:
+   SP, con tro vm_get_sym_entry, heap_base, heap_limit, stack_size.
+5. vm_get_sym_entry tra con tro co bit 0 = 1 (Thumb), tham so API theo r0-r3 roi stack.
+
+KHONG dua vao yeu cau: gia tri r0-r12 khac, CPSR, noi dung idle_bin.
+
+===============================================================
+10. FILE DA SUA
+===============================================================
+docs/mcr/MCR_RELOCATION_SPEC.md - them muc 7 (158 dong).
+git status: chi file nay thay doi. Khong commit, khong push, theo dung yeu cau.
