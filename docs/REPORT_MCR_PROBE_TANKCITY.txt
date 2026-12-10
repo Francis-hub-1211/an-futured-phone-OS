@@ -1,0 +1,119 @@
+MCR - BAO CAO CHAY THU FILE VXP THAT
+Ngay: 2026-12-10
+Commit: 6b030d8 (truoc do: 398d0f3)
+Nhanh: main, remote origin (Francis-hub-1211/an-futured-phone-OS)
+
+===============================================================
+1. NGUOI DUNG YEU CAU GI
+===============================================================
+"Hay thu cho toi: D:\Download\Tank City 240x320.vxp"
+
+Tuc la: dua file VXP that vao runtime MCR va xem no co chay duoc khong.
+
+===============================================================
+2. FILE DA TIM THAY
+===============================================================
+Duong dan thuc te:
+  D:\Downloads\Tank City 240x320.vxp
+  (tren Git Bash: /d/Downloads/Tank City 240x320.vxp)
+
+Kich thuoc : 358.250 byte
+8 byte dau : 78 da d4 bd 0f 78 54 c5
+
+Nhan xet: "78 da" la header cua zlib (nén muc cao nhat).
+Day KHONG phai file ELF. ELF bat dau bang "7f 45 4c 46".
+File khong bi sua, khong bi chep vao repo.
+
+===============================================================
+3. DA LAM GI
+===============================================================
+3.1 Them cong cu moi: tools/mcr_probe.c
+    - Doc file tu dia vao bo nho (chi doc).
+    - Goi mcr_vxp_parse() de phan tich.
+    - Goi mcr_vxp_validate() de kiem tra chinh sach.
+    - Hoi backend registry xem backend nao nhan file.
+    - Khong chay code ben trong file.
+    - In ra: kich thuoc, byte dau, format, e_type, e_machine,
+      arch, vm_res/interp/symtab, vm_entry, end marker, resources.
+
+3.2 Noi vao build.sh
+    Build tao them build/mcrprobe. Neu build loi thi build.sh dung.
+    Cach dung:
+      build/mcrprobe "duong/dan/app.vxp"
+
+3.3 Ghi ket qua vao tai lieu
+    docs/ANALYSIS_TANKCITY_VXP.md, muc moi "8b. MCR chay thu
+    tren file nay (do duoc)".
+
+===============================================================
+4. KET QUA CHAY THAT (nguyen van tu may)
+===============================================================
+file            : D:/Downloads/Tank City 240x320.vxp
+size            : 358250 bytes
+first 8 bytes   : 78 da d4 bd 0f 78 54 c5
+
+== parser ==
+status          : BAD FILE FORMAT (4)
+format          : UNKNOWN
+is_elf          : 0
+e_type/e_machine: 0 / 0
+arch            : UNKNOWN
+has vm_res/interp/symtab
+                  0 / 0 / 0
+vm_entry found  : 0 (value=0x0 size=0)
+end marker      : 0
+resources       : 0
+
+== validator ==
+status          : BAD FILE FORMAT (4) bad_offset=0x0
+
+== backend (khong cho backend test) ==
+refused         : no execution backend for this format
+
+===============================================================
+5. KET LUAN
+===============================================================
+File nay KHONG chay duoc tren MCR hien tai.
+
+Ly do khong phai loi code: day la container dong goi cua GMobi,
+khong phai dinh dang ELF-VXP ma MCR phan tich. Parser tu choi
+dung nhu thiet ke, khong doc tran bo nho, khong crash.
+
+De chay file nay can 3 viec lon, theo thu tu:
+  1. Bo giai nen zlib + loader biet ap relocation.
+     (Code da giai nen duoc 231.244 byte; can dung vung nho va
+      sua con tro theo bang relocation.)
+  2. Du 59 ham vm_* cua MRE (32 ham do hoa, file, am thanh,
+     bo nho, thoi gian...). Thieu mot ham la app dung.
+  3. Backend ARM chay code ARM32 tren UMS9117.
+     Hien backend nay dang BLOCKED.
+
+===============================================================
+6. KIEM TRA DA CHAY
+===============================================================
+./build.sh                -> exit 0
+./build/mostest           -> 576 checks, 0 failure(s)
+./build/mcrtest           -> 505 checks, 0 failure(s)
+build/mcrprobe (moi)      -> build thanh cong, chay dung tren file that
+build/masstelos.dhtb      -> tao xong
+build/frame.png           -> 240x320
+
+Luu y: test tren may tinh KHONG chung minh phan cung that chay duoc.
+
+===============================================================
+7. GIT VA DISCORD
+===============================================================
+Commit : 6b030d8
+Message: "tools: add a read-only MCR probe and record the Tank City result"
+Push   : 398d0f3..6b030d8  main -> main  (thanh cong)
+Kiem tra: git rev-list --left-right --count origin/main...HEAD -> 0 0
+Discord: hook post-commit gui 2 tin, deu HTTP 204.
+
+===============================================================
+8. VUNG CHUA LAM (ghi ro)
+===============================================================
+- Chua co bo giai nen trong MCR (chi moi phan tich file ben ngoai).
+- Chua co loader relocation.
+- Chua co 59 ham vm_*.
+- Chua co backend ARM chay duoc.
+- Chua do RAM/CPU tren may TA-1272 that.
