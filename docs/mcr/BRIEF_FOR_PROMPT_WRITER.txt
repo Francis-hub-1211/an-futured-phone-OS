@@ -1,0 +1,134 @@
+BRIEF: NGUOI VIET PROMPT CHO AGENT (du an MasstelOS / MCR)
+Ngay: 2026-12-10. Commit: f99d7c1. Nhanh: main.
+
+File nay de dua cho nguoi/AI khac, de ho viet prompt cho agent lam tiep.
+Khong phai tai lieu ky thuat day du - chi la ngu canh can thiet.
+
+===============================================================
+1. DU AN LA GI
+===============================================================
+Repo "MasstelOS": he dieu hanh nho, code C freestanding cho Nokia 215 4G
+(TA-1272, Unisoc UMS9117, Cortex-A7, man 240x320, RAM 64 MB).
+Trong do co module MCR: runtime tuong thich MRE/VXP (dinh dang app cua MediaTek).
+
+Trang thai: MCR doc duoc file .vxp that, nhung CHUA chay duoc game.
+Muc tieu cuoi: chay duoc "Tank City 240x320.vxp" tren may that.
+
+Duong dan repo (may Windows, Git Bash):
+C:/Users/Admin/.config/freebuff-desktop/local-projects/21fc50fe-59be-400a-8137-1d35c8e77bd5/MasstelOS
+
+File game de thu (KHONG duoc copy vao repo):
+D:/Downloads/Tank City 240x320.vxp
+
+===============================================================
+2. DA XONG GI (co so do, co test)
+===============================================================
+- Nhan dang container "zipped ADS": 2 stream zlib + thu muc resource + info
+  36 byte + tags + khoi ket thuc VDE10.
+- Decoder zlib/DEFLATE viet tay: stored, fixed, dynamic, adler32.
+  Giai nen RO 231.244 byte, sha256 trung voi Python.
+- Doc 55 resource, 20 tag (ten app, nha phat trien, RAM 800 KB).
+- 3 bo test: 576 + 505 + 45 check, 0 failure.
+- Flash ARM: 44.327 B, RAM tinh 12 B.
+
+CHUA XONG:
+- Khong co executor ARM -> khong chay duoc code trong file.
+- Relocation moi hieu mot phan.
+- 55/61 ham vm_* chua co chu ky (thieu header MRE SDK).
+
+===============================================================
+3. LUAT CUNG (prompt nao cung phai ton trong)
+===============================================================
+1. Khong dua file game (.vxp, .jar) vao repo.
+2. Khong chep code GPL-2.0 (MREmu) vao source. Chi dung lam tai lieu.
+3. Khong bia dia chi GPIO/SPI/LCD/keypad/register. Moi thu qua HAL mos_plat.
+4. Khong viet ham vm_* khi chua co chu ky that.
+5. Khong "sua" parser ELF de no nhan file packed. Hai dinh dang khac nhau.
+6. Moi ket luan phai co so do hoac file:dong. Khong suy dien roi viet nhu su that.
+7. Sau moi thay doi: ./build.sh (exit 0), git add -A, commit, push origin main,
+   kiem "0 0", Discord hook phai bao HTTP 204.
+8. Khong flash may, khong thao tac dien thoai, khong sua file game goc.
+
+===============================================================
+4. SO DO QUAN TRONG (de kiem tra agent co bia khong)
+===============================================================
+File game 358.250 byte. Ban do:
+  0x00000  zlib #1  95.834 -> 231.244  (code ARM32)
+  0x1765A  zlib #2      43 ->      76
+  0x17685  thu muc 55 resource (offset tuong doi so voi dau thu muc)
+  0x574DC  info 36 byte (9 x u32)
+  0x57504  tags (20 muc)
+  0x57714  B4 "VDE10" + 64 byte chu ky + tags_pos + 8 byte 0
+
+Info: ro=0/95834/231244, rw=95834/43/76, zi=5360, res=95877/261719.
+sha256 cua RO: 444f318c3ac9bbd7c7118dbb3af7d1a8a2ad4d3083c28336bc38514f57936b37
+Code: ARM32 ARM-state, khong phai ELF, entry = offset 0, 59 ten vm_*.
+
+Lenh kiem tra:
+  cd <repo>; export PYTHONPATH=".tools/py"; ./build.sh
+  ./build/mcrprobe "D:/Downloads/Tank City 240x320.vxp" --dump-ro build/tank_ro.bin
+
+===============================================================
+5. VIEC NEN GIAO TIEP (theo thu tu)
+===============================================================
+Buoc 1: doc MREmu/MREngine/Bridge.cpp -> biet r9, r11, sp luc vao app.
+Buoc 2: giai ma 30 lenh dau (Capstone) -> hieu bang relocation tai 0x38710.
+Buoc 3: kiem trong 231 KB co lenh SVC khong -> quyet dinh native hay interpreter.
+Buoc 4: doc header MRE SDK 3.0 (kiem giay phep truoc) -> chu ky 59 ham.
+Buoc 5: viet executor + 59 ham, bat dau tu 6 ham da co.
+
+Thu tu nay quan trong: lam buoc 3 truoc buoc 5, neu khong se viet sai kien truc.
+
+===============================================================
+6. CACH VIET PROMPT CHO AGENT (de nghi)
+===============================================================
+Nen viet prompt theo khuon:
+  - Muc tieu 1 cau, co the do duoc ("xong khi <dieu kien>").
+  - Pham vi: file nao duoc sua, file nao khong.
+  - Rang buoc: 3-5 luat o muc 3, chi neu cai lien quan.
+  - Bang chung yeu cau: "neu khong do duoc thi ghi la chua do".
+  - Dieu kien dung: build xanh, test nao phai chay, so do nao phai bao.
+
+Vi du tot:
+  "Doc MREmu/MREngine/Bridge.cpp (nhanh master). Trich ra: luc goi entry, r9/r11/sp
+   duoc dat the nao, stack size, alignment. Ghi vao docs/mcr/MCR_RELOCATION_SPEC.md
+   muc 7. Khong sua code C. Khong suy doan: cho nao khong ro thi ghi CHUA RO.
+   Xong khi: moi cau tra loi co ten ham + so dong."
+
+Vi du xau (dung viet):
+  "Hay lam cho game chay duoc" - qua rong, agent se doan va se sai.
+  "Them 59 ham vm_*" - chua co chu ky, khong the lam dung.
+  "Sua parser de nhan file nay" - sai ban chat dinh dang.
+
+===============================================================
+7. CAU HOI MO (dung de agent tu tra loi, khong duoc bia)
+===============================================================
+- r9 luc vao app la gi? (can Bridge.cpp)
+- 3 ban ghi relocation nghia la gi?
+- Trong 231 KB co SVC khong?
+- 76 byte stream #2 dung lam gi?
+- Tag 0x06 / 0x07 / 0x17 nghia la gi?
+- Inflate 231 KB tren A7 mat bao lau? (chua do)
+
+===============================================================
+8. TU DIEN NHANH
+===============================================================
+VXP   : file app MRE. Co 2 dang: ELF co .vm_res, hoac container nen (file nay).
+MRE   : runtime app cua MediaTek. Cac ham bat dau bang vm_.
+mcr   : module cua MasstelOS chay app MRE.
+ADS   : toolchain ARM cu (RVCT/ADS). Tag 0x21 = 5 nghia la "svxp (ADS)".
+zipped: tag 0x22 = 1, code duoc nen zlib.
+zip stream / thu muc resource / info / tag / VDE10: cac phan cua container.
+BLOCKED: khong the lam vi thieu du lieu, va da ghi ro thieu gi.
+
+===============================================================
+9. TAI LIEU CHI TIET (cho nguoi viet prompt doc khi can)
+===============================================================
+docs/mcr/HANDOFF_MCR_TANKCITY.txt          ban giao day du
+docs/mcr/MCR_TANKCITY_CONTAINER_FORMAT.md  ban do + so do
+docs/mcr/MCR_RELOCATION_SPEC.md            phan chua hieu
+docs/mcr/MCR_UMS9117_BACKEND.md            vi sao chua chay duoc
+docs/mcr/MCR_IMPLEMENTATION_STATUS.md      trang thai tung module
+docs/mcr/MCR_MRE_API_AUDIT.md              61 muc API
+docs/mcr/MCR_LICENSE_AUDIT.md              giay phep
+docs/mcr/MCR_SOURCE_DEEP_RESEARCH.md       nguon nao da doc
