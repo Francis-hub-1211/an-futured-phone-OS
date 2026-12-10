@@ -1,65 +1,96 @@
-# MCR — Trạng thái triển khai (v0.1, 2026-12-09)
+# MCR — Trạng thái triển khai (2026-12-10)
 
-Quy ước: chỉ ghi `IMPLEMENTED` khi có code thật **và** test chạy qua.
-`PARTIAL` = chạy được một phần đã ghi rõ. `INTERFACE_ONLY` = có vtable/API, không có
-đường phần cứng. `NOT_IMPLEMENTED` = chưa có thân hàm. `BLOCKED` = thiếu bằng chứng,
-SDK, compiler hoặc HAL.
+Cập nhật sau đợt nghiên cứu container + thêm decoder zlib và bộ đọc container.
+Số liệu dưới đây đo trên máy, không phải ước lượng, trừ chỗ ghi rõ.
 
-## 1. Bảng tổng
+## 1. Module
 
-| Chức năng | Trạng thái | Bằng chứng |
-|-----------|-----------|-----------|
-| Nhận diện VXP (ELF32 + `.vm_res`) | IMPLEMENTED | 12 check trong nhóm `parse`, `parse-bad` |
-| Kiểm tra VXP (biên, marker, giới hạn 8 MB) | IMPLEMENTED | nhóm `validate-bad` |
-| Đọc metadata (section, symbol, resource) | IMPLEMENTED | `test_parse`: 20+ check |
-| Bảng tài nguyên (256 mục) | IMPLEMENTED | `mcr_meta_find`, `mcr_meta_res` |
-| Quản lý slot ứng dụng (4) | IMPLEMENTED | `test_runtime_lifecycle` |
-| Nạp ứng dụng từ ảnh trong RAM | IMPLEMENTED | `mcr_runtime_mount` + `mcr_app_open` |
-| Vòng đời LOADED/RUNNING/PAUSED/FAILED | IMPLEMENTED | start/pause/resume/tick/close |
-| Đóng app + trả toàn bộ bộ nhớ | IMPLEMENTED | 50 vòng mở/đóng, `mem_used == 0` |
-| Arena + pool + leak check | IMPLEMENTED | nhóm `memory` |
-| 3 profile có chính sách thật | IMPLEMENTED | nhóm `profiles` |
-| Graphics: layer, fill, flush RGB565, xuyên màu | IMPLEMENTED | nhóm `graphics`, kiểm pixel thật |
-| Dirty rectangle | IMPLEMENTED | `mcr_gfx_take_dirty` |
-| Keypad: ánh xạ `MOS_KEY_*` → mã MRE | IMPLEMENTED | nhóm `input`, 13 cặp phím |
-| Timer: 8 timer, one-shot/periodic, chống tràn | IMPLEMENTED | nhóm `timer`, test qua mốc 2^32 |
-| File: đọc theo handle trên ảnh trong RAM | PARTIAL | không có FAT/thư mục/ghi |
-| Resource: đọc trọn + đọc từng khối | PARTIAL | không giải nén |
-| API MRE | PARTIAL | 6/14 hàm, 8 hàm bị từ chối có lý do |
-| Chẩn đoán: snapshot + báo cáo text | IMPLEMENTED | nhóm `diagnostics` |
-| Âm thanh | INTERFACE_ONLY | `mcr_audio_ops`, không có hook HAL |
-| Backend chạy mã MRE thật | BLOCKED | xem mục 2 |
-| Nạp VXP từ bộ nhớ flash/SD | BLOCKED | HAL chưa có API đọc file |
+| Module | File | Trạng thái | Bằng chứng |
+|---|---|---|---|
+| Parser ELF-VXP | `parser/mcr_parser.c` | **IMPLEMENTED** | 505 check cũ + test mới |
+| Validator | `parser/mcr_validate.c` | **IMPLEMENTED** | test |
+| Inflate (zlib/DEFLATE) | `container/mcr_inflate.c` | **IMPLEMENTED** | 45 check; giải nén file thật, sha256 khớp |
+| Container packed-VXP | `container/mcr_container.c` | **IMPLEMENTED** | parse file thật: 55 resource, 20 tag, info khớp 9/9 |
+| Memory (arena+pool) | `memory/mcr_mem.c` | **IMPLEMENTED** | test |
+| App lifecycle | `loader/mcr_app.c` | **IMPLEMENTED** | test |
+| Graphics | `graphics/mcr_gfx.c` | **PARTIAL** | layer + flush; thiếu blt/font/ảnh |
+| Input | `input/mcr_input.c` | **PARTIAL** | 1 keyboard handler |
+| FS | `filesystem/mcr_fs.c` | **PARTIAL** | bảng handle; chưa đọc file thật |
+| Resources | `resources/mcr_res.c` | **PARTIAL** | cache 1 mục; chưa giải mã ảnh |
+| API | `api/mcr_api.c` | **PARTIAL** | 6/61 hàm |
+| Backend | `backend/mcr_backend.c` | **BLOCKED** | `mre-elf-arm` trả UNSUPPORTED |
+| Relocation loader | — | **NOT_IMPLEMENTED** | đặc tả PARTIAL |
+| Executor ARM | — | **NOT_IMPLEMENTED** | — |
+| Resource decoder (PNG) | — | **NOT_IMPLEMENTED** | — |
 
-## 2. Vì sao backend thật BLOCKED
+## 2. Test
 
-Một VXP là ELF32 ARM đã link với thư viện MRE (`vmgraph.h`, `vmio.h`, `vmsys.h` +
-`.a` cho ARM — xem `RDZDX/elite_test` README). Lời gọi MRE bên trong file là lời gọi
-tới runtime của MediaTek, không phải mã tự chứa. Trên TA-1272:
+| Bộ | Số check | Kết quả |
+|---|---:|---|
+| `build/mostest` (OS) | 576 | 0 failure |
+| `build/mcrtest` (MCR) | 505 | 0 failure |
+| `build/mcrpacktest` (inflate + container) | 45 | 0 failure |
+| **Tổng** | **1.126** | **0 failure** |
 
-1. Không có kernel MRE (SoC là Unisoc UMS9117, không phải MediaTek).
-2. Không có thư viện MRE cho Unisoc, không có tài liệu ABI của các lời gọi đó.
-3. Không có interpreter ARM nào trong MasstelOS, và thêm một interpreter là quyết định
-   kiến trúc lớn hơn phạm vi "tối ưu cho feature phone".
+`mcrpacktest` kiểm:
+- 3 kiểu block DEFLATE (stored, fixed, dynamic) + measure mode + buffer hẹp + header
+  sai + stream cụt + adler sai,
+- parse container dựng sẵn: resource, tag, info, tên app, giải nén RO/RW, chặn buffer
+  hẹp, chặn input quá ngắn, ELF không bị coi là container.
 
-Vì vậy `mre-elf-arm` chỉ trả `MCR_ERR_UNSUPPORTED` kèm lý do tĩnh. Không có nhánh code
-nào giả vờ chạy được VXP.
+## 3. Chạy trên file thật
 
-## 3. Điều đã kiểm chứng bằng máy (host)
+`build/mcrprobe "D:/Downloads/Tank City 240x320.vxp" --dump-ro build/tank_ro.bin`:
 
-- `./build.sh` chạy hết: `mostest` 576 check, `mcrtest` 505 check, 0 lỗi.
-- Payload ARM vẫn link và tạo `masstelos.bin` 55.700 B, `masstelos.dhtb` 56.212 B.
+```
+container       : OK, packed-vxp (zipped ADS)
+ro              : 95.834 -> 231.244 byte, sha256 444f318c…936b37
+rw              : 43 -> 76 byte
+zi              : 5.360
+resources       : 55, size 261.719
+tags            : 20, chữ ký có mặt
+name/developer  : qvm.tank.qv / GMobi, RAM 800 KB, filetype 5, zipped 1
+kết quả         : file hiểu đúng; chưa chạy được code
+```
 
-## 4. Điều **chưa** kiểm chứng
+## 4. Chi phí đo được
 
-- Chưa chạy trên TA-1272 thật. Mọi con số RAM/CPU của máy là ước lượng (mức C).
-- Chưa có VXP thật trong repo để test (không dùng binary ngoài vì license/nguồn gốc).
-  Test dùng VXP tự dựng byte-by-byte theo đúng layout đã đo.
-- Chưa đo thời gian khởi động MCR trên máy; chỉ đo kích thước code.
+| Khoản | Số | Cách đo |
+|---|---:|---|
+| Flash cho inflate + container | **7.423 B** (text 7.168, rodata 255) | `tools/mcr_size.py`, `-mcpu=cortex_a7 -O2` |
+| RAM tĩnh | **0 B** | `.data + .bss` = 0 |
+| `sizeof(mcr_container)` | 3.624 B | khi caller giữ một bản |
+| Tốc độ inflate (host) | 40–57 MB/s ra | 20 lần giải nén 231.244 B, `clock()` |
+| Parse container (host) | < 0,5 ms/20 lần | dưới độ phân giải `clock()` |
+| Tốc độ trên A7 | **chưa đo** | — |
 
-## 5. Bước tiếp theo (thứ tự hợp lý)
+Toàn bộ MCR (16 object ARM): **44.327 B flash, 12 B static RAM** (text 43.044 +
+rodata 1.283). Trước đợt này là 36.340 B; tăng 7.987 B, trong đó 7.423 B là inflate +
+container và phần còn lại là 47 tên API thêm vào bảng.
 
-1. Thêm API HAL đọc file (FAT trên `E:`) rồi nối `mcr_fs` vào đó để mở VXP thật.
-2. Kiểm chứng `vm_load_resource` bằng header SDK thật (nếu tìm được bản có kiểu tham số).
-3. Đo RAM thật trên máy bằng UART log của `mcr_diag_report`.
-4. Chỉ khi có đủ 1–3 mới bàn tới backend thực thi.
+## 5. Đã tối ưu
+
+- Không malloc: output buffer do caller cấp; lịch sử LZ dùng chính buffer ra, không
+  có cửa sổ 32 KiB riêng.
+- Không cấp phát khi parse: mọi thứ là offset, `mcr_container` là struct thuần.
+- Inflate có chế độ `measure` (không ghi) để đo kích thước mà không cần bộ đệm.
+- Bảng Huffman nằm trên stack (~700 B) rồi biến mất; không có bảng toàn cục.
+- Decoder dừng ngay khi output đầy (`MCR_ERR_LIMIT`), không ghi quá.
+
+## 6. BLOCKED (có lý do cụ thể)
+
+| Việc | Vì sao |
+|---|---|
+| Chạy code VXP | không có executor ARM; relocation chưa hiểu hết |
+| 55 hàm `vm_*` | không có header MRE 3.0; tên không phải chữ ký |
+| Đọc VXP từ flash/thẻ | HAL `mos_plat` không có API đọc file |
+| Âm thanh | không có driver audio |
+| Đo RAM/CPU trên máy | không có máy hoặc datasheet |
+| Xác minh chữ ký VXP | không có khóa công khai |
+
+## 7. Bước tiếp theo rẻ nhất
+
+1. Đọc `MREmu/MREngine/Bridge.cpp` để biết thanh ghi lúc vào app (r9, sp, alignment).
+2. Giải mã 30 lệnh đầu bằng Capstone để chốt relocation.
+3. Kiểm trong 231 KB có `SVC` thật hay không → quyết định native hay interpreter.
+4. Xin header MRE SDK 3.0 để có chữ ký 59 hàm.

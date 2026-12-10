@@ -36,12 +36,15 @@ mkdir -p build tests/data
 
 echo "== class fixtures =="
 $PY tools/mkclass.py --out-dir tests/data
+# zlib streams (one per DEFLATE block type) and a packed VXP container
+$PY tools/mkzlib.py --out tests/data/zlib_fixtures.h
 
 CFLAGS="-std=c11 -Wall -Wextra -O2 -Isrc/include"
 # MCR (MRE/VXP compatibility runtime). Freestanding like the rest: no libc, no
 # malloc, so the same sources build for the host tests and the ARM payload.
 MCR_SRC="src/mcr/core/mcr_core.c src/mcr/core/mcr_time.c \
          src/mcr/memory/mcr_mem.c \
+         src/mcr/container/mcr_inflate.c src/mcr/container/mcr_container.c \
          src/mcr/parser/mcr_parser.c src/mcr/parser/mcr_validate.c \
          src/mcr/graphics/mcr_gfx.c src/mcr/input/mcr_input.c \
          src/mcr/filesystem/mcr_fs.c src/mcr/resources/mcr_res.c \
@@ -150,9 +153,15 @@ $ZIG $CFLAGS -o build/mcrtest $COMMON tests/mcr/mcr_test.c
 # Read-only probe: points the real parser and validator at a file on disk and
 # prints what MCR would do with it. Runs no guest code and does not modify the
 # file. Build/mcrprobe "path/to/app.vxp"
+# Inflate + container suite: fixture-driven, no game file needed.
+$ZIG $CFLAGS -Itests/data -o build/mcrpacktest tests/mcr/mcr_pack_test.c \
+    src/mcr/core/mcr_core.c src/mcr/container/mcr_inflate.c \
+    src/mcr/container/mcr_container.c
+
 $ZIG $CFLAGS -o build/mcrprobe tools/mcr_probe.c \
     src/mcr/core/mcr_core.c src/mcr/parser/mcr_parser.c \
     src/mcr/parser/mcr_validate.c src/mcr/backend/mcr_backend.c \
+    src/mcr/container/mcr_inflate.c src/mcr/container/mcr_container.c \
     src/core/mos_string.c
 
 echo "== ARM payload =="
@@ -176,6 +185,7 @@ $PY tools/mkimage.py --out build/games.img \
 echo "== tests =="
 ./build/mostest
 ./build/mcrtest
+./build/mcrpacktest
 
 echo "== ui frame =="
 ./build/moshost --image build/games.img --ppm build/frame.ppm >/dev/null

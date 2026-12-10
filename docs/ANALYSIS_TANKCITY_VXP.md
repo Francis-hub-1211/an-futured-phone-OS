@@ -178,6 +178,13 @@ Nghĩa là MCR từ chối đúng như thiết kế: file bắt đầu bằng `7
 là container nén của bộ đóng gói GMobi. Muốn đi tiếp phải viết bộ giải nén + loader
 relocation **trước** parser, rồi mới tới 59 hàm `vm_*`.
 
+**Cập nhật 2026-12-10:** bộ giải nén và bộ đọc container **đã có** trong MCR
+(`src/mcr/container/`). File này giờ được đọc đầy đủ: 2 stream zlib, 55 resource,
+20 tag, info 36 byte, khối kết thúc có chữ ký; RO giải nén ra 231.244 byte, sha256
+khớp. Xem `docs/mcr/MCR_TANKCITY_CONTAINER_FORMAT.md`. Phần còn thiếu là relocation
+và executor — xem `docs/mcr/MCR_RELOCATION_SPEC.md` và
+`docs/mcr/MCR_UMS9117_BACKEND.md`.
+
 ## 9. Điều chưa xác minh (ghi rõ)
 
 - Ánh xạ `N.dat` ↔ tên logic `/1.map`, `/tiles.png`.

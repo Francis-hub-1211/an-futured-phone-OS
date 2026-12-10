@@ -752,7 +752,9 @@ static void test_api(void)
     CHECK_EQ(vm_graphic_delete_layer(layer), 0);
 
     t = mcr_api_table(&count);
-    CHECK_EQ(count, 14);
+    /* 61 = the 14 entries MCR started with, plus the names read out of a real
+     * VXP. Adding names must never add "implemented" flags: 6 stays 6. */
+    CHECK_EQ(count, 61);
     CHECK_EQ(mcr_api_implemented_count(), 6);
     CHECK(strcmp(t[0].name, "vm_graphic_get_screen_width") == 0);
     CHECK(strcmp(mcr_api_status_name(MCR_API_UNKNOWN_SIGNATURE), "UNKNOWN_SIGNATURE") == 0);
@@ -788,7 +790,7 @@ static void test_diagnostics(void)
     CHECK(strstr(report, "mem.cap=1048576") != NULL);
 
     mcr_diag_snapshot_get(&rt, &snap);
-    CHECK_EQ(snap.api_total, 14);
+    CHECK_EQ(snap.api_total, 61);
     CHECK_EQ(snap.api_implemented, 6);
     CHECK(snap.app_name[0] == '\0');
 
