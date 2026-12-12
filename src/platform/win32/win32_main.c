@@ -27,7 +27,7 @@
 #include "mos_fb.h"
 #include "mos_game.h"
 #include "mos_image.h"
-#include "mcr_mre.h"
+#include "mre_runtime.h"
 #include "mos_shell.h"
 #include "mos_platform.h"
 
@@ -430,9 +430,28 @@ static void sync_clock(mos_shell *sh)
 /* ------------------------------------------------- MRE apps (.vxp) ------ */
 
 /* One MRE app at a time; the backing block holds every guest region (see
- * mcr_mre.h): image 512K, context 4K, data 64K, stack 64K, heap 1M, stubs 16K. */
+ * mre_runtime.h): image 512K, context 4K, data 64K, stack 64K, heap 1M, stubs 16K.
+ * The runtime itself claims no memory until mre_runtime_open(). */
 static u8 g_mre_backing[2u * 1024u * 1024u];
-static mcr_mre g_mre;
+static mre_runtime g_mre;
+
+static unsigned g_mre_log_lines;
+
+static void mre_log_import(void *user, const char *name, u32 r0, u32 r1,
+                           u32 r2, u32 r3, u32 ret)
+{
+    (void)user;
+    if (g_mre_log_lines >= 400u) {
+        return;
+    }
+    if (g_mre_log_lines == 399u) {
+        fprintf(stderr, "mre:   ... call log truncated\n");
+    }
+    g_mre_log_lines++;
+    fprintf(stderr, "mre:   call %-30s(%08x,%08x,%08x,%08x) = %08x\n",
+            name, (unsigned)r0, (unsigned)r1, (unsigned)r2, (unsigned)r3,
+            (unsigned)ret);
+}
 
 static int run_vxp(const char *path, u32 budget)
 {
@@ -443,42 +462,49 @@ static int run_vxp(const char *path, u32 budget)
     if (file == MOS_NULL) {
         return 1;
     }
-    if ((u32)sizeof(g_mre_backing) < mcr_mre_backing_bytes()) {
+    if ((u32)sizeof(g_mre_backing) < mre_runtime_backing_bytes()) {
         fprintf(stderr, "mre: backing block too small\n");
         free(file);
         return 1;
     }
-    st = mcr_mre_load(&g_mre, file, (u32)size, g_mre_backing, (u32)sizeof(g_mre_backing));
+    st = mre_runtime_init(&g_mre);
+    if (st == MCR_OK) {
+        mre_runtime_set_log(&g_mre, mre_log_import, NULL);
+        st = mre_runtime_open(&g_mre, file, (u32)size, g_mre_backing,
+                              (u32)sizeof(g_mre_backing));
+    }
     if (st != MCR_OK) {
-        fprintf(stderr, "mre: load failed (%d): %s\n", (int)st, mcr_mre_stop_reason(&g_mre));
+        fprintf(stderr, "mre: open failed (%d): %s\n", (int)st, mre_runtime_reason(&g_mre));
         free(file);
         return 1;
     }
     {
-        const mcr_container *c = mcr_mre_container(&g_mre);
+        const mcr_container *c = mre_runtime_container(&g_mre);
         fprintf(stderr, "mre: %s by %s, %u resource(s), ro %u rw %u zi %u\n",
                 c->name[0] ? c->name : "(no name)",
                 c->developer[0] ? c->developer : "(no developer)",
                 (unsigned)c->res_count, (unsigned)c->ro_out, (unsigned)c->rw_out,
                 (unsigned)c->zi_size);
     }
-    st = mcr_mre_run(&g_mre, budget);
+    st = mre_runtime_run(&g_mre, budget);
     fprintf(stderr, "mre: stop pc=0x%08x opcode=0x%08x svc=0x%08x at 0x%08x\n",
             (unsigned)g_mre.cpu.stop_pc, (unsigned)g_mre.cpu.last_opcode,
             (unsigned)g_mre.last_unknown_imm, (unsigned)g_mre.last_unknown_pc);
-    fprintf(stderr, "mre: %s after %u instructions, %u api call(s), %u import(s), %u pixel(s)\n",
-            mcr_mre_stop_reason(&g_mre), (unsigned)g_mre.cpu.insns,
-            (unsigned)g_mre.api_calls, (unsigned)g_mre.import_count,
-            (unsigned)mcr_mre_pixels_written(&g_mre));
+    fprintf(stderr, "mre: %s after %u instructions, %u api call(s), %u import(s), "
+            "%u unanswered, %u pixel(s)\n",
+            mre_runtime_reason(&g_mre), (unsigned)g_mre.cpu.insns,
+            (unsigned)g_mre.api.calls, (unsigned)g_mre.api.count,
+            (unsigned)g_mre.api.unanswered,
+            (unsigned)mre_runtime_pixels_written(&g_mre));
     {
         u16 i;
-        for (i = 0; i < g_mre.import_count; i++) {
-            fprintf(stderr, "mre:   %-34s %u\n", g_mre.imports[i].name,
-                    (unsigned)g_mre.imports[i].calls);
+        for (i = 0; i < g_mre.api.count; i++) {
+            fprintf(stderr, "mre:   %-34s %u\n", g_mre.api.imports[i].name,
+                    (unsigned)g_mre.api.imports[i].calls);
         }
     }
     /* Show what the app drew, then keep the window up until it is closed. */
-    memcpy(g_pixels, mcr_mre_screen(&g_mre), sizeof(g_pixels));
+    memcpy(g_pixels, mre_runtime_screen(&g_mre), sizeof(g_pixels));
     present();
     while (!g_quit) {
         pump();

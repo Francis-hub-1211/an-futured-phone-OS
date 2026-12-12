@@ -1,0 +1,245 @@
+/* MasstelOS - MRE Runtime Manager. See src/include/mre_runtime.h.
+ *
+ * Owns the state machine and the SVC entry. The guest code reaches the runtime
+ * through three SVC numbers, exactly as the working host harness does:
+ *
+ *   0x123456            semihosting (r0 = 0x18 is SYS_EXIT)
+ *   0x700001            vm_get_sym_entry(name in r0) -> trampoline address
+ *   0x800000 | index    one import; the trampoline jumps here and the handler
+ *                       sets r0, then the call returns to LR
+ *
+ * Nothing in this file knows what a vm_* call means: mre_api.c answers it.
+ */
+#include "mre_internal.h"
+
+u32 mre_rd32(const u8 *p)
+{
+    return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
+}
+
+void mre_wr32(u8 *p, u32 v)
+{
+    p[0] = (u8)(v & 0xFF);
+    p[1] = (u8)((v >> 8) & 0xFF);
+    p[2] = (u8)((v >> 16) & 0xFF);
+    p[3] = (u8)((v >> 24) & 0xFF);
+}
+
+int mre_streq(const char *a, const char *b)
+{
+    while (*a != '\0' && *a == *b) {
+        a++;
+        b++;
+    }
+    return *a == *b;
+}
+
+int mre_strprefix(const char *s, const char *prefix)
+{
+    while (*prefix != '\0') {
+        if (*s++ != *prefix++) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+u32 mre_runtime_backing_bytes(void)
+{
+    return MRE_IMAGE_MAX + MRE_CONTEXT_SZ + MRE_DATA_SZ +
+           MRE_STACK_SZ + MRE_HEAP_SZ + MRE_STUB_SZ + MRE_SCREEN_BYTES;
+}
+
+mcr_status mre_runtime_init(mre_runtime *rt)
+{
+    if (rt == MOS_NULL) {
+        return MCR_ERR_ARG;
+    }
+    {
+        u8 *raw = (u8 *)rt;
+        u32 i;
+        for (i = 0; i < (u32)sizeof(*rt); i++) {
+            raw[i] = 0;
+        }
+    }
+    rt->ready = 1;
+    mre_lifecycle_set(rt, MRE_STATE_EMPTY, "no app");
+    return MCR_OK;
+}
+
+/* ------------------------------------------------------------------ SVC -- */
+
+static int mre_svc(mcr_arm *cpu, u32 imm, void *user)
+{
+    mre_runtime *rt = (mre_runtime *)user;
+
+    if (imm == 0x123456u) {                 /* semihosting */
+        if (cpu->r[0] == 0x18u) {           /* SYS_EXIT */
+            rt->semihost_exit = 1;
+            return -1;
+        }
+        cpu->r[0] = 0;
+        return 0;
+    }
+    if (imm == 0x700001u) {                 /* vm_get_sym_entry(name) */
+        char name[MRE_NAME_MAX];
+        if (!mcr_arm_read_cstr(cpu, cpu->r[0], name, sizeof(name))) {
+            rt->svc_unknown++;
+            rt->last_unknown_imm = imm;
+            rt->last_unknown_pc = cpu->r[15];
+            return -1;
+        }
+        cpu->r[0] = mre_api_resolve(rt, name);
+        return 1;
+    }
+    if ((imm & 0xFF0000u) == 0x800000u) {
+        const u16 idx = (u16)(imm & 0xFFFFu);
+        if (idx < rt->api.count) {
+            cpu->r[0] = mre_api_dispatch(rt, idx);
+            return 1;                       /* return to LR */
+        }
+    }
+    rt->svc_unknown++;
+    rt->last_unknown_imm = imm;
+    rt->last_unknown_pc = cpu->r[15];
+    return -1;
+}
+
+/* -------------------------------------------------------------- open/run -- */
+
+mcr_status mre_runtime_open(mre_runtime *rt, const u8 *file, u32 size,
+                            u8 *backing, u32 backing_bytes)
+{
+    mcr_status st;
+
+    if (rt == MOS_NULL || !rt->ready) {
+        return MCR_ERR_STATE;
+    }
+    if (rt->state != MRE_STATE_EMPTY) {
+        return MCR_ERR_BUSY;
+    }
+    st = mre_loader_setup(rt, file, size, backing, backing_bytes);
+    if (st != MCR_OK) {
+        mre_lifecycle_set(rt, MRE_STATE_FAULT, rt->stop_reason);
+        return st;
+    }
+    rt->cpu.svc = mre_svc;
+    rt->cpu.svc_user = rt;
+    mre_api_reset(rt);
+    mre_mem_reset(rt);
+    mre_gfx_reset(rt);
+    mre_event_reset(rt);
+    mre_timer_reset(rt);
+    mre_input_reset(rt);
+    rt->res.loads = 0;
+    rt->res.misses = 0;
+    rt->res.pending_size_ptr = 0;
+    rt->res.last_name[0] = '\0';
+    mre_lifecycle_set(rt, MRE_STATE_LOADED, "loaded");
+    return MCR_OK;
+}
+
+mcr_status mre_runtime_run(mre_runtime *rt, u32 max_insns)
+{
+    mcr_arm_status st;
+
+    if (rt == MOS_NULL || !rt->ready) {
+        return MCR_ERR_STATE;
+    }
+    if (rt->state != MRE_STATE_LOADED) {
+        return MCR_ERR_STATE;
+    }
+    mre_lifecycle_set(rt, MRE_STATE_RUNNING, "running");
+    st = mcr_arm_run(&rt->cpu, max_insns, MRE_IDLE_ADDR);
+    rt->stop_pc = rt->cpu.stop_pc;
+    if (rt->semihost_exit) {
+        mre_lifecycle_set(rt, MRE_STATE_STOPPED, "app called SYS_EXIT");
+        return MCR_OK;
+    }
+    if (st == MCR_ARM_OK) {
+        mre_lifecycle_set(rt, MRE_STATE_STOPPED, "app returned to its entry caller");
+        return MCR_OK;
+    }
+    if (st == MCR_ARM_ERR_LIMIT) {
+        mre_lifecycle_set(rt, MRE_STATE_RUNNING, "instruction budget used up");
+        return MCR_OK;
+    }
+    mre_lifecycle_set(rt, MRE_STATE_FAULT, mcr_arm_status_name((int)st));
+    return MCR_ERR_CRASH;
+}
+
+void mre_runtime_close(mre_runtime *rt)
+{
+    if (rt == MOS_NULL || !rt->ready) {
+        return;
+    }
+    mre_loader_release(rt);
+    rt->cpu.svc = MOS_NULL;
+    rt->cpu.svc_user = MOS_NULL;
+    rt->api.count = 0;
+    rt->semihost_exit = 0;
+    rt->stop_pc = 0;
+    mre_lifecycle_set(rt, MRE_STATE_EMPTY, "closed");
+}
+
+/* ------------------------------------------------------------- accessors -- */
+
+mre_state mre_runtime_state(const mre_runtime *rt)
+{
+    return rt == MOS_NULL ? MRE_STATE_EMPTY : (mre_state)rt->state;
+}
+
+const char *mre_runtime_reason(const mre_runtime *rt)
+{
+    return rt == MOS_NULL ? "" : rt->stop_reason;
+}
+
+const u16 *mre_runtime_screen(const mre_runtime *rt)
+{
+    return rt == MOS_NULL ? MOS_NULL : (const u16 *)rt->gfx.screen;
+}
+
+u32 mre_runtime_pixels_written(const mre_runtime *rt)
+{
+    return rt == MOS_NULL ? 0 : rt->gfx.pixels_written;
+}
+
+const mcr_container *mre_runtime_container(const mre_runtime *rt)
+{
+    return rt == MOS_NULL ? MOS_NULL : &rt->container;
+}
+
+void mre_runtime_set_log(mre_runtime *rt, mre_log_fn fn, void *user)
+{
+    if (rt == MOS_NULL) {
+        return;
+    }
+    rt->api.log = fn;
+    rt->api.log_user = user;
+}
+
+const char *mre_subsystem_name(int id)
+{
+    switch (id) {
+    case MRE_SUB_SYSTEM:   return "system";
+    case MRE_SUB_GRAPHICS: return "graphics";
+    case MRE_SUB_MEMORY:   return "memory";
+    case MRE_SUB_RESOURCE: return "resource";
+    case MRE_SUB_TIMER:    return "timer";
+    case MRE_SUB_EVENT:    return "event";
+    case MRE_SUB_INPUT:    return "input";
+    case MRE_SUB_SOUND:    return "sound";
+    case MRE_SUB_FILE:     return "file";
+    default:               return "none";
+    }
+}
+
+const char *mre_evidence_name(int id)
+{
+    switch (id) {
+    case MRE_EV_INFERRED:             return "INFERRED";
+    case MRE_EV_STRONGLY_SUPPORTED:   return "STRONGLY_SUPPORTED";
+    case MRE_EV_CONFIRMED:            return "CONFIRMED";
+    default:                          return "UNKNOWN";
+    }
+}

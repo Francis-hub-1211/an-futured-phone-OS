@@ -22,6 +22,8 @@
 #include "mcr_res.h"
 #include "mcr_time.h"
 #include "mcr_vxp.h"
+#include "mre_internal.h"
+#include "mre_runtime.h"
 #include "mos_fb.h"
 #include "mos_platform.h"
 
@@ -888,6 +890,97 @@ static void arm_setup(mcr_arm *cpu)
     arm_svc_last = 0;
 }
 
+/* The MRE runtime modules: registry, graphics, heap, input ring, lifecycle.
+ * No VXP runs here; the loader is only asked to refuse something that is not a
+ * packed container. A real run is the --vxp emulator job (docs/mcr). */
+static void test_mre_runtime(void)
+{
+    static mre_runtime rt;
+    u16 count;
+    u16 i;
+    const mre_api_desc *d;
+    u8 bogus[8];
+
+    CHECK_EQ(mre_runtime_backing_bytes(),
+             (u32)(MRE_IMAGE_MAX + MRE_CONTEXT_SZ + MRE_DATA_SZ + MRE_STACK_SZ +
+                   MRE_HEAP_SZ + MRE_STUB_SZ + MRE_SCREEN_BYTES));
+
+    CHECK_EQ(mre_runtime_init(&rt), MCR_OK);
+    CHECK_EQ(mre_runtime_state(&rt), MRE_STATE_EMPTY);
+    CHECK(mre_runtime_screen(&rt) == MOS_NULL);   /* no pixels before an app */
+
+    /* not a packed VXP: refused, and the state says FAULT, never RUNNING */
+    memset(bogus, 0x11, sizeof(bogus));
+    CHECK(mre_runtime_open(&rt, bogus, sizeof(bogus), g_backing,
+                           sizeof(g_backing)) != MCR_OK);
+    CHECK_EQ(mre_runtime_state(&rt), MRE_STATE_FAULT);
+    CHECK(mre_runtime_reason(&rt)[0] != '\0');
+    mre_runtime_close(&rt);
+    CHECK_EQ(mre_runtime_state(&rt), MRE_STATE_EMPTY);
+
+    /* graphics bridge: clip, fill, colour, and a fully clipped rectangle.
+     * The screen lives in the backing block, so the test points at its own. */
+    rt.gfx.screen = (u16 *)(void *)g_backing;
+    mre_gfx_reset(&rt);
+    rt.gfx.color = 0x1234;
+    mre_gfx_set_clip(&rt, 0, 0, MRE_SCREEN_W, MRE_SCREEN_H);
+    mre_gfx_fill_rect(&rt, 10, 20, 4, 3);
+    CHECK_EQ(rt.gfx.pixels_written, 12);
+    CHECK_EQ(rt.gfx.screen[20 * MRE_SCREEN_W + 10], 0x1234);
+    mre_gfx_fill_rect(&rt, -5, -5, 4, 4);
+    CHECK_EQ(rt.gfx.pixels_written, 12);
+    mre_gfx_set_clip(&rt, 30, 30, 2, 2);
+    mre_gfx_fill_rect(&rt, 25, 25, 20, 20);   /* 2x2 left inside the clip */
+    CHECK_EQ(rt.gfx.pixels_written, 16);
+
+    /* guest heap: 8-byte aligned, bounded, counts refusals */
+    mre_mem_reset(&rt);
+    {
+        u32 a = mre_mem_alloc(&rt, 13);
+        u32 b = mre_mem_alloc(&rt, 8);
+        CHECK_EQ(a, MRE_HEAP_BASE);
+        CHECK_EQ(b, MRE_HEAP_BASE + 16);
+        CHECK_EQ(b & 7u, 0u);
+        CHECK_EQ(mre_mem_alloc(&rt, MRE_HEAP_SZ * 2u), 0);
+        CHECK_EQ(rt.mem.failures, 1);
+    }
+
+    /* input ring keeps order */
+    mre_input_reset(&rt);
+    mre_input_push(&rt, 5);
+    mre_input_push(&rt, 7);
+    CHECK_EQ(mre_input_pending(&rt), 2);
+    CHECK_EQ(mre_input_pop(&rt), 5);
+    CHECK_EQ(mre_input_pop(&rt), 7);
+    CHECK_EQ(mre_input_pending(&rt), 0);
+
+    /* timers: recorded, bounded, 1-based id */
+    mre_timer_reset(&rt);
+    CHECK_EQ(mre_timer_create(&rt, 50, 0x00110000u), 1);
+    CHECK_EQ(rt.timer.interval_ms[0], 50);
+    CHECK_EQ(rt.timer.callback[0], 0x00110000u);
+
+    /* event registrations land in the right slot */
+    mre_event_reset(&rt);
+    mre_event_register(&rt, "vm_reg_keyboard_callback", 0x00120000u);
+    CHECK_EQ(rt.ev.keyboard_cb, 0x00120000u);
+    mre_event_register(&rt, "vm_reg_made_up", 1);
+    CHECK_EQ(rt.ev.unknown_registrations, 1);
+
+    /* registry: every row is complete, and the evidence labels are valid */
+    count = mre_api_registry_count();
+    CHECK(count > 10);
+    for (i = 0; i < count; i++) {
+        d = mre_api_registry_at(i);
+        CHECK(d != MOS_NULL);
+        CHECK(d->name[0] != '\0');
+        CHECK(d->note != MOS_NULL && d->note[0] != '\0');
+        CHECK(d->subsystem >= MRE_SUB_SYSTEM && d->subsystem <= MRE_SUB_FILE);
+        CHECK(d->evidence >= MRE_EV_UNKNOWN && d->evidence <= MRE_EV_CONFIRMED);
+    }
+    CHECK(mre_api_registry_at(count) == MOS_NULL);
+}
+
 static void test_arm(void)
 {
     mcr_arm cpu;
@@ -1088,6 +1181,7 @@ int main(void)
         { "lifecycle", test_runtime_lifecycle },
         { "api", test_api },
         { "diagnostics", test_diagnostics },
+        { "mre-runtime", test_mre_runtime },
         { "arm-exec", test_arm },
         { "profiles", test_profiles }
     };

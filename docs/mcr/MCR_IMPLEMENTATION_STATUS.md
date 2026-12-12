@@ -1,6 +1,6 @@
-# MCR — Trạng thái triển khai (2026-12-10)
+# MCR — Trạng thái triển khai (2026-12-12)
 
-Cập nhật sau đợt nghiên cứu container + thêm decoder zlib và bộ đọc container.
+Cập nhật sau đợt tách MRE Runtime thành 10 module (`src/mcr/runtime/`).
 Số liệu dưới đây đo trên máy, không phải ước lượng, trừ chỗ ghi rõ.
 
 ## 1. Module
@@ -21,7 +21,8 @@ Số liệu dưới đây đo trên máy, không phải ước lượng, trừ c
 | Backend | `backend/mcr_backend.c` | **BLOCKED** | `mre-elf-arm` trả UNSUPPORTED |
 | Relocation loader | — | **NOT_IMPLEMENTED** | đặc tả PARTIAL |
 | Executor ARM | `exec/mcr_arm.c` | **IMPLEMENTED (partial)** | 16 test; 4211 lệnh thật của Tank City |
-| MRE host glue | `exec/mcr_mre.c` | **PARTIAL** | map vùng nhớ + SVC; 2 import thật |
+| MRE Runtime (10 module) | `runtime/mre_*.c` | **PARTIAL** | chạy thật 4211 lệnh; xem `MRE_RUNTIME_ARCHITECTURE.md` |
+| API registry MRE | `runtime/mre_api.c` | **PARTIAL** | 23 dòng, 19 có thân hàm; xem `MRE_API_MATRIX.md` |
 | Resource decoder (PNG) | — | **NOT_IMPLEMENTED** | — |
 
 ## 2. Test
@@ -29,9 +30,9 @@ Số liệu dưới đây đo trên máy, không phải ước lượng, trừ c
 | Bộ | Số check | Kết quả |
 |---|---:|---|
 | `build/mostest` (OS) | 576 | 0 failure |
-| `build/mcrtest` (MCR) | 595 | 0 failure |
+| `build/mcrtest` (MCR) | 738 | 0 failure |
 | `build/mcrpacktest` (inflate + container) | 45 | 0 failure |
-| **Tổng** | **1.216** | **0 failure** |
+| **Tổng** | **1.359** | **0 failure** |
 
 `mcrpacktest` kiểm:
 - 3 kiểu block DEFLATE (stored, fixed, dynamic) + measure mode + buffer hẹp + header

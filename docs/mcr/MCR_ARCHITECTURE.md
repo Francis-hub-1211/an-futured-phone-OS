@@ -60,6 +60,10 @@ Diagnostics (`diagnostics/mcr_diag.c`) chỉ đọc trạng thái, không sở h
 | 15 | AppLifecycle | `mcr_app.h` | `loader/mcr_app.c` | IMPLEMENTED |
 | 16 | MCRDiagnostics | `mcr_diag.h` | `diagnostics/mcr_diag.c` | IMPLEMENTED |
 
+Tầng thực thi MRE dùng bộ thực thi ARM `exec/mcr_arm.c` và 10 module runtime trong
+`runtime/mre_*.c` (loader, API registry, memory, graphics, event, input, timer, resource,
+lifecycle, runtime manager). Kiến trúc và bảng RAM: `MRE_RUNTIME_ARCHITECTURE.md`.
+
 Ghi chú trung thực: AppManager, AppLoader và AppLifecycle nằm chung một file
 (`loader/mcr_app.c`) vì cả ba thao tác trên cùng struct `mcr_runtime`. Chúng có
 interface riêng trong header nhưng không tách file.
