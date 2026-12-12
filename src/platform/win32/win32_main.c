@@ -27,6 +27,7 @@
 #include "mos_fb.h"
 #include "mos_game.h"
 #include "mos_image.h"
+#include "mcr_mre.h"
 #include "mos_shell.h"
 #include "mos_platform.h"
 
@@ -425,20 +426,89 @@ static void sync_clock(mos_shell *sh)
     mos_shell_set_time(sh, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
 }
 
+
+/* ------------------------------------------------- MRE apps (.vxp) ------ */
+
+/* One MRE app at a time; the backing block holds every guest region (see
+ * mcr_mre.h): image 512K, context 4K, data 64K, stack 64K, heap 1M, stubs 16K. */
+static u8 g_mre_backing[2u * 1024u * 1024u];
+static mcr_mre g_mre;
+
+static int run_vxp(const char *path, u32 budget)
+{
+    long size = 0;
+    u8 *file = read_file(path, &size);
+    mcr_status st;
+
+    if (file == MOS_NULL) {
+        return 1;
+    }
+    if ((u32)sizeof(g_mre_backing) < mcr_mre_backing_bytes()) {
+        fprintf(stderr, "mre: backing block too small\n");
+        free(file);
+        return 1;
+    }
+    st = mcr_mre_load(&g_mre, file, (u32)size, g_mre_backing, (u32)sizeof(g_mre_backing));
+    if (st != MCR_OK) {
+        fprintf(stderr, "mre: load failed (%d): %s\n", (int)st, mcr_mre_stop_reason(&g_mre));
+        free(file);
+        return 1;
+    }
+    {
+        const mcr_container *c = mcr_mre_container(&g_mre);
+        fprintf(stderr, "mre: %s by %s, %u resource(s), ro %u rw %u zi %u\n",
+                c->name[0] ? c->name : "(no name)",
+                c->developer[0] ? c->developer : "(no developer)",
+                (unsigned)c->res_count, (unsigned)c->ro_out, (unsigned)c->rw_out,
+                (unsigned)c->zi_size);
+    }
+    st = mcr_mre_run(&g_mre, budget);
+    fprintf(stderr, "mre: stop pc=0x%08x opcode=0x%08x svc=0x%08x at 0x%08x\n",
+            (unsigned)g_mre.cpu.stop_pc, (unsigned)g_mre.cpu.last_opcode,
+            (unsigned)g_mre.last_unknown_imm, (unsigned)g_mre.last_unknown_pc);
+    fprintf(stderr, "mre: %s after %u instructions, %u api call(s), %u import(s), %u pixel(s)\n",
+            mcr_mre_stop_reason(&g_mre), (unsigned)g_mre.cpu.insns,
+            (unsigned)g_mre.api_calls, (unsigned)g_mre.import_count,
+            (unsigned)mcr_mre_pixels_written(&g_mre));
+    {
+        u16 i;
+        for (i = 0; i < g_mre.import_count; i++) {
+            fprintf(stderr, "mre:   %-34s %u\n", g_mre.imports[i].name,
+                    (unsigned)g_mre.imports[i].calls);
+        }
+    }
+    /* Show what the app drew, then keep the window up until it is closed. */
+    memcpy(g_pixels, mcr_mre_screen(&g_mre), sizeof(g_pixels));
+    present();
+    while (!g_quit) {
+        pump();
+        Sleep(10);
+    }
+    free(file);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *image_path = NULL;
     const char *class_path = NULL;
+    const char *vxp_path = NULL;
+    u32 vxp_budget = 4000000u;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--image") == 0 && i + 1 < argc) {
             image_path = argv[++i];
         } else if (strcmp(argv[i], "--class") == 0 && i + 1 < argc) {
             class_path = argv[++i];
+        } else if (strcmp(argv[i], "--vxp") == 0 && i + 1 < argc) {
+            vxp_path = argv[++i];
+        } else if (strcmp(argv[i], "--vxp-insns") == 0 && i + 1 < argc) {
+            vxp_budget = (u32)strtoul(argv[++i], NULL, 0);
         } else {
             fprintf(stderr, "mosemu: unknown argument %s\n", argv[i]);
             fprintf(stderr,
-                    "usage: mosemu [--image build/games.img] [--class game.class]\n");
+                    "usage: mosemu [--image build/games.img] [--class game.class]\n"
+                    "              [--vxp app.vxp [--vxp-insns N]]\n");
             return 2;
         }
     }
@@ -454,6 +524,10 @@ int main(int argc, char **argv)
 
     mos_ui_draw_splash(&g_fb, 100);
     present();
+
+    if (vxp_path != NULL) {
+        return run_vxp(vxp_path, vxp_budget);
+    }
 
     if (class_path != NULL) {
         long size = 0;

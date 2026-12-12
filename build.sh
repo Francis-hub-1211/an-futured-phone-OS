@@ -50,6 +50,7 @@ MCR_SRC="src/mcr/core/mcr_core.c src/mcr/core/mcr_time.c \
          src/mcr/filesystem/mcr_fs.c src/mcr/resources/mcr_res.c \
          src/mcr/api/mcr_api.c src/mcr/backend/mcr_backend.c \
          src/mcr/loader/mcr_app.c src/mcr/audio/mcr_audio.c \
+         src/mcr/exec/mcr_arm.c src/mcr/exec/mcr_mre.c \
          src/mcr/diagnostics/mcr_diag.c"
 COMMON="src/core/mos_string.c src/core/mos_printf.c src/core/mos_log.c \
         src/core/mos_settings.c \

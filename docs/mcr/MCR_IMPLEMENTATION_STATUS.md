@@ -20,7 +20,8 @@ Số liệu dưới đây đo trên máy, không phải ước lượng, trừ c
 | API | `api/mcr_api.c` | **PARTIAL** | 6/61 hàm |
 | Backend | `backend/mcr_backend.c` | **BLOCKED** | `mre-elf-arm` trả UNSUPPORTED |
 | Relocation loader | — | **NOT_IMPLEMENTED** | đặc tả PARTIAL |
-| Executor ARM | — | **NOT_IMPLEMENTED** | — |
+| Executor ARM | `exec/mcr_arm.c` | **IMPLEMENTED (partial)** | 16 test; 4211 lệnh thật của Tank City |
+| MRE host glue | `exec/mcr_mre.c` | **PARTIAL** | map vùng nhớ + SVC; 2 import thật |
 | Resource decoder (PNG) | — | **NOT_IMPLEMENTED** | — |
 
 ## 2. Test
@@ -28,9 +29,9 @@ Số liệu dưới đây đo trên máy, không phải ước lượng, trừ c
 | Bộ | Số check | Kết quả |
 |---|---:|---|
 | `build/mostest` (OS) | 576 | 0 failure |
-| `build/mcrtest` (MCR) | 505 | 0 failure |
+| `build/mcrtest` (MCR) | 595 | 0 failure |
 | `build/mcrpacktest` (inflate + container) | 45 | 0 failure |
-| **Tổng** | **1.126** | **0 failure** |
+| **Tổng** | **1.216** | **0 failure** |
 
 `mcrpacktest` kiểm:
 - 3 kiểu block DEFLATE (stored, fixed, dynamic) + measure mode + buffer hẹp + header
@@ -81,7 +82,7 @@ container và phần còn lại là 47 tên API thêm vào bảng.
 
 | Việc | Vì sao |
 |---|---|
-| Chạy code VXP | không có executor ARM; relocation chưa hiểu hết |
+| Chạy hết code VXP | executor chạy được 4211 lệnh rồi app thoát; 55 hàm `vm_*` chưa có chữ ký |
 | 55 hàm `vm_*` | không có header MRE 3.0; tên không phải chữ ký |
 | Đọc VXP từ flash/thẻ | HAL `mos_plat` không có API đọc file |
 | Âm thanh | không có driver audio |

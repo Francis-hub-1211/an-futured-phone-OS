@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "mcr.h"
+#include "mcr_arm.h"
 #include "mcr_app.h"
 #include "mcr_api.h"
 #include "mcr_backend.h"
@@ -829,6 +830,248 @@ static void test_profiles(void)
     CHECK(p64->arena_bytes < 4u * 1024u * 1024u);
 }
 
+
+/* ---------------------------------------------------------------- */
+/* ARM interpreter (the VXP executor)                                */
+/* ---------------------------------------------------------------- */
+
+/* Hand-assembled ARM words: the point is that the decoder is checked with
+ * encodings a compiler really emits, not with anything we invented at runtime. */
+static u8 g_code[0x1000];
+static u8 g_stack[0x1000];
+static u8 g_data[0x1000];
+
+#define CODE_BASE  0x00001000u
+#define STACK_BASE 0x00002000u
+#define DATA_BASE  0x00003000u
+
+static void put_insn(u32 index, u32 word)
+{
+    u8 *p = &g_code[index * 4];
+    p[0] = (u8)(word & 0xFF);
+    p[1] = (u8)((word >> 8) & 0xFF);
+    p[2] = (u8)((word >> 16) & 0xFF);
+    p[3] = (u8)((word >> 24) & 0xFF);
+}
+
+static int arm_svc_calls;
+static u32 arm_svc_last;
+
+static int test_svc(mcr_arm *cpu, u32 imm, void *user)
+{
+    (void)user;
+    arm_svc_calls++;
+    arm_svc_last = imm;
+    if (imm == 0x800001u) {
+        cpu->r[0] = 0x42;
+        return 1;              /* return to LR, the import-trampoline rule */
+    }
+    if (imm == 0x800002u) {
+        cpu->r[0] = 0x43;
+        return 0;              /* behave like a normal call: continue */
+    }
+    return -1;                 /* unknown: stop, never guess */
+}
+
+static void arm_setup(mcr_arm *cpu)
+{
+    mcr_arm_reset(cpu);
+    memset(g_code, 0, sizeof(g_code));
+    memset(g_stack, 0, sizeof(g_stack));
+    memset(g_data, 0, sizeof(g_data));
+    CHECK_EQ(mcr_arm_map(cpu, CODE_BASE, sizeof(g_code), g_code, 0, 1), MCR_ARM_OK);
+    CHECK_EQ(mcr_arm_map(cpu, STACK_BASE, sizeof(g_stack), g_stack, 1, 0), MCR_ARM_OK);
+    CHECK_EQ(mcr_arm_map(cpu, DATA_BASE, sizeof(g_data), g_data, 1, 0), MCR_ARM_OK);
+    cpu->r[13] = STACK_BASE + sizeof(g_stack) - 8;
+    cpu->svc = test_svc;
+    arm_svc_calls = 0;
+    arm_svc_last = 0;
+}
+
+static void test_arm(void)
+{
+    mcr_arm cpu;
+
+    /* 1. data processing: mov, add, shifted register */
+    arm_setup(&cpu);
+    put_insn(0, 0xE3A00001u);          /* mov r0, #1                 */
+    put_insn(1, 0xE2801003u);          /* add r1, r0, #3             */
+    put_insn(2, 0xE1A02100u);          /* mov r2, r0, lsl #2         */
+    put_insn(3, 0xEAFFFFFEu);          /* b .                        */
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 32, CODE_BASE + 12), MCR_ARM_OK);
+    CHECK_EQ(cpu.r[1], 4);
+    CHECK_EQ(cpu.r[2], 4);
+    CHECK_EQ(cpu.insns, 3);
+
+    /* 2. compare + conditional moves */
+    arm_setup(&cpu);
+    put_insn(0, 0xE3A00000u);          /* mov r0, #0                 */
+    put_insn(1, 0xE3500000u);          /* cmp r0, #0                 */
+    put_insn(2, 0x03A01007u);          /* moveq r1, #7               */
+    put_insn(3, 0x13A01009u);          /* movne r1, #9               */
+    put_insn(4, 0xEAFFFFFEu);
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 32, CODE_BASE + 16), MCR_ARM_OK);
+    CHECK_EQ(cpu.r[1], 7);
+
+    /* 3. load/store, push/pop (ldm/stm with writeback) */
+    arm_setup(&cpu);
+    put_insn(0, 0xE3A00A01u);          /* mov r0, #0x1000            */
+    put_insn(1, 0xE3A01A03u);          /* mov r1, #0x3000            */
+    put_insn(2, 0xE5810000u);          /* str r0, [r1]               */
+    put_insn(3, 0xE5912000u);          /* ldr r2, [r1]               */
+    put_insn(4, 0xE92D0003u);          /* push {r0, r1}              */
+    put_insn(5, 0xE8BD0018u);          /* pop {r3, r4}               */
+    put_insn(6, 0xEAFFFFFEu);
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 64, CODE_BASE + 24), MCR_ARM_OK);
+    CHECK_EQ(cpu.r[2], 0x1000);
+    CHECK_EQ(cpu.r[3], 0x1000);
+    CHECK_EQ(cpu.r[4], 0x3000);
+    CHECK_EQ(cpu.r[13], STACK_BASE + sizeof(g_stack) - 8);
+
+    /* 4. bl / bx lr */
+    arm_setup(&cpu);
+    put_insn(0, 0xEB000001u);          /* bl +12 -> instruction 3    */
+    put_insn(1, 0xEAFFFFFEu);          /* b .  (the idle target)     */
+    put_insn(2, 0xE1A00000u);          /* nop                        */
+    put_insn(3, 0xE2800001u);          /* add r0, r0, #1             */
+    put_insn(4, 0xE12FFF1Eu);          /* bx lr                      */
+    cpu.r[0] = 5;
+    cpu.r[15] = CODE_BASE;
+    cpu.r[14] = CODE_BASE + 4;
+    CHECK_EQ(mcr_arm_run(&cpu, 32, CODE_BASE + 4), MCR_ARM_OK);
+    CHECK_EQ(cpu.r[0], 6);
+
+    /* 5. SVC that returns to LR (the vm_* trampoline rule) */
+    arm_setup(&cpu);
+    put_insn(0, 0xEF800001u);          /* svc 0x800001               */
+    put_insn(1, 0xE3A01001u);          /* mov r1, #1  (must not run) */
+    put_insn(2, 0xEAFFFFFEu);
+    cpu.r[15] = CODE_BASE;
+    cpu.r[14] = CODE_BASE + 8;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 8), MCR_ARM_OK);
+    CHECK_EQ(arm_svc_calls, 1);
+    CHECK_EQ(arm_svc_last, 0x800001);
+    CHECK_EQ(cpu.r[0], 0x42);
+    CHECK_EQ(cpu.r[1], 0);
+
+    /* 6. SVC that continues at pc + 4 */
+    arm_setup(&cpu);
+    put_insn(0, 0xEF800002u);
+    put_insn(1, 0xE3A01005u);          /* mov r1, #5                  */
+    put_insn(2, 0xEAFFFFFEu);
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 8), MCR_ARM_OK);
+    CHECK_EQ(cpu.r[1], 5);
+
+    /* 7. unknown SVC stops instead of guessing */
+    arm_setup(&cpu);
+    put_insn(0, 0xEF123456u);
+    put_insn(1, 0xEAFFFFFEu);
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 4), MCR_ARM_ERR_SVC);
+    CHECK_EQ(arm_svc_calls, 1);
+
+    /* 8. unmapped access is a memory fault with the address kept */
+    arm_setup(&cpu);
+    put_insn(0, 0xE5900000u);          /* ldr r0, [r0] with r0 = 0    */
+    put_insn(1, 0xEAFFFFFEu);
+    cpu.r[0] = 0;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 4), MCR_ARM_ERR_MEMORY);
+    CHECK_EQ(cpu.stop_addr, 0);
+
+    /* 9. instruction MCR does not implement stops with the opcode */
+    arm_setup(&cpu);
+    put_insn(0, 0xEE000000u);          /* mcr p0, 0, r0, c0, c0, 0    */
+    put_insn(1, 0xEAFFFFFEu);
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 4), MCR_ARM_ERR_OPCODE);
+    CHECK_EQ(cpu.stop_pc, CODE_BASE);
+
+    /* 10. thumb branch is refused, not run */
+    arm_setup(&cpu);
+    put_insn(0, 0xE12FFF11u);          /* bx r1, r1 = 0x1001 (thumb)  */
+    put_insn(1, 0xEAFFFFFEu);
+    cpu.r[1] = CODE_BASE + 1;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 4), MCR_ARM_ERR_THUMB);
+
+    /* 11. region table refuses overlap and a full table */
+    arm_setup(&cpu);
+    CHECK_EQ(mcr_arm_map(&cpu, DATA_BASE + 0x800, 0x100, g_data, 1, 0), MCR_ARM_ERR_REGION);
+    {
+        /* Five free slots left after setup; the sixth must be refused. */
+        u32 extra;
+        int refused = 0;
+        for (extra = 0; extra < 8; extra++) {
+            const mcr_arm_status st = mcr_arm_map(&cpu, 0x50000000u + extra * 0x1000u,
+                                                  0x100, g_data, 1, 0);
+            if (st == MCR_ARM_ERR_REGION) {
+                refused = 1;
+                break;
+            }
+        }
+        CHECK_EQ(refused, 1);
+    }
+
+    /* 12. reading a guest string stops at NUL */
+    arm_setup(&cpu);
+    g_data[0] = 'v';
+    g_data[1] = 'm';
+    g_data[2] = '_';
+    g_data[3] = 'x';
+    g_data[4] = 0;
+    g_data[5] = 'z';
+    {
+        char name[8];
+        CHECK_EQ(mcr_arm_read_cstr(&cpu, DATA_BASE, name, sizeof(name)), 1);
+        CHECK(strcmp(name, "vm_x") == 0);
+    }
+
+    /* 13. blx <register> links and branches (MRE start-up uses it) */
+    arm_setup(&cpu);
+    put_insn(0, 0xE12FFF31u);          /* blx r1                     */
+    put_insn(1, 0xE3A000FFu);          /* mov r0, #0xff (not run)    */
+    put_insn(2, 0xEAFFFFFEu);
+    cpu.r[1] = CODE_BASE + 8;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 8), MCR_ARM_OK);
+    CHECK_EQ(cpu.r[14], CODE_BASE + 4);
+    CHECK_EQ(cpu.r[0], 0);
+
+    /* 14. sub with a shifted register operand is arithmetic, not a store */
+    arm_setup(&cpu);
+    put_insn(0, 0xE0400120u);          /* sub r0, r0, r0, lsr #2     */
+    put_insn(1, 0xEAFFFFFEu);
+    cpu.r[0] = 100;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 4), MCR_ARM_OK);
+    CHECK_EQ(cpu.r[0], 75);
+
+    /* 15. strh still reaches memory as a halfword */
+    arm_setup(&cpu);
+    put_insn(0, 0xE1C010B0u);          /* strh r1, [r0]              */
+    put_insn(1, 0xE1D020B0u);          /* ldrh r2, [r0]              */
+    put_insn(2, 0xEAFFFFFEu);
+    cpu.r[0] = DATA_BASE;
+    cpu.r[1] = 0x1234;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 8), MCR_ARM_OK);
+    CHECK_EQ(g_data[0], 0x34);
+    CHECK_EQ(g_data[1], 0x12);
+    CHECK_EQ(cpu.r[2], 0x1234);
+
+    /* 16. a branch to address 0 is a clean return, not a fetch fault */
+    arm_setup(&cpu);
+    put_insn(0, 0xE3A0F000u);          /* mov pc, #0                 */
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 4), MCR_ARM_OK);
+    CHECK_EQ(cpu.r[15], 0);
+}
+
 int main(void)
 {
     /* One line per group: when a check fails, the last printed group is the
@@ -845,6 +1088,7 @@ int main(void)
         { "lifecycle", test_runtime_lifecycle },
         { "api", test_api },
         { "diagnostics", test_diagnostics },
+        { "arm-exec", test_arm },
         { "profiles", test_profiles }
     };
     int i;
