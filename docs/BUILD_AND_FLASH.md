@@ -90,20 +90,6 @@ This runs the OS logic natively; it does not emulate the ARM payload. Running
 `build/masstelos.bin` under QEMU needs a `virt` port of `src/platform/arm`
 (PL011 UART and a ramfb framebuffer), which is not in the tree yet.
 
-## Importing a real J2ME game
-
-```bash
-python tools/jar2blob.py game.jar --class-out build/import/game.class
-python tools/midlet_scan.py game.jar --json build/import/game_api.json
-./build/mosemu --class build/import/game.class
-
-# Or put it in the launcher next to the sample entries (./build.sh resets the image)
-python tools/mkimage.py --out build/games.img \
-    --game "SAMPLE:tests/data/sample.class" \
-    --game "NOENTRY:tests/data/noentry.class" \
-    --game "GOD OF WAR:build/import/game.class"
-```
-
 ### The game that actually runs: SNAKE
 
 No downloaded J2ME game runs on this VM (they are MIDlets: objects, arrays and
@@ -124,12 +110,11 @@ Grid 20x24 of 12 px cells, 10 cells/s, arrows steer, food lengthens the snake
 and scores a point, walls and the snake's own body end the run. The body lives in
 20 static int fields (`y * 20 + x`), because the VM has no arrays.
 
-`jar2blob.py` reads `MIDlet-1` from the manifest and extracts the main class;
-`midlet_scan.py` lists the classes and methods that class needs from a J2ME
-runtime. Expect `mosemu` to stop with `MIDlet: needs the MIDP class library`:
-real games are MIDlets (`startApp()` on a `Canvas`/`GameCanvas`) and additionally
-need objects, arrays, `String`, threads and `javax/microedition/lcdui`. Until
-those exist only the tree's own `run()I` / `main()V` test classes can execute.
+The VM in `src/jvm` is the tree's own small interpreter, not a J2ME runtime: it
+has no objects, arrays, `String` or MIDP. A MIDlet in the image stops with
+`MIDlet: needs the MIDP class library`. Only classes with `run()I` / `main()V`
+execute. Real phone apps (`.vxp`, MRE) are handled by the MCR branch instead,
+see `docs/mcr/MCR_ARCHITECTURE.md`.
 
 The test suite covers: string/printf truncation, font coverage and fallbacks,
 framebuffer clipping, image header validation (bad magic, size mismatch,

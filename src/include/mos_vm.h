@@ -8,7 +8,7 @@
  * Why a subset first: the phone has no MMU isolation and a payload cannot
  * recover from a runaway allocator. Running pre-verified integer code is the
  * part that can be made safe and tested; the MIDP class library is the part
- * that takes a real port (see docs/J2ME_ROADMAP.md).
+ * that takes a real port (the small class-file VM in src/jvm).
  */
 #ifndef MOS_VM_H
 #define MOS_VM_H

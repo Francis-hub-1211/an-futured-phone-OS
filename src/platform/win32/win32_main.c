@@ -1,6 +1,6 @@
 /* MasstelOS desktop emulator (Windows).
  *
- * Runs the same launcher / image parser / JVM code as the payload, but instead
+ * Runs the same launcher / image parser / game VM code as the payload, but instead
  * of stubbing the panel and keypad it opens a real window: the 240x320 RGB565
  * framebuffer is stretched to the window with GDI, and the PC keyboard feeds the
  * key queue. Use it to try the OS before anything is written to the phone.
@@ -27,8 +27,6 @@
 #include "mos_fb.h"
 #include "mos_game.h"
 #include "mos_image.h"
-#include "mos_j2me.h"
-#include "mos_jars.h"
 #include "mos_shell.h"
 #include "mos_platform.h"
 
@@ -70,134 +68,6 @@ static int pop_key(void)
     const int key = g_keys[g_key_tail];
     g_key_tail = (g_key_tail + 1) % KEY_QUEUE_LEN;
     return key;
-}
-
-/* ------------------------------------------------ J2ME games in the OS -- */
-
-/* Every .jar in sdcard/games is packed into one MOSIMG01 image at build time and
- * linked into the executable (build/jars_blob.S -> .incbin), so the games travel
- * with the OS. At play time the chosen jar is unpacked to build/cache/jars/ and
- * handed to the player, which needs a real file. */
-static mos_image g_jar_image;
-static int g_jar_count;
-
-static int load_jar_image(void)
-{
-    g_jar_count = 0;
-    const u32 size = (u32)(mos_jars_image_end - mos_jars_image);
-    if (!mos_image_parse(&g_jar_image, mos_jars_image, size)) {
-        mos_log("jars: embedded image invalid (%u bytes)\n", (unsigned)size);
-        return 0;
-    }
-    g_jar_count = (int)g_jar_image.count;
-    mos_log("jars: %d game(s) inside the OS (%u bytes)\n", g_jar_count, (unsigned)size);
-    return 1;
-}
-
-static void exe_dir(char *out, size_t cap)
-{
-    out[0] = '\0';
-    if (GetModuleFileNameA(NULL, out, (DWORD)cap) == 0) {
-        out[0] = '\0';
-        return;
-    }
-    char *slash = strrchr(out, '\\');
-    if (slash != NULL) {
-        *slash = '\0';
-    }
-}
-
-/* Turn a menu entry name into a filesystem-safe jar name. */
-static int jar_file_name(const char *name, char *out, size_t cap)
-{
-    size_t n = 0;
-    for (; name[n] != '\0' && n + 1 < cap; n++) {
-        const char c = name[n];
-        const int safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                         (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
-        out[n] = safe ? c : '_';
-    }
-    out[n] = '\0';
-    return n > 0;
-}
-
-/* The OS keeps its games in a "games" folder next to the executable
- * (build/games), the same folder build.sh fills. The embedded image stays the
- * source of truth: on start the OS writes any missing jar there, so the folder
- * can be inspected or even deleted without breaking the menu. */
-static int os_games_dir(char *out, size_t cap)
-{
-    char dir[MAX_PATH];
-    exe_dir(dir, sizeof(dir));
-    if (dir[0] == '\0') {
-        return 0;
-    }
-    snprintf(out, cap, "%s\\games", dir);
-    CreateDirectoryA(out, NULL);
-    return 1;
-}
-
-static int jar_path_for(int jar_index, char *out_path, size_t cap)
-{
-    const mos_game_entry *entry = mos_image_entry(&g_jar_image, (u32)jar_index);
-    if (entry == MOS_NULL) {
-        return 0;
-    }
-    char dir[MAX_PATH];
-    if (!os_games_dir(dir, sizeof(dir))) {
-        return 0;
-    }
-    char safe[MOS_IMAGE_NAME_LEN];
-    if (!jar_file_name(entry->name, safe, sizeof(safe))) {
-        return 0;
-    }
-    snprintf(out_path, cap, "%s\\%s.jar", dir, safe);
-    return 1;
-}
-
-/* Writes the embedded jars into the OS games folder. A file of the same size is
- * kept, so only the first start (or a deleted file) costs a write. */
-static void unpack_games(void)
-{
-    char dir[MAX_PATH];
-    if (!os_games_dir(dir, sizeof(dir))) {
-        return;
-    }
-    int written = 0;
-    for (int i = 0; i < g_jar_count; i++) {
-        const mos_game_entry *entry = mos_image_entry(&g_jar_image, (u32)i);
-        if (entry == MOS_NULL) {
-            break;
-        }
-        char path[MAX_PATH];
-        if (!jar_path_for(i, path, sizeof(path))) {
-            continue;
-        }
-        WIN32_FILE_ATTRIBUTE_DATA info;
-        if (GetFileAttributesExA(path, GetFileExInfoStandard, &info) &&
-            info.nFileSizeHigh == 0 && info.nFileSizeLow == entry->size) {
-            continue;
-        }
-
-        u32 size = 0;
-        const u8 *blob = mos_image_blob(&g_jar_image, entry, &size);
-        if (blob == MOS_NULL || size == 0) {
-            continue;
-        }
-        FILE *f = fopen(path, "wb");
-        if (f == NULL) {
-            mos_log("games: cannot write %s\n", path);
-            continue;
-        }
-        const int ok = fwrite(blob, 1, size, f) == size;
-        fclose(f);
-        if (ok) {
-            written++;
-        } else {
-            mos_log("games: short write %s\n", path);
-        }
-    }
-    mos_log("games: %d file(s) in %s (%d written now)\n", g_jar_count, dir, written);
 }
 
 static void draw_window(HDC dc)
@@ -547,74 +417,6 @@ static void play_selected(const mos_image *img, int index)
     }
 }
 
-/* Small red panel for a launcher problem (missing player, spawn failure). */
-static void show_note(const char *headline, const char *detail)
-{
-    mos_fb_fill(&g_fb, 8, 126, PANEL_W - 16, 68, MOS_RGB565(116, 26, 30));
-    mos_fb_frame(&g_fb, 8, 126, PANEL_W - 16, 68, MOS_RGB565(232, 120, 110));
-    mos_fb_text(&g_fb, 16, 136, headline, MOS_RGB565(255, 240, 240), 1);
-    mos_fb_text(&g_fb, 16, 152, detail, MOS_RGB565(255, 208, 200), 1);
-    mos_fb_text(&g_fb, 16, 170, "J2ME PLAYER", MOS_RGB565(255, 190, 90), 1);
-    present();
-    wait_on_game_frame("PLAYER ERROR");
-}
-
-/* ---- in-OS J2ME: the game draws into this window, not its own ---- */
-
-static void j2me_frame(const u16 *pixels, int width, int height)
-{
-    if (pixels == MOS_NULL || width != PANEL_W || height != PANEL_H) {
-        return;
-    }
-    memcpy(g_pixels, pixels, (size_t)width * height * sizeof(u16));
-    present();
-    pump();
-}
-
-static int j2me_key(void)
-{
-    pump();
-    return pop_key();
-}
-
-static void j2me_pump(void)
-{
-    pump();
-}
-
-static void j2me_log(const char *text, unsigned len)
-{
-    if (text != MOS_NULL && len > 0) {
-        fwrite(text, 1, len, stderr);
-        fflush(stderr);
-    }
-}
-
-static const mos_j2me_host g_j2me_host = {j2me_frame, j2me_key, j2me_pump, j2me_log};
-
-/* Runs the chosen .jar inside the OS: Flint and the MIDP shim are linked into
- * this executable, so the game replaces the launcher frame until it exits. */
-static void play_jar(const char *jar_path)
-{
-    char dir[MAX_PATH];
-    exe_dir(dir, sizeof(dir));
-
-    char cache[MAX_PATH];
-    snprintf(cache, sizeof(cache), "%s\\cache", dir);
-    char log_path[MAX_PATH];
-    snprintf(log_path, sizeof(log_path), "%s\\j2me.log", dir);
-
-    mos_fb_fill(&g_fb, 0, 0, PANEL_W, PANEL_H, MOS_RGB565(0, 0, 0));
-    present();
-
-    const int rc = mos_j2me_run(jar_path, dir, cache, log_path, &g_j2me_host);
-    mos_log("j2me: %s returned %d\n", jar_path, rc);
-    if (rc < 0) {
-        show_note("J2ME FAILED TO START", "see build/j2me.log");
-    }
-    SetForegroundWindow(g_hwnd);
-}
-
 /* Windows' own clock feeds the shell, so the home screen shows real time. */
 static void sync_clock(mos_shell *sh)
 {
@@ -715,22 +517,9 @@ int main(int argc, char **argv)
     if (have_image) {
         mos_shell_set_games(&sh, &img);
     }
-    /* Image entries come first, then every jar embedded in the OS. The split
-     * index is what tells the OK handler which loader to use. */
+    /* The launcher lists the entries of games.img. There is no second
+     * loader any more: the J2ME jars were removed from the OS. */
     const int blob_count = sh.games.count;
-    if (load_jar_image()) {
-        unpack_games();
-        for (int i = 0; i < g_jar_count; i++) {
-            const mos_game_entry *entry = mos_image_entry(&g_jar_image, (u32)i);
-            if (entry == MOS_NULL) {
-                break;
-            }
-            if (mos_shell_add_name(&sh, entry->name) < 0) {
-                mos_log("jars: menu full, %d game(s) not listed\n", g_jar_count - i);
-                break;
-            }
-        }
-    }
     mos_log("menu: %d image game(s), %d jar(s)\n", blob_count, sh.games.count - blob_count);
 
     int need_redraw = 1;
@@ -761,14 +550,6 @@ int main(int argc, char **argv)
                 const int index = mos_shell_selected_index(&sh);
                 if (index >= 0 && index < blob_count && have_image) {
                     play_selected(&img, index);
-                } else if (index >= blob_count && index - blob_count < g_jar_count) {
-                    char jar_path[MAX_PATH];
-                    if (jar_path_for(index - blob_count, jar_path, sizeof(jar_path))) {
-                        play_jar(jar_path);
-                    } else {
-                        show_note("GAME NOT IN OS", "rebuild with ./build.sh");
-                    }
-                    need_redraw = 1;
                 }
             } else if (action == MOS_UI_EXIT) {
                 mos_log("exit requested (close the window to quit)\n");

@@ -9,13 +9,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
-import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 import fb2png  # noqa: E402
-import jar2blob  # noqa: E402
 import mkgame  # noqa: E402
 import mkimage  # noqa: E402
 import mkdhtb  # noqa: E402
@@ -65,40 +63,6 @@ class ImageFormatTests(unittest.TestCase):
             with open(out, "rb") as handle:
                 parsed = mkimage.parse_image(handle.read())
             self.assertEqual(parsed["games"][0]["name"], "TEST")
-
-
-class ManifestTests(unittest.TestCase):
-    def test_parse_midlet(self):
-        text = ("MIDlet-Name: Snake\r\n"
-                "MIDlet-Vendor: Someone\r\n"
-                "MIDlet-1: Snake, /icon.png, com.example.Snake\r\n"
-                "\r\n"
-                "MIDlet-2: Ignored, , com.example.Other\r\n")
-        fields = jar2blob.parse_manifest(text)
-        self.assertEqual(fields["MIDlet-Name"], "Snake")
-        self.assertEqual(fields["MIDlet-1"], "Snake, /icon.png, com.example.Snake")
-        self.assertNotIn("MIDlet-2", fields)
-
-    def test_continuation_lines(self):
-        text = "MIDlet-1: Long Name, , com.example.\r\n Game\r\n"
-        fields = jar2blob.parse_manifest(text)
-        self.assertEqual(fields["MIDlet-1"], "Long Name, , com.example.Game")
-
-    def test_cli_extracts_class(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            jar_path = os.path.join(tmp, "game.jar")
-            out = os.path.join(tmp, "game.class")
-            class_bytes = b"\xca\xfe\xba\xbe" + b"\x00" * 20
-            with zipfile.ZipFile(jar_path, "w") as jar:
-                jar.writestr("META-INF/MANIFEST.MF",
-                             "MIDlet-1: Demo, , com/example/Demo\r\n")
-                jar.writestr("com/example/Demo.class", class_bytes)
-                jar.writestr("com/example/Helper.class", class_bytes)
-            rc = subprocess.call([sys.executable, os.path.join(ROOT, "tools", "jar2blob.py"),
-                                  jar_path, "--class-out", out])
-            self.assertEqual(rc, 0)
-            with open(out, "rb") as handle:
-                self.assertEqual(handle.read(), class_bytes)
 
 
 class SnakeGameTests(unittest.TestCase):

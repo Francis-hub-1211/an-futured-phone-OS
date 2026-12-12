@@ -59,57 +59,19 @@ COMMON="src/core/mos_string.c src/core/mos_printf.c src/core/mos_log.c \
         src/jvm/classfile.c src/jvm/vm.c src/jvm/natives.c src/jvm/game.c \
         $MCR_SRC"
 
-echo "== jar image =="
-# Every .jar in sdcard/games is packed into one MOSIMG01 image and embedded in
-# the OS binaries (see build/jars_blob.S), so the games live inside the OS.
-JAR_GAMES=()
-shopt -s nullglob
-for jar in sdcard/games/*.jar; do
-    JAR_GAMES+=(--game "$(basename "$jar" .jar):$jar")
-done
-shopt -u nullglob
-if [ "${#JAR_GAMES[@]}" -gt 0 ]; then
-    $PY tools/mkimage.py --out build/jars.img "${JAR_GAMES[@]}"
-    # The OS games folder: the same jars as plain files next to the OS, so the
-    # folder is browsable. The embedded copy restores anything deleted there.
-    mkdir -p build/games
-    cp sdcard/games/*.jar build/games/
-else
-    echo "no .jar in sdcard/games, embedding an empty jar image"
-    $PY tools/mkimage.py --out build/jars.img
-fi
-# Two symbol names on purpose: the ELF/ARM and Zig links use the plain name,
-# while the i686 MinGW PE link prefixes C identifiers with an underscore, so the
-# blob must also export _mos_jars_image / _mos_jars_image_end or the desktop
-# emulator link dies with "undefined reference to `mos_jars_image'".
-cat > build/jars_blob.S <<'EOF'
-    .section .rodata
-    .balign 4
-    .globl mos_jars_image
-    .globl mos_jars_image_end
-    .globl _mos_jars_image
-    .globl _mos_jars_image_end
-mos_jars_image:
-_mos_jars_image:
-    .incbin "build/jars.img"
-mos_jars_image_end:
-_mos_jars_image_end:
-EOF
-
 echo "== host runner =="
 $ZIG $CFLAGS -o build/moshost $COMMON src/platform/host/host_main.c
 
 # Interactive window + real keyboard, so the OS can be tried without a phone.
 # Windows only (GDI); on other hosts the file is simply skipped.
 if uname -s 2>/dev/null | grep -qiE 'mingw|msys|cygwin'; then
-    echo "== desktop emulator (32-bit, J2ME linked in) =="
-    # The Flint VM keeps object references in 32-bit slots, so the emulator is
-    # built with the portable i686 MinGW-w64 in .tools and the game runs inside
-    # the OS process instead of in a separate player.
+    echo "== desktop emulator (32-bit) =="
+    # Built with the portable i686 MinGW-w64 in .tools: the ARM cross build
+    # cannot produce a Windows PE, and the emulator must be a 32-bit binary.
     GXX32="$ROOT/.tools/mingw32/mingw32/bin/g++.exe"
     GCC32="$ROOT/.tools/mingw32/mingw32/bin/gcc.exe"
     if [ ! -x "$GXX32" ] || [ ! -x "$GCC32" ]; then
-        echo "skip: .tools/mingw32 not installed (see docs/J2ME.md)"
+        echo "skip: .tools/mingw32 not installed (needed for the Windows emulator)"
     else
         mkdir -p build/obj32
         rm -f build/obj32/*.o
@@ -117,29 +79,11 @@ if uname -s 2>/dev/null | grep -qiE 'mingw|msys|cygwin'; then
             $GCC32 -std=c11 -O2 -Wall -Wextra -Isrc/include \
                 -c "$src" -o "build/obj32/$(basename "$src" .c).o"
         done
-        $GCC32 -c build/jars_blob.S -o build/obj32/jars_blob.o
-        $GCC32 -O2 -c j2me/flint/miniz.c -o build/obj32/miniz.o
-        $GXX32 -std=c++20 -g -O2 -fno-exceptions -fno-rtti -fpermissive \
-            -Ij2me/flint/vm/inc -Ij2me/flint/native_base/inc \
-            -Ij2me/flint/native_common/inc -Ij2me/flint/native_draw/inc \
-            -Ij2me/flint/j2me -Ij2me/flint -Ij2me/src -Isrc/include \
-            j2me/flint/vm/src/*.cpp \
-            j2me/flint/native_base/src/*.cpp \
-            j2me/flint/native_common/src/*.cpp \
-            j2me/flint/native_draw/src/*.cpp \
-            j2me/flint/j2me/j2me_jar.cpp \
-            j2me/flint/j2me/flint_native_png.cpp \
-            j2me/flint/j2me/flint_native_pix.cpp \
-            j2me/src/flint_system_host.cpp j2me/src/flint_io_host.cpp \
-            j2me/src/flint_thread_host.cpp j2me/src/os_ui.cpp \
-            j2me/src/j2me_embed.cpp \
-            build/obj32/*.o \
+        $GCC32 -O2 -Wall -Wextra -Isrc/include build/obj32/*.o \
             -o build/mosemu.exe -static -static-libgcc -luser32 -lgdi32 -lole32
         # No "rm -f build/mosemu" here: on MSYS/Git Bash that name also matches
         # and deletes the mosemu.exe we just linked (coreutils strips the
         # .exe suffix), which is why the emulator went missing after builds.
-        cp j2me/lib/java.base.jar j2me/lib/flint.io.jar j2me/lib/flint.net.jar \
-           j2me/lib/flint.drawing.jar j2me/lib/midp.jar build/
     fi
 fi
 
@@ -190,14 +134,5 @@ echo "== tests =="
 echo "== ui frame =="
 ./build/moshost --image build/games.img --ppm build/frame.ppm >/dev/null
 $PY tools/fb2png.py build/frame.ppm build/frame.png
-
-echo "== j2me player =="
-# Optional: needs the portable MinGW-w64 in .tools (see docs/J2ME.md). The OS
-# itself builds without it.
-if [ -x .tools/mingw32/mingw32/bin/g++.exe ]; then
-    ./j2me/build_j2me.sh
-else
-    echo "skip: .tools/mingw32 not installed"
-fi
 
 echo "OK: build/masstelos.dhtb, build/games.img, build/frame.png"
