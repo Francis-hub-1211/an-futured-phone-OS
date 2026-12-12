@@ -1,0 +1,132 @@
+{
+  "dir": "D:/Downloads/Nokia_215_RM-1111_V13.01.11_024_TR_MIRA/Firmware",
+  "files": [
+    {
+      "blocks_16": 6436,
+      "body_entropy": 7.9983,
+      "body_size": 102988,
+      "duplicate_blocks_16": 0,
+      "duplicate_deltas": {},
+      "file": "RM-1111_CUSTPACK_ROM_AD_EURO_DE_eMP_13.01.11_002",
+      "header": {
+        "body_offset": 68,
+        "file_size": 103056,
+        "header_size": 56,
+        "magic": "4d4d4d01",
+        "payload_offset_field": 68,
+        "second_gfh": "4d4d4d010c000d0280010700",
+        "tag": "FILE_INFO",
+        "total_size": 103056
+      },
+      "signatures": {
+        "gzip": 47889
+      },
+      "size": 103056
+    },
+    {
+      "blocks_16": 69,
+      "body_entropy": 7.7975,
+      "body_size": 1108,
+      "duplicate_blocks_16": 0,
+      "duplicate_deltas": {},
+      "file": "RM-1111_JUMP_TABLE_AD_EURO_DE_eMP_13.01.11_002",
+      "header": {
+        "body_offset": 68,
+        "file_size": 1176,
+        "header_size": 56,
+        "magic": "4d4d4d01",
+        "payload_offset_field": 68,
+        "second_gfh": "4d4d4d010c000d0282010700",
+        "tag": "FILE_INFO",
+        "total_size": 1176
+      },
+      "signatures": {},
+      "size": 1176
+    },
+    {
+      "blocks_16": 272494,
+      "body_entropy": 7.9998,
+      "body_size": 4359912,
+      "duplicate_blocks_16": 791,
+      "duplicate_deltas": {
+        "12288": 28,
+        "1249280": 53,
+        "1445888": 21,
+        "1449984": 23,
+        "4096": 56,
+        "8192": 178
+      },
+      "file": "RM-1111_LANG_PACK_ROM_AD_eMP_13.01.11_002",
+      "header": {
+        "body_offset": 68,
+        "file_size": 4359980,
+        "header_size": 56,
+        "magic": "4d4d4d01",
+        "payload_offset_field": 68,
+        "second_gfh": "4d4d4d010c000d0281010700",
+        "tag": "FILE_INFO",
+        "total_size": 4359980
+      },
+      "signatures": {
+        "gzip": 44021,
+        "lzma_alone": 3288300
+      },
+      "size": 4359980
+    },
+    {
+      "blocks_16": 94204,
+      "body_entropy": 7.9984,
+      "body_size": 1507264,
+      "duplicate_blocks_16": 3144,
+      "duplicate_deltas": {
+        "126976": 87,
+        "131072": 89,
+        "36864": 97,
+        "4096": 194,
+        "40960": 88,
+        "8192": 86
+      },
+      "file": "RM-1111_ROM_eMP_13.01.11",
+      "header": {
+        "body_offset": 68,
+        "file_size": 1507332,
+        "header_size": 56,
+        "magic": "4d4d4d01",
+        "payload_offset_field": 68,
+        "second_gfh": "4d4d4d010c000d0200010700",
+        "tag": "FILE_INFO",
+        "total_size": 1507332
+      },
+      "signatures": {
+        "bzip2": 801456,
+        "gzip": 167939
+      },
+      "size": 1507332
+    },
+    {
+      "blocks_16": 270543,
+      "body_entropy": 8.0,
+      "body_size": 4328696,
+      "duplicate_blocks_16": 2,
+      "duplicate_deltas": {
+        "3846144": 2
+      },
+      "file": "RM-1111_VIVA_eMP_13.01.11",
+      "header": {
+        "body_offset": 68,
+        "file_size": 4328764,
+        "header_size": 56,
+        "magic": "4d4d4d01",
+        "payload_offset_field": 68,
+        "second_gfh": "4d4d4d010c000d0208010700",
+        "tag": "FILE_INFO",
+        "total_size": 4328764
+      },
+      "signatures": {
+        "gzip": 131236
+      },
+      "size": 4328764
+    }
+  ],
+  "tool": "mcr_fwprobe"
+}
