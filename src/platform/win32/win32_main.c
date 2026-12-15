@@ -71,6 +71,63 @@ static int pop_key(void)
     return key;
 }
 
+/* MRE key events keep their action (DOWN / UP / REPEAT) and MasstelOS key, so
+ * a held arrow key stays down for the guest between timer ticks. */
+#define MRE_KEY_EV_QUEUE 64
+static struct {
+    int action;
+    int key;
+} g_mre_key_ev[MRE_KEY_EV_QUEUE];
+static int g_mre_key_head;
+static int g_mre_key_tail;
+
+static void push_mre_key_ev(int action, int key)
+{
+    const int next = (g_mre_key_head + 1) % MRE_KEY_EV_QUEUE;
+    if (next != g_mre_key_tail) {
+        g_mre_key_ev[g_mre_key_head].action = action;
+        g_mre_key_ev[g_mre_key_head].key = key;
+        g_mre_key_head = next;
+    }
+}
+
+static int pop_mre_key_ev(int *action, int *key)
+{
+    if (g_mre_key_tail == g_mre_key_head) {
+        return 0;
+    }
+    *action = g_mre_key_ev[g_mre_key_tail].action;
+    *key = g_mre_key_ev[g_mre_key_tail].key;
+    g_mre_key_tail = (g_mre_key_tail + 1) % MRE_KEY_EV_QUEUE;
+    return 1;
+}
+
+/* PC virtual key -> MasstelOS key (same map as WM_KEYDOWN already uses). */
+static int vk_to_mos(WPARAM vk)
+{
+    switch (vk) {
+    case VK_UP:     return MOS_KEY_UP;
+    case VK_DOWN:   return MOS_KEY_DOWN;
+    case VK_LEFT:   return MOS_KEY_LEFT;
+    case VK_RIGHT:  return MOS_KEY_RIGHT;
+    case VK_RETURN: return MOS_KEY_OK;
+    case VK_SPACE:  return MOS_KEY_OK;
+    case VK_BACK:   return MOS_KEY_BACK;
+    case VK_ESCAPE: return MOS_KEY_BACK;
+    case VK_F1:     return MOS_KEY_SOFT_LEFT;
+    case VK_F2:     return MOS_KEY_SOFT_RIGHT;
+    case VK_MULTIPLY: return MOS_KEY_STAR;
+    default: break;
+    }
+    if (vk >= '0' && vk <= '9') {
+        return MOS_KEY_0 + (int)(vk - '0');
+    }
+    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) {
+        return MOS_KEY_0 + (int)(vk - VK_NUMPAD0);
+    }
+    return 0;
+}
+
 static void draw_window(HDC dc)
 {
     RECT client;
@@ -166,6 +223,21 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case VK_F1:     push_key(MOS_KEY_SOFT_LEFT); break;
         case VK_F2:     push_key(MOS_KEY_SOFT_RIGHT); break;
         default: break;
+        }
+        {
+            const int mkey = vk_to_mos(wp);
+            if (mkey != 0) {
+                const int repeat = (lp & 0x40000000) != 0;
+                push_mre_key_ev(repeat ? MRE_KEY_REPEAT : MRE_KEY_DOWN, mkey);
+            }
+        }
+        return 0;
+    case WM_KEYUP:
+        {
+            const int mkey = vk_to_mos(wp);
+            if (mkey != 0) {
+                push_mre_key_ev(MRE_KEY_UP, mkey);
+            }
         }
         return 0;
     case WM_CHAR:
@@ -503,12 +575,60 @@ static int run_vxp(const char *path, u32 budget)
                     (unsigned)g_mre.api.imports[i].calls);
         }
     }
-    /* Show what the app drew, then keep the window up until it is closed. */
-    memcpy(g_pixels, mre_runtime_screen(&g_mre), sizeof(g_pixels));
-    present();
-    while (!g_quit) {
-        pump();
-        Sleep(10);
+    /* Start the app the way the MRE kernel does, then drive it. */
+    {
+        const u32 budget2 = 2000000u;
+        u32 t0;
+        u32 last_pixels = 0;
+        u32 last_fired = 0;
+        int keys = 0;
+
+        st = mre_runtime_deliver(&g_mre, MRE_SYSEVT_APP_START, 0, budget2);
+        fprintf(stderr, "mre: app start pixels=%u timers=%u\n", (unsigned)mre_runtime_pixels_written(&g_mre), (unsigned)g_mre.timer.created);
+        t0 = GetTickCount();
+        while (!g_quit) {
+            int key;
+
+            pump();
+            {
+                int action, mos_key;
+                while (pop_mre_key_ev(&action, &mos_key)) {
+                    const int mkey = mre_key_from_mos(mos_key);
+                    mcr_status kst;
+                    if (mkey == 0) {
+                        continue;
+                    }
+                    kst = mre_runtime_key(&g_mre, (u32)action, mkey, budget2);
+                    if (kst != MCR_OK) {
+                        fprintf(stderr, "mre: key %d action %d stopped (%d): %s\n",
+                                mkey, action, (int)kst, mre_runtime_reason(&g_mre));
+                        break;
+                    }
+                    keys++;
+                }
+            }
+            st = mre_runtime_tick(&g_mre, GetTickCount() - t0, budget2);
+            if (g_mre.timer.fired != last_fired) {
+                if (last_fired == 0) {
+                    fprintf(stderr, "mre: first tick at %u ms fired=%u\n",
+                            (unsigned)(GetTickCount() - t0), (unsigned)g_mre.timer.fired);
+                }
+                last_fired = g_mre.timer.fired;
+            }
+            if (st != MCR_OK) {
+                fprintf(stderr, "mre: tick stopped (%d): %s\n", (int)st, mre_runtime_reason(&g_mre));
+                break;
+            }
+            if (mre_runtime_pixels_written(&g_mre) != last_pixels) {
+                last_pixels = mre_runtime_pixels_written(&g_mre);
+                memcpy(g_pixels, mre_runtime_screen(&g_mre), sizeof(g_pixels));
+                present();
+            }
+            Sleep(10);
+        }
+        fprintf(stderr, "mre: loop ended after %u ms keys=%u fired=%u pixels=%u\n",
+                (unsigned)(GetTickCount() - t0), (unsigned)keys,
+                (unsigned)g_mre.timer.fired, (unsigned)mre_runtime_pixels_written(&g_mre));
     }
     free(file);
     return 0;

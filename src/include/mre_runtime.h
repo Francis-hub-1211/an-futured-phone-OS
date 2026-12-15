@@ -47,6 +47,10 @@
 #define MRE_HEAP_BASE     0x04000000u
 #define MRE_STUB_PAGE     0x00200000u
 #define MRE_IDLE_ADDR     0x002F0000u
+/* The RGB565 screen is mapped into guest memory so the guest can draw through
+ * vm_graphic_get_layer_buffer(0) / vm_graphic_blt, as it does on the phone. */
+#define MRE_FB_BASE       0x03000000u
+#define MRE_MAX_CANVASES  4
 
 #define MRE_IMAGE_MAX     (512u * 1024u)
 #define MRE_CONTEXT_SZ    0x1000u
@@ -126,12 +130,32 @@ typedef struct {
 } mre_mem_state;
 
 typedef struct {
+    u32 handle;           /* 1-based id the guest sees                     */
+    u32 buf;              /* guest address of the RGB565 pixels            */
+    u32 prop;             /* guest address of the frame_prop structure     */
+    u32 w, h;
+} mre_canvas;
+
+typedef struct {
     u16 *screen;          /* points into the backing block, NULL when empty */
     int clip_x0, clip_y0, clip_x1, clip_y1;
     u16 color;
     u32 pixels_written;
     u32 fills;
     u32 rects;
+    u32 images;          /* images decoded and blitted                     */
+    u32 images_refused;  /* images this decoder cannot read (named error)  */
+    u32 last_image_w;
+    u32 last_image_h;
+    u32 last_image_ctype;
+    u32 last_image_depth;
+    u32 last_image_drawn;   /* pixels that reached the screen */
+    u32 texts;              /* text runs drawn */
+    u32 font_id;            /* last font id the guest asked for */
+    u32 blts;               /* vm_graphic_blt calls that copied pixels */
+    u32 canvas_count;
+    u32 next_canvas_handle;
+    mre_canvas canvas[MRE_MAX_CANVASES];
 } mre_gfx_state;
 
 typedef struct {
@@ -140,13 +164,17 @@ typedef struct {
     u32 pen_cb;
     u32 registrations;
     u32 unknown_registrations;
+    u32 delivered;        /* callbacks entered (sysevt + key + pen)      */
+    u32 faults;           /* callback addresses the interpreter refused  */
 } mre_event_state;
 
 typedef struct {
     u32 interval_ms[MRE_MAX_TIMERS];
     u32 callback[MRE_MAX_TIMERS];
+    u32 due_ms[MRE_MAX_TIMERS];
     u32 created;
     u32 refused;
+    u32 fired;
 } mre_timer_state;
 
 typedef struct {
@@ -188,11 +216,15 @@ typedef struct {
     mre_res_state res;
     mre_input_state in;
 
+    u32 img_scratch;       /* guest heap block reused by the PNG decoder */
+    u32 img_scratch_bytes;
+
     u32 svc_unknown;
     u32 last_unknown_imm;
     u32 last_unknown_pc;
     u32 semihost_exit;
     u32 stop_pc;
+    u32 now_ms;            /* last clock the host passed to mre_runtime_tick */
 
     u8 ready;
     u8 stub_returns_invented;
@@ -225,6 +257,30 @@ const u16 *mre_runtime_screen(const mre_runtime *rt);
 u32 mre_runtime_pixels_written(const mre_runtime *rt);
 const mcr_container *mre_runtime_container(const mre_runtime *rt);
 void mre_runtime_set_log(mre_runtime *rt, mre_log_fn fn, void *user);
+
+/* Event delivery. The host loop drives these after the app parks.
+ * The numbers are read from the app's own switch tables (mre_event.c), and
+ * docs/mcr/MRE_API_MATRIX.md labels them INFERRED. */
+#define MRE_SYSEVT_APP_START  2u
+#define MRE_SYSEVT_APP_PAUSE  3u
+#define MRE_SYSEVT_APP_RESUME 4u
+#define MRE_SYSEVT_APP_EXIT   6u
+/* vmio.h: VM_KEY_EVENT_UP=1, DOWN=2, LONG_PRESS=3, REPEAT=4. */
+#define MRE_KEY_UP            1u
+#define MRE_KEY_DOWN          2u
+#define MRE_KEY_LONG_PRESS    3u
+#define MRE_KEY_REPEAT        4u
+/* vmio.h key codes: UP -1, DOWN -2, LEFT -3, RIGHT -4, OK -5,
+ * LEFT_SOFTKEY -6, RIGHT_SOFTKEY -7, CLEAR -8, BACK -9, digits ASCII spelling,
+ * POUND 35, STAR 42. */
+#define MRE_PEN_DOWN          1u
+#define MRE_PEN_MOVE          2u
+
+mcr_status mre_runtime_deliver(mre_runtime *rt, u32 event, u32 param, u32 budget);
+mcr_status mre_runtime_key(mre_runtime *rt, u32 action, int key, u32 budget);
+mcr_status mre_runtime_pen(mre_runtime *rt, u32 action, int x, int y, u32 budget);
+mcr_status mre_runtime_tick(mre_runtime *rt, u32 now_ms, u32 budget);
+int mre_key_from_mos(int key);
 
 /* The registry, row by row. Count first, then index 0 .. count-1. */
 u16 mre_api_registry_count(void);

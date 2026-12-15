@@ -923,15 +923,29 @@ static void test_mre_runtime(void)
     rt.gfx.screen = (u16 *)(void *)g_backing;
     mre_gfx_reset(&rt);
     rt.gfx.color = 0x1234;
-    mre_gfx_set_clip(&rt, 0, 0, MRE_SCREEN_W, MRE_SCREEN_H);
+    /* vm_graphic_set_clip takes two inclusive corners (vmgraph.h). */
+    mre_gfx_set_clip(&rt, 0, 0, MRE_SCREEN_W - 1, MRE_SCREEN_H - 1);
     mre_gfx_fill_rect(&rt, 10, 20, 4, 3);
     CHECK_EQ(rt.gfx.pixels_written, 12);
     CHECK_EQ(rt.gfx.screen[20 * MRE_SCREEN_W + 10], 0x1234);
     mre_gfx_fill_rect(&rt, -5, -5, 4, 4);
     CHECK_EQ(rt.gfx.pixels_written, 12);
-    mre_gfx_set_clip(&rt, 30, 30, 2, 2);
+    mre_gfx_set_clip(&rt, 30, 30, 31, 31);    /* corners 30..31 = 2x2 */
     mre_gfx_fill_rect(&rt, 25, 25, 20, 20);   /* 2x2 left inside the clip */
     CHECK_EQ(rt.gfx.pixels_written, 16);
+    /* colour struct: the 888 word wins over the 565 word (vmgraph.h) */
+    {
+        const u8 raw[8] = { 0xFF, 0xFF, 0, 0, 0x58, 0xCE, 0xFF, 0xFF };
+        mre_gfx_set_color(&rt, raw);
+        CHECK_EQ(rt.gfx.color, (u16)(((255u >> 3) << 11) |
+                                     ((206u >> 2) << 5) | (88u >> 3)));
+    }
+    /* key mapping uses the vmio.h codes */
+    CHECK_EQ(mre_key_from_mos(MOS_KEY_OK), -5);
+    CHECK_EQ(mre_key_from_mos(MOS_KEY_UP), -1);
+    CHECK_EQ(mre_key_from_mos(MOS_KEY_DOWN), -2);
+    CHECK_EQ(mre_key_from_mos(MOS_KEY_LEFT), -3);
+    CHECK_EQ(mre_key_from_mos(MOS_KEY_RIGHT), -4);
 
     /* guest heap: 8-byte aligned, bounded, counts refusals */
     mre_mem_reset(&rt);

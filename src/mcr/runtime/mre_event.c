@@ -1,14 +1,24 @@
 /* MasstelOS - MRE event subsystem.
  *
- * What is real: the three callback registrations the guest makes (system event,
- * keyboard, pen) are recorded, and the addresses are kept so a later event
- * pump can call them.
+ * What is verified from the guest code (Tank City, RO offset 0x193bc):
+ *   sysevt   void cb(VMINT event, VMINT param)
+ *            event 2 = app start, 3 = pause, 4 = resume, 6 = exit
+ *   keyboard void cb(VMINT event, VMINT key)
+ *            vmio.h: event 1 = key up, 2 = key down, 3 = long press,
+ *            4 = repeat
+ *   pen      void cb(VMINT event, VMINT x, VMINT y)
+ *            event 1 = pen down, 2 = pen move
+ * The app's own switch statements are the evidence; the event numbers are
+ * read from its jump tables, not guessed.
  *
- * What is not: the event *dispatch* itself. Calling a guest callback needs a
- * verified argument set per event type, and no header that states it was found.
- * Firing a callback with invented arguments would corrupt guest state, so
- * mre_event_deliver() is not implemented here on purpose; the registry and the
- * queue are, and docs/mcr/MRE_API_MATRIX.md records the gap.
+ * vmio.h key codes: UP=-1, DOWN=-2, LEFT=-3, RIGHT=-4, OK=-5,
+ * SOFT_LEFT=-6, SOFT_RIGHT=-7, CLEAR=-8, BACK=-9, digits '0'..'9',
+ * POUND=35, STAR=42.
+ *
+ * A callback is entered the way the MRE kernel enters it: its own stack frame
+ * with LR pointing at the idle trap, so the return parks the guest and the run
+ * loop stops. Registers of the parked context are saved and put back, so the
+ * app's own state (r9 = data base) survives the call.
  */
 #include "mre_internal.h"
 
@@ -22,6 +32,8 @@ void mre_event_reset(mre_runtime *rt)
     rt->ev.pen_cb = 0;
     rt->ev.registrations = 0;
     rt->ev.unknown_registrations = 0;
+    rt->ev.delivered = 0;
+    rt->ev.faults = 0;
 }
 
 void mre_event_register(mre_runtime *rt, const char *name, u32 cb)
@@ -39,4 +51,50 @@ void mre_event_register(mre_runtime *rt, const char *name, u32 cb)
     } else {
         rt->ev.unknown_registrations++;
     }
+}
+
+mcr_status mre_event_call(mre_runtime *rt, u32 addr, u32 a0, u32 a1, u32 a2,
+                          u32 budget)
+{
+    mcr_arm saved;
+    mcr_arm_status st;
+    u32 sp;
+
+    if (rt == MOS_NULL) {
+        return MCR_ERR_ARG;
+    }
+    if (addr == 0) {
+        return MCR_ERR_STATE;
+    }
+    if ((addr & 1u) != 0) {
+        /* Thumb callbacks are real in MRE, but this interpreter is A32 only.
+         * Record it and stop with a named error instead of jumping blind. */
+        rt->last_unknown_pc = addr;
+        rt->ev.faults++;
+        return MCR_ERR_UNSUPPORTED;
+    }
+
+    saved = rt->cpu;
+    sp = MRE_STACK_BASE + MRE_STACK_SZ - 8;
+    rt->cpu.r[0] = a0;
+    rt->cpu.r[1] = a1;
+    rt->cpu.r[2] = a2;
+    rt->cpu.r[3] = 0;
+    rt->cpu.r[12] = 0;
+    rt->cpu.r[13] = sp;
+    rt->cpu.r[14] = MRE_IDLE_ADDR;
+    rt->cpu.r[15] = addr;
+    mcr_arm_write_u32(&rt->cpu, sp, 0);
+    mcr_arm_write_u32(&rt->cpu, sp + 4, MRE_IDLE_ADDR);
+
+    st = mcr_arm_run(&rt->cpu, budget, MRE_IDLE_ADDR);
+    rt->cpu = saved;
+
+    rt->ev.delivered++;
+    if (st == MCR_ARM_OK || st == MCR_ARM_ERR_LIMIT) {
+        return MCR_OK;
+    }
+    rt->ev.faults++;
+    mre_lifecycle_set(rt, MRE_STATE_FAULT, mcr_arm_status_name((int)st));
+    return MCR_ERR_CRASH;
 }

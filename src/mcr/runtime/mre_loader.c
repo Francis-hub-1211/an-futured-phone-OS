@@ -86,7 +86,8 @@ mcr_status mre_loader_setup(mre_runtime *rt, const u8 *file, u32 size,
         mcr_arm_map(&rt->cpu, MRE_DATA_BASE, MRE_DATA_SZ, rt->data, 1, 0) != MCR_ARM_OK ||
         mcr_arm_map(&rt->cpu, MRE_STACK_BASE, MRE_STACK_SZ, rt->stack, 1, 0) != MCR_ARM_OK ||
         mcr_arm_map(&rt->cpu, MRE_HEAP_BASE, MRE_HEAP_SZ, rt->heap, 1, 0) != MCR_ARM_OK ||
-        mcr_arm_map(&rt->cpu, MRE_STUB_PAGE, MRE_STUB_SZ, rt->stubs, 1, 1) != MCR_ARM_OK) {
+        mcr_arm_map(&rt->cpu, MRE_STUB_PAGE, MRE_STUB_SZ, rt->stubs, 1, 1) != MCR_ARM_OK ||
+        mcr_arm_map(&rt->cpu, MRE_FB_BASE, MRE_SCREEN_BYTES, (u8 *)(void *)rt->gfx.screen, 1, 0) != MCR_ARM_OK) {
         load_reason(rt, "guest regions refused");
         return MCR_ERR_NO_MEM;
     }

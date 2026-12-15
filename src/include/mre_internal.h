@@ -20,9 +20,28 @@ void mre_mem_reset(mre_runtime *rt);
 /* mre_gfx.c: drawing into the runtime's own screen buffer. */
 void mre_gfx_reset(mre_runtime *rt);
 void mre_gfx_set_color(mre_runtime *rt, const u8 *raw8);
-void mre_gfx_set_clip(mre_runtime *rt, int x, int y, int w, int h);
+void mre_gfx_set_clip(mre_runtime *rt, int x1, int y1, int x2, int y2);
 void mre_gfx_fill_rect(mre_runtime *rt, int x, int y, int w, int h);
 void mre_gfx_rect(mre_runtime *rt, int x, int y, int w, int h);
+void mre_gfx_put_pixel(mre_runtime *rt, int x, int y, u8 r, u8 g, u8 b, u8 a);
+u32 mre_gfx_get_layer_buffer(mre_runtime *rt, u32 handle);
+u32 mre_gfx_add_canvas(mre_runtime *rt, u32 buf, u32 prop, u32 w, u32 h);
+mre_canvas *mre_gfx_canvas_by_handle(mre_runtime *rt, u32 handle);
+void mre_gfx_release_canvas(mre_runtime *rt, u32 handle);
+void mre_gfx_blt(mre_runtime *rt, u32 dst, int xd, int yd, u32 src, int xs, int ys,
+                 int w, int h);
+
+/* mre_text.c: UTF-16 text with the OS 5x7 font. */
+void mre_text_draw(mre_runtime *rt, u32 addr, u32 len, int x, int y);
+u32 mre_text_measure(mre_runtime *rt, u32 addr);
+u32 mre_text_width(u32 len);
+u32 mre_text_height(void);
+u32 mre_text_baseline(void);
+
+/* mre_img.c: decode a PNG held in guest memory and blit it at (x, y). */
+mcr_status mre_img_draw(mre_runtime *rt, u32 data_addr, u32 len, int x, int y);
+/* mre_img.c: decode a PNG into a new guest RGB565 buffer (canvas pixels). */
+u32 mre_img_load_canvas(mre_runtime *rt, u32 data_addr, u32 len, u32 *w_out, u32 *h_out);
 
 /* mre_res.c: loads one named resource into guest memory. 0 when absent. */
 u32 mre_res_load(mre_runtime *rt, u32 name_addr, u32 size_addr);
@@ -40,6 +59,13 @@ void mre_input_reset(mre_runtime *rt);
 void mre_input_push(mre_runtime *rt, int key);
 u32 mre_input_pending(const mre_runtime *rt);
 int mre_input_pop(mre_runtime *rt);
+
+/* mre_event.c: enter one guest callback with its own stack frame. */
+mcr_status mre_event_call(mre_runtime *rt, u32 addr, u32 a0, u32 a1, u32 a2,
+                          u32 budget);
+
+/* mre_timer.c: call every timer whose due time has passed. */
+mcr_status mre_timer_tick(mre_runtime *rt, u32 now_ms, u32 budget);
 
 /* mre_api.c: name -> trampoline address; dispatch of `svc 0x800000|index`. */
 u32 mre_api_resolve(mre_runtime *rt, const char *name);

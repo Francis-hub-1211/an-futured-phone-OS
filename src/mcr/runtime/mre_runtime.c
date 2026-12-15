@@ -218,6 +218,41 @@ void mre_runtime_set_log(mre_runtime *rt, mre_log_fn fn, void *user)
     rt->api.log_user = user;
 }
 
+/* --------------------------------------------------- event delivery -- */
+
+mcr_status mre_runtime_deliver(mre_runtime *rt, u32 event, u32 param, u32 budget)
+{
+    if (rt == MOS_NULL || !rt->ready) {
+        return MCR_ERR_STATE;
+    }
+    return mre_event_call(rt, rt->ev.sysevt_cb, event, param, 0, budget);
+}
+
+mcr_status mre_runtime_key(mre_runtime *rt, u32 action, int key, u32 budget)
+{
+    if (rt == MOS_NULL || !rt->ready) {
+        return MCR_ERR_STATE;
+    }
+    return mre_event_call(rt, rt->ev.keyboard_cb, action, (u32)key, 0, budget);
+}
+
+mcr_status mre_runtime_pen(mre_runtime *rt, u32 action, int x, int y, u32 budget)
+{
+    if (rt == MOS_NULL || !rt->ready) {
+        return MCR_ERR_STATE;
+    }
+    return mre_event_call(rt, rt->ev.pen_cb, action, (u32)x, (u32)y, budget);
+}
+
+mcr_status mre_runtime_tick(mre_runtime *rt, u32 now_ms, u32 budget)
+{
+    if (rt == MOS_NULL || !rt->ready) {
+        return MCR_ERR_STATE;
+    }
+    rt->now_ms = now_ms;
+    return mre_timer_tick(rt, now_ms, budget);
+}
+
 const char *mre_subsystem_name(int id)
 {
     switch (id) {

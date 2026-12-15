@@ -412,10 +412,12 @@ static int op_single_transfer(mcr_arm *cpu, u32 insn)
             return 0;
         }
         if (rd == 15) {
-            cpu->r[15] = value & ~1u;
-            if (writeback) {
+            /* A post-indexed load always writes back, even when bit 21 is 0:
+             * `ldr pc, [sp], #0x14` is the pop {r0-r3, pc} form ADS emits. */
+            if (!pre || writeback) {
                 cpu->r[rn] = up ? base + offset : base - offset;
             }
+            cpu->r[15] = value & ~1u;
             return 1;
         }
         cpu->r[rd] = byte ? (value & 0xFF) : value;
