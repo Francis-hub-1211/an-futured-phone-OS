@@ -500,7 +500,8 @@ static void test_vm(void)
     mos_vm_init(&vm);
     int native_count = 0;
     extern const mos_native *mos_natives_table(int *out_count);
-    mos_vm_set_natives(&vm, mos_natives_table(&native_count), native_count);
+    const mos_native *natives = mos_natives_table(&native_count);
+    mos_vm_set_natives(&vm, natives, native_count);
     CHECK(mos_vm_add_class(&vm, &cls));
 
     /* Loop: sum of 1..10. */

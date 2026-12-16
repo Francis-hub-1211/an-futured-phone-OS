@@ -66,7 +66,11 @@ int mos_game_run_blob(const u8 *blob, u32 size, mos_fb *fb, char *err, size_t er
 
     mos_vm_init(&vm);
     int native_count = 0;
-    mos_vm_set_natives(&vm, mos_natives_table(&native_count), native_count);
+    /* Two statements on purpose: C leaves argument evaluation order
+     * unspecified, so reading native_count in the same call as the
+     * function that fills it gave 0 under GCC (right-to-left). */
+    const mos_native *natives = mos_natives_table(&native_count);
+    mos_vm_set_natives(&vm, natives, native_count);
     if (!mos_vm_add_class(&vm, &cls)) {
         g_last_vm_error = mos_vm_error_text(vm.error);
         set_err(err, err_cap, g_last_vm_error);

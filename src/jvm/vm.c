@@ -190,8 +190,7 @@ static int resolve_ref(mos_vm *vm, const mos_class *cls, u16 cp_index, const cha
     }
     const mos_cp_entry *ref = &cls->cp[cp_index];
 #ifdef MOS_VM_DEBUG_REFS
-    mos_log("ref[%u] tag=%u a=%u b=%u
-", (unsigned)cp_index, (unsigned)ref->tag,
+    mos_log("ref[%u] tag=%u a=%u b=%u\n", (unsigned)cp_index, (unsigned)ref->tag,
             (unsigned)ref->a, (unsigned)ref->b);
 #endif
     if (ref->tag != MOS_CP_METHODREF && ref->tag != MOS_CP_FIELDREF &&
