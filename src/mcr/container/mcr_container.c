@@ -86,6 +86,7 @@ static void read_resources(const u8 *data, u32 size, mcr_container *c)
     u32 limit = c->res_off + c->res_size;
 
     c->res_count = 0;
+    c->names_used = 0;
     if (limit > size) {
         limit = size;
     }
@@ -108,15 +109,20 @@ static void read_resources(const u8 *data, u32 size, mcr_container *c)
         }
         off = rd32(data + z + 1);
         len = rd32(data + z + 5);
-        if (c->res_count < MCR_PK_MAX_RES) {
+        if (c->res_count < MCR_PK_MAX_RES &&
+            c->names_used + (nlen < MCR_PK_NAME_MAX ? nlen + 1u : MCR_PK_NAME_MAX) <= MCR_PK_NAME_POOL) {
             mcr_pk_res *r = &c->res[c->res_count];
-            copy_name(r->name, data + p, nlen);
+            u32 kept;
+            r->name = c->names_used;
+            copy_name(&c->names[c->names_used], data + p, nlen);
+            kept = nlen < MCR_PK_NAME_MAX - 1u ? nlen : MCR_PK_NAME_MAX - 1u;
             /* offsets are relative to the start of the directory */
             r->offset = c->res_off + off;
             r->size = len;
             if (r->offset > size || len > size - r->offset) {
                 return;         /* bad offset: keep only valid entries */
             }
+            c->names_used = (u16)(c->names_used + kept + 1u);
             c->res_count++;
         } else {
             c->res_truncated = 1;
@@ -269,12 +275,12 @@ const mcr_pk_res *mcr_container_res(const mcr_container *c, const char *name)
         return MOS_NULL;
     }
     for (i = 0; i < c->res_count; i++) {
-        if (str_eq(c->res[i].name, name)) {
+        if (str_eq(&c->names[c->res[i].name], name)) {
             return &c->res[i];
         }
     }
     for (i = 0; i < c->res_count; i++) {
-        if (str_eq_nocase(c->res[i].name, name)) {
+        if (str_eq_nocase(&c->names[c->res[i].name], name)) {
             return &c->res[i];
         }
     }
@@ -287,6 +293,14 @@ const mcr_pk_res *mcr_container_res_at(const mcr_container *c, u16 index)
         return MOS_NULL;
     }
     return &c->res[index];
+}
+
+const char *mcr_container_res_name(const mcr_container *c, const mcr_pk_res *r)
+{
+    if (c == MOS_NULL || r == MOS_NULL || r->name >= MCR_PK_NAME_POOL) {
+        return "";
+    }
+    return &c->names[r->name];
 }
 
 const mcr_pk_tag *mcr_container_tag(const mcr_container *c, u16 id)

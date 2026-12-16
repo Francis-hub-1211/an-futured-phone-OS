@@ -146,7 +146,7 @@ int main(int argc, char **argv)
         for (i = 0; i < c.res_count && i < 6; i++) {
             const mcr_pk_res *r = mcr_container_res_at(&c, i);
             if (r != NULL) {
-                printf("  res %-16s off=0x%x size=%u\n", r->name,
+                printf("  res %-16s off=0x%x size=%u\n", mcr_container_res_name(&c, r),
                        (unsigned)r->offset, (unsigned)r->size);
             }
         }

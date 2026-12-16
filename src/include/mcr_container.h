@@ -38,6 +38,9 @@
 #define MCR_PK_MAX_TAGS  32
 #define MCR_PK_NAME_MAX  40
 #define MCR_PK_END_SIZE  86
+/* Resource names share one pool (each kept up to MCR_PK_NAME_MAX-1 chars).
+ * Most seen: 492 names, about 6 KiB, in Super Magic School. */
+#define MCR_PK_NAME_POOL 12288
 #define MCR_PK_INFO_SIZE 36
 
 /* Tag ids that MCR reads. Others are kept but not interpreted. */
@@ -55,7 +58,7 @@
 #define MCR_TAG_ZIPPED     0x22
 
 typedef struct {
-    char name[MCR_PK_NAME_MAX];
+    u16 name;       /* index of the name in mcr_container.names */
     u32 offset;     /* absolute offset in the file */
     u32 size;
 } mcr_pk_res;
@@ -73,7 +76,7 @@ typedef struct {
     u8 has_end;
     u8 sig_present;     /* at least one non-zero signature byte */
     u8 zipped;          /* tag 0x22 */
-    u8 res_truncated;   /* more resources than MCR_PK_MAX_RES */
+    u8 res_truncated;   /* more resources than MCR_PK_MAX_RES or the pool */
     u8 tag_truncated;
 
     u32 file_size;
@@ -87,7 +90,9 @@ typedef struct {
     u32 end_off;
 
     u16 res_count;
+    u16 names_used;
     mcr_pk_res res[MCR_PK_MAX_RES];
+    char names[MCR_PK_NAME_POOL];
 
     u16 tag_count;
     mcr_pk_tag tag[MCR_PK_MAX_TAGS];
@@ -112,6 +117,8 @@ mcr_status mcr_container_parse(const u8 *data, u32 size, mcr_container *out);
 /* Finds a resource by name (exact, no leading slash). */
 const mcr_pk_res *mcr_container_res(const mcr_container *c, const char *name);
 const mcr_pk_res *mcr_container_res_at(const mcr_container *c, u16 index);
+/* The name of a resource returned by the two calls above. */
+const char *mcr_container_res_name(const mcr_container *c, const mcr_pk_res *r);
 
 const mcr_pk_tag *mcr_container_tag(const mcr_container *c, u16 id);
 /* Reads a u32 tag value from the file. Returns 0 when the tag is absent or

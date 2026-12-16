@@ -50,7 +50,6 @@
 /* The RGB565 screen is mapped into guest memory so the guest can draw through
  * vm_graphic_get_layer_buffer(0) / vm_graphic_blt, as it does on the phone. */
 #define MRE_FB_BASE       0x03000000u
-#define MRE_MAX_CANVASES  128
 /* vmgraph.h MAX_LAYER is 16; the games seen use 1 to 3. */
 #define MRE_MAX_LAYERS    16
 /* vmgraph.h: VM_CANVAS_DATA_OFFSET 32 = signature + frame_prop, pixels after. */
@@ -65,6 +64,10 @@
 /* The VXP tag 0x0F asks for 800 KB in the games measured; Assassin's Creed
  * asks vm_malloc for 2 MiB at once. 4 MiB covers both with room for canvases. */
 #define MRE_HEAP_SZ       (4u * 1024u * 1024u)
+/* The heap is whatever the host's backing block has left after the other
+ * regions (mre_loader.c); these bound it. */
+#define MRE_HEAP_MIN      (512u * 1024u)
+#define MRE_HEAP_LIMIT    (32u * 1024u * 1024u)
 #define MRE_STUB_SZ       0x4000u
 /* RGB565 screen, kept in the backing block so an idle runtime owns no pixels. */
 #define MRE_SCREEN_BYTES  ((u32)MRE_SCREEN_W * MRE_SCREEN_H * 2u)
@@ -117,7 +120,7 @@ typedef struct {
     char name[MRE_NAME_MAX];
     u32 addr;
     u32 calls;
-    u32 last_r0, last_r1, last_r2, last_r3;
+    const void *row;      /* registry row, looked up once when resolved */
 } mre_import;
 
 typedef struct {
@@ -130,12 +133,13 @@ typedef struct {
 } mre_api_state;
 
 /* Guest heap blocks, kept host-side so the guest cannot corrupt them.
- * Blocks tile the heap in address order; free neighbours are merged. */
-#define MRE_MEM_BLOCKS 4096
+ * Blocks tile the heap in address order; free neighbours are merged.
+ * 8 bytes each: sizes are multiples of 8, so bit 0 of size_used is the
+ * "in use" flag. The most seen in 12 games is 652 blocks. */
+#define MRE_MEM_BLOCKS 2048
 typedef struct {
     u32 addr;
-    u32 size;
-    u8 used;
+    u32 size_used;
 } mre_mem_block;
 typedef struct {
     u32 base;
@@ -151,12 +155,13 @@ typedef struct {
 
 /* A canvas lives in guest memory as the SDK lays it out: the handle IS its
  * guest address (vmgraph.h: frame_buffer = hcanvas + signature + frame_prop),
- * frame_prop at +8, RGB565 pixels at +MRE_CANVAS_HDR. */
+ * frame_prop at +8, RGB565 pixels at +MRE_CANVAS_HDR. Everything the runtime
+ * needs (size, transparent colour) is in that header, so there is no canvas
+ * table and no canvas limit: an mre_canvas is only a view read from it. */
 typedef struct {
     u32 base;             /* handle = guest address of the canvas header   */
     u32 w, h;
     s32 trans;            /* transparent RGB565 colour, or MRE_NO_TRANS    */
-    u8 used;
 } mre_canvas;
 
 /* A layer: an RGB565 buffer in guest memory placed at (x, y) on the screen.
@@ -187,9 +192,9 @@ typedef struct {
     u32 texts;              /* text runs drawn */
     u32 font_id;            /* last font id the guest asked for */
     u32 blts;               /* vm_graphic_blt calls that copied pixels */
-    u32 canvas_count;
+    u32 canvas_count;       /* live canvases (statistics) */
     u32 next_canvas_handle;
-    mre_canvas canvas[MRE_MAX_CANVASES];
+    mre_canvas view;        /* last canvas looked up (see mre_canvas) */
     mre_layer layer[MRE_MAX_LAYERS];
     s32 active_layer;
     u32 flushes;            /* vm_graphic_flush_layer calls that reached the display */
@@ -265,6 +270,8 @@ typedef struct {
     u32 file_size;
 
     u32 image_size;
+    u32 image_window;      /* bytes mapped at MRE_IMAGE_BASE for this app */
+    u32 heap_size;         /* bytes mapped at MRE_HEAP_BASE for this app  */
     u32 ro_size, rw_size, zi_size;
 
     u8 *image;
@@ -310,9 +317,10 @@ typedef struct {
     u8 state;                 /* mre_state */
 } mre_runtime;
 
-/* Bytes the caller must provide for one loaded app (all guest regions).
- * Nothing is allocated by the runtime itself: no boot-time cost, and close
- * gives every byte back. */
+/* Bytes a host should give for one app: room for the largest image window
+ * and a 4 MiB heap. Less also works (the heap shrinks; mre_runtime_open says
+ * when it is too little for a given app); more becomes heap. Nothing is
+ * allocated by the runtime itself, and close gives every byte back. */
 u32 mre_runtime_backing_bytes(void);
 
 /* Zeroes the runtime. No memory is claimed and no VXP is read. */

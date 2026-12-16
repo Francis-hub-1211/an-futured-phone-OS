@@ -346,6 +346,21 @@ int main(int argc, char **argv)
            (unsigned)g_rt.gfx.images, (unsigned)g_rt.gfx.images_refused,
            (unsigned)(g_rt.mem.in_use / 1024u), (unsigned)(g_rt.mem.peak / 1024u),
            mre_runtime_reason(&g_rt), mre_runtime_exit_requested(&g_rt) ? " (exit)" : "");
+    {
+        u32 k, files = 0, canv = 0, lay = 0;
+        for (k = 0; k < MRE_FS_FILES; k++) files += g_rt.fs.files[k].used;
+        canv = g_rt.gfx.canvas_count;
+        for (k = 0; k < MRE_MAX_LAYERS; k++) lay += g_rt.gfx.layer[k].used;
+        printf("tables: imports %u/%u, heap blocks %u/%u, canvases %u (no limit), layers %u/%u, "
+               "files %u/%u, resources %u (names %u B), image %u KiB (ro+rw+zi), "
+               "window %u KiB, heap %u KiB\n",
+               (unsigned)g_rt.api.count, (unsigned)MRE_MAX_IMPORTS, (unsigned)g_rt.mem.count,
+               (unsigned)MRE_MEM_BLOCKS, (unsigned)canv,
+               (unsigned)lay, (unsigned)MRE_MAX_LAYERS, (unsigned)files, (unsigned)MRE_FS_FILES,
+               (unsigned)g_rt.container.res_count, (unsigned)g_rt.container.names_used,
+               (unsigned)((g_rt.ro_size + g_rt.rw_size + g_rt.zi_size) / 1024u),
+               (unsigned)(g_rt.image_window / 1024u), (unsigned)(g_rt.heap_size / 1024u));
+    }
     printf("missing:");
     for (i = 0; i < (int)g_rt.api.count; i++) {
         if (!import_answered(g_rt.api.imports[i].name)) {

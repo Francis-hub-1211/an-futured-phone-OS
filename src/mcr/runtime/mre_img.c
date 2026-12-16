@@ -41,7 +41,7 @@ static u8 *scratch(mre_runtime *rt, int which, u32 bytes)
     u32 *addr = which ? &rt->img_scratch2 : &rt->img_scratch;
     u32 *size = which ? &rt->img_scratch2_bytes : &rt->img_scratch_bytes;
     if (*addr != 0 && *size >= bytes) {
-        return (u8 *)(void *)mcr_arm_region_of(&rt->cpu, *addr, bytes);
+        return mcr_arm_region_rw(&rt->cpu, *addr, bytes);
     }
     if (*addr != 0) {
         mre_mem_free(rt, *addr);
@@ -53,7 +53,7 @@ static u8 *scratch(mre_runtime *rt, int which, u32 bytes)
         return MOS_NULL;
     }
     *size = bytes;
-    return (u8 *)(void *)mcr_arm_region_of(&rt->cpu, *addr, bytes);
+    return mcr_arm_region_rw(&rt->cpu, *addr, bytes);
 }
 
 /* ------------------------------------------------------------------- PNG -- */
@@ -199,7 +199,7 @@ static mcr_status png_decode(mre_runtime *rt, const u8 *png, u32 len, img_sink s
         return MCR_ERR_NO_MEM;
     }
     /* raw may have moved z: fetch z again after both are claimed */
-    z = (u8 *)(void *)mcr_arm_region_of(&rt->cpu, rt->img_scratch2, in.idat_total);
+    z = mcr_arm_region_rw(&rt->cpu, rt->img_scratch2, in.idat_total);
     while (pos + 12u <= len) {
         const u32 clen = be32(png + pos);
         const u8 *t = png + pos + 4u;
@@ -684,7 +684,7 @@ u32 mre_img_load_canvas(mre_runtime *rt, u32 addr, u32 len, u32 dw, u32 dh)
     /* creating the canvas may have moved nothing the decoder reads: d is the
      * app's buffer. Fetch the pixel pointer only now. */
     canvas = mre_gfx_canvas_by_handle(rt, cv);
-    c.px = (u16 *)(void *)mcr_arm_region_of(&rt->cpu, cv + MRE_CANVAS_HDR, w * h * 2u);
+    c.px = (u16 *)(void *)mcr_arm_region_rw(&rt->cpu, cv + MRE_CANVAS_HDR, w * h * 2u);
     c.w = w;
     c.key = rt->gfx.key_color;
     c.transparent = 0;
@@ -704,7 +704,7 @@ u32 mre_img_load_canvas(mre_runtime *rt, u32 addr, u32 len, u32 dw, u32 dh)
         const u32 cv2 = mre_gfx_create_canvas(rt, dw, dh);
         mre_canvas *c2 = cv2 ? mre_gfx_canvas_by_handle(rt, cv2) : MOS_NULL;
         const u16 *src = (const u16 *)(const void *)mcr_arm_region_of(&rt->cpu, cv + MRE_CANVAS_HDR, w * h * 2u);
-        u16 *dst = cv2 ? (u16 *)(void *)mcr_arm_region_of(&rt->cpu, cv2 + MRE_CANVAS_HDR, dw * dh * 2u) : MOS_NULL;
+        u16 *dst = cv2 ? (u16 *)(void *)mcr_arm_region_rw(&rt->cpu, cv2 + MRE_CANVAS_HDR, dw * dh * 2u) : MOS_NULL;
         u32 x, y;
         if (c2 == MOS_NULL || src == MOS_NULL || dst == MOS_NULL) {
             return cv;

@@ -1,6 +1,7 @@
 #include <stdarg.h>
 
 #include "mos_platform.h"
+#include "mos_panic.h"
 #include "mos_printf.h"
 #include "mos_string.h"
 

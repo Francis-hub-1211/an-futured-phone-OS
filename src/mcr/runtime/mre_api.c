@@ -111,10 +111,7 @@ u32 mre_api_resolve(mre_runtime *rt, const char *name)
         imp->name[n] = '\0';
         imp->addr = addr;
         imp->calls = 0;
-        imp->last_r0 = 0;
-        imp->last_r1 = 0;
-        imp->last_r2 = 0;
-        imp->last_r3 = 0;
+        imp->row = row_for(imp->name);
         mre_wr32(&code[0], 0xEF000000u | (0x800000u | idx));
         mre_wr32(&code[4], 0xEAFFFFFEu);
         if (!mcr_arm_write_bytes(&rt->cpu, addr, code, 8)) {
@@ -147,12 +144,8 @@ u32 mre_api_dispatch(mre_runtime *rt, u16 index)
 
     imp->calls++;
     rt->api.calls++;
-    imp->last_r0 = a[0];
-    imp->last_r1 = a[1];
-    imp->last_r2 = a[2];
-    imp->last_r3 = a[3];
 
-    row = row_for(imp->name);
+    row = (const mre_row *)imp->row;
     if (mre_strprefix(imp->name, "vm_reg_")) {
         /* Registration shape is the same for every callback: address in r0. */
         mre_event_register(rt, imp->name, a[0]);

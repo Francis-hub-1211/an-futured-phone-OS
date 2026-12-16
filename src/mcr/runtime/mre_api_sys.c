@@ -44,7 +44,7 @@ static u32 h_malloc_stat(mre_runtime *rt, const u32 *a)
     return p;
 }
 
-static u32 h_total_mem(mre_runtime *rt, const u32 *a) { (void)rt; (void)a; return MRE_HEAP_SZ; }
+static u32 h_total_mem(mre_runtime *rt, const u32 *a) { (void)a; return rt->heap_size; }
 
 static u32 h_memcpy(mre_runtime *rt, const u32 *a)
 {

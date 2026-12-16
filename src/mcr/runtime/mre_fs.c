@@ -285,7 +285,7 @@ s32 mre_fs_write(mre_runtime *rt, s32 h, u32 src, u32 size, u32 nwritten_ptr)
     }
     if (hd->pos > f->size) {
         /* a seek past the end leaves a gap of zeros */
-        u8 *gap = (u8 *)(void *)mcr_arm_region_of(&rt->cpu, f->data + f->size, hd->pos - f->size);
+        u8 *gap = mcr_arm_region_rw(&rt->cpu, f->data + f->size, hd->pos - f->size);
         u32 k;
         for (k = 0; gap != MOS_NULL && k < hd->pos - f->size; k++) {
             gap[k] = 0;

@@ -972,7 +972,7 @@ static void test_mre_runtime(void)
         CHECK_EQ(a, MRE_HEAP_BASE);
         CHECK_EQ(b, MRE_HEAP_BASE + 16);
         CHECK_EQ(b & 7u, 0u);
-        CHECK_EQ(mre_mem_alloc(&rt, MRE_HEAP_SZ * 2u), 0);
+        CHECK_EQ(mre_mem_alloc(&rt, MRE_HEAP_LIMIT * 2u), 0);
         CHECK_EQ(rt.mem.failures, 1);
     }
 
@@ -1561,11 +1561,15 @@ static void test_mre_services(void)
     c = mre_mem_realloc(&rt, b, 4096);
     CHECK(c != 0);
     CHECK_EQ(guest32(&rt, c), 0xCAFEBABEu);
-    CHECK_EQ(mre_mem_alloc(&rt, MRE_HEAP_SZ * 2u), 0);
+    CHECK_EQ(mre_mem_alloc(&rt, MRE_HEAP_LIMIT * 2u), 0);
 
     /* canvas: handle is the guest address, pixels at +32, frame_prop at +8 */
     a = mre_gfx_create_canvas(&rt, 5, 4);
-    CHECK(a >= MRE_HEAP_BASE && a < MRE_HEAP_BASE + MRE_HEAP_SZ);
+    CHECK(a >= MRE_HEAP_BASE && a < MRE_HEAP_BASE + rt.heap_size);
+    /* layout fits the app: small image window, the rest of the block is heap */
+    CHECK(rt.image_window < MRE_IMAGE_MAX);
+    CHECK_EQ(rt.image_window % 4096u, 0);
+    CHECK(rt.heap_size >= MRE_HEAP_SZ);
     CHECK_EQ(call_api(&rt, "vm_graphic_get_canvas_buffer", a, 0, 0, 0), a + 32u);
     CHECK_EQ(call_api(&rt, "vm_graphic_get_img_property", a, 0, 0, 0), a + 8u);
     CHECK_EQ(guest16(&rt, a + 8u + 6u), 5);       /* frame_prop.width  */

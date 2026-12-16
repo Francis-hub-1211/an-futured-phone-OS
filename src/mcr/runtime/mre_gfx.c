@@ -30,7 +30,7 @@
 
 static u16 *host_px(mre_runtime *rt, u32 addr, u32 bytes)
 {
-    return (u16 *)(void *)mcr_arm_region_of(&rt->cpu, addr, bytes);
+    return (u16 *)(void *)mcr_arm_region_rw(&rt->cpu, addr, bytes);
 }
 
 void mre_gfx_reset(mre_runtime *rt)
@@ -68,9 +68,6 @@ void mre_gfx_reset(mre_runtime *rt)
     rt->gfx.alpha_layer = 0;
     rt->gfx.active_layer = 0;
     rt->gfx.key_color = 0xF81Fu;       /* magenta, the usual MRE colour key */
-    for (i = 0; i < MRE_MAX_CANVASES; i++) {
-        rt->gfx.canvas[i].used = 0;
-    }
     for (i = 0; i < MRE_MAX_LAYERS; i++) {
         rt->gfx.layer[i].used = 0;
     }
@@ -119,17 +116,50 @@ void mre_gfx_reset_clip(mre_runtime *rt)
 
 /* ---------------------------------------------------------------- canvases -- */
 
+/* Header layout (32 bytes): "FOSCANV1" | struct frame_prop (20 bytes, natural
+ * alignment: flag@0 left@2 top@4 width@6 height@8 delay@10 trans_index@12
+ * trans_color@14 offset@16) | u8 has_trans | 3 spare | pixels. */
+static const u8 k_sig[8] = {'F', 'O', 'S', 'C', 'A', 'N', 'V', '1'};
+
+static int header_at(mre_runtime *rt, u32 base, mre_canvas *out)
+{
+    const u8 *h;
+    u32 i, w, hh;
+    if (base < MRE_HEAP_BASE || mre_mem_size(rt, base) < MRE_CANVAS_HDR) {
+        return 0;                       /* not the start of a live heap block */
+    }
+    h = mcr_arm_region_of(&rt->cpu, base, MRE_CANVAS_HDR);
+    if (h == MOS_NULL) {
+        return 0;
+    }
+    for (i = 0; i < 8u; i++) {
+        if (h[i] != k_sig[i]) {
+            return 0;
+        }
+    }
+    w = (u32)h[8 + 6] | ((u32)h[8 + 7] << 8);
+    hh = (u32)h[8 + 8] | ((u32)h[8 + 9] << 8);
+    if (w == 0 || hh == 0 || MRE_CANVAS_HDR + w * hh * 2u > mre_mem_size(rt, base)) {
+        return 0;                       /* header overwritten by the guest */
+    }
+    out->base = base;
+    out->w = w;
+    out->h = hh;
+    out->trans = h[28] ? (s32)((u32)h[8 + 14] | ((u32)h[8 + 15] << 8)) : MRE_NO_TRANS;
+    return 1;
+}
+
+/* A handle, or the address of a canvas's pixels (what get_canvas_buffer gave). */
 static mre_canvas *canvas_find(mre_runtime *rt, u32 addr)
 {
-    u32 i;
     if (addr == 0) {
         return MOS_NULL;
     }
-    for (i = 0; i < MRE_MAX_CANVASES; i++) {
-        mre_canvas *c = &rt->gfx.canvas[i];
-        if (c->used && (c->base == addr || c->base + MRE_CANVAS_HDR == addr)) {
-            return c;
-        }
+    if (header_at(rt, addr, &rt->gfx.view)) {
+        return &rt->gfx.view;
+    }
+    if (addr >= MRE_CANVAS_HDR && header_at(rt, addr - MRE_CANVAS_HDR, &rt->gfx.view)) {
+        return &rt->gfx.view;
     }
     return MOS_NULL;
 }
@@ -139,73 +169,56 @@ mre_canvas *mre_gfx_canvas_by_handle(mre_runtime *rt, u32 handle)
     return rt == MOS_NULL ? MOS_NULL : canvas_find(rt, handle);
 }
 
-static void write_prop(mre_runtime *rt, const mre_canvas *c)
+static void write_header(mre_runtime *rt, u32 base, u32 w, u32 h, s32 trans)
 {
-    u8 fp[20];
+    u8 hd[MRE_CANVAS_HDR];
     u32 i;
-    const u32 bytes = c->w * c->h * 2u;
-    const u16 trans = c->trans == MRE_NO_TRANS ? 0u : (u16)c->trans;
-    for (i = 0; i < 20u; i++) {
-        fp[i] = 0;
+    const u16 t = trans == MRE_NO_TRANS ? 0u : (u16)trans;
+    for (i = 0; i < MRE_CANVAS_HDR; i++) {
+        hd[i] = i < 8u ? k_sig[i] : 0;
     }
-    /* struct frame_prop with natural alignment: flag@0 left@2 top@4 width@6
-     * height@8 delay@10 trans_index@12 trans_color@14 offset@16. */
-    fp[0] = 1;
-    fp[6] = (u8)(c->w & 0xFF); fp[7] = (u8)((c->w >> 8) & 0xFF);
-    fp[8] = (u8)(c->h & 0xFF); fp[9] = (u8)((c->h >> 8) & 0xFF);
-    fp[14] = (u8)(trans & 0xFF); fp[15] = (u8)(trans >> 8);
-    mre_wr32(&fp[16], bytes);
-    mcr_arm_write_bytes(&rt->cpu, c->base + MRE_CANVAS_PROP, fp, 20u);
+    hd[8 + 0] = 1;                                  /* frame beginning */
+    hd[8 + 6] = (u8)(w & 0xFF); hd[8 + 7] = (u8)((w >> 8) & 0xFF);
+    hd[8 + 8] = (u8)(h & 0xFF); hd[8 + 9] = (u8)((h >> 8) & 0xFF);
+    hd[8 + 14] = (u8)(t & 0xFF); hd[8 + 15] = (u8)(t >> 8);
+    mre_wr32(&hd[8 + 16], w * h * 2u);
+    hd[28] = trans == MRE_NO_TRANS ? 0u : 1u;
+    mcr_arm_write_bytes(&rt->cpu, base, hd, MRE_CANVAS_HDR);
 }
 
 /* New canvas of w x h; returns its handle (guest address) or 0. */
 u32 mre_gfx_create_canvas(mre_runtime *rt, u32 w, u32 h)
 {
-    u32 i;
     u32 base;
     if (rt == MOS_NULL || w == 0 || h == 0 || w > 2048u || h > 2048u) {
-        return 0;
-    }
-    for (i = 0; i < MRE_MAX_CANVASES; i++) {
-        if (!rt->gfx.canvas[i].used) {
-            break;
-        }
-    }
-    if (i == MRE_MAX_CANVASES) {
         return 0;
     }
     base = mre_mem_alloc(rt, MRE_CANVAS_HDR + w * h * 2u);
     if (base == 0) {
         return 0;
     }
-    {
-        static const u8 sig[8] = {'F', 'O', 'S', 'C', 'A', 'N', 'V', '1'};
-        mcr_arm_write_bytes(&rt->cpu, base, sig, 8u);
-    }
-    rt->gfx.canvas[i].used = 1;
-    rt->gfx.canvas[i].base = base;
-    rt->gfx.canvas[i].w = w;
-    rt->gfx.canvas[i].h = h;
-    rt->gfx.canvas[i].trans = MRE_NO_TRANS;
+    write_header(rt, base, w, h, MRE_NO_TRANS);
     rt->gfx.canvas_count++;
-    write_prop(rt, &rt->gfx.canvas[i]);
     return base;
 }
 
 void mre_gfx_canvas_set_trans(mre_runtime *rt, mre_canvas *c, s32 trans)
 {
     c->trans = trans < 0 ? MRE_NO_TRANS : (s32)(trans & 0xFFFF);
-    write_prop(rt, c);
+    write_header(rt, c->base, c->w, c->h, c->trans);
 }
 
 void mre_gfx_release_canvas(mre_runtime *rt, u32 handle)
 {
     mre_canvas *c = canvas_find(rt, handle);
-    if (c == MOS_NULL) {
+    if (c == MOS_NULL || c->base != handle) {
         return;
     }
+    {
+        const u8 zero[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        mcr_arm_write_bytes(&rt->cpu, c->base, zero, 8);   /* stale handle stops matching */
+    }
     mre_mem_free(rt, c->base);
-    c->used = 0;
     if (rt->gfx.canvas_count > 0) {
         rt->gfx.canvas_count--;
     }
@@ -682,6 +695,46 @@ void mre_gfx_blit(mre_runtime *rt, const mre_surf *dst, int xd, int yd,
     ow = (transform == 90 || transform == 270) ? h : w;
     oh = (transform == 90 || transform == 270) ? w : h;
     bounds(rt, dst, &x0, &y0, &x1, &y1);
+    if (transform == 0 && alpha == 255u) {
+        /* Plain copy, the common case (sprites, layer flushes): clip the
+         * rectangle once, then copy rows, skipping the transparent colour. */
+        int cx0 = xd, cy0 = yd, cx1 = xd + w, cy1 = yd + h;
+        int row;
+        if (cx0 < x0) cx0 = x0;
+        if (cy0 < y0) cy0 = y0;
+        if (cx1 > x1) cx1 = x1;
+        if (cy1 > y1) cy1 = y1;
+        /* keep the source inside its surface */
+        if (xs + (cx0 - xd) < 0) cx0 = xd - xs;
+        if (ys + (cy0 - yd) < 0) cy0 = yd - ys;
+        if (xs + (cx1 - xd) > src->w) cx1 = xd + src->w - xs;
+        if (ys + (cy1 - yd) > src->h) cy1 = yd + src->h - ys;
+        if (cx0 >= cx1 || cy0 >= cy1) {
+            rt->gfx.blts++;
+            return;
+        }
+        for (row = cy0; row < cy1; row++) {
+            const u16 *sp = &src->px[(ys + row - yd) * src->w + xs + (cx0 - xd)];
+            u16 *dp = &dst->px[row * dst->w + cx0];
+            int k;
+            const int len = cx1 - cx0;
+            if (src->trans == MRE_NO_TRANS) {
+                for (k = 0; k < len; k++) {
+                    dp[k] = sp[k];
+                }
+            } else {
+                const u16 t = (u16)src->trans;
+                for (k = 0; k < len; k++) {
+                    if (sp[k] != t) {
+                        dp[k] = sp[k];
+                    }
+                }
+            }
+        }
+        rt->gfx.blts++;
+        touched(rt, dst, (u32)(cx1 - cx0) * (u32)(cy1 - cy0));
+        return;
+    }
     for (oy = 0; oy < oh; oy++) {
         const int ty = yd + oy;
         if (ty < y0 || ty >= y1) {

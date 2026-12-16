@@ -83,12 +83,20 @@ struct mcr_arm {
     void *svc_user;
     mcr_arm_trace_fn trace;
     void *trace_user;
+    /* Lookup caches (not state): the region of the last data access, and the
+     * executable span the PC was last fetched from. Both are reset by
+     * mcr_arm_reset/mcr_arm_map. */
+    u8 hint;
+    u32 code_lo, code_hi;
+    const u8 *code_host;
 };
 
 void mcr_arm_reset(mcr_arm *cpu);
 mcr_arm_status mcr_arm_map(mcr_arm *cpu, u32 base, u32 size, u8 *bytes,
                            int writable, int executable);
 const u8 *mcr_arm_region_of(const mcr_arm *cpu, u32 addr, u32 size);
+/* Same, but only a writable region, and a pointer the host may write through. */
+u8 *mcr_arm_region_rw(mcr_arm *cpu, u32 addr, u32 size);
 
 /* Byte/size access through the region table. Return 1 on success. */
 int mcr_arm_read_bytes(const mcr_arm *cpu, u32 addr, void *dst, u32 size);

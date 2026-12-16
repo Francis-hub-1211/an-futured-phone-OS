@@ -78,3 +78,48 @@ Mức: HOST TESTED = chạy trên host và xem ảnh chụp. Chưa game nào GAM
 4. Font: chữ dùng font 5x7 của OS, không phải font máy; Star Zuma thiếu chữ trên nút.
 5. Mạng (`vm_asyn_http_req`): Real Football cần.
 6. Kiểm tra lại Tank City với thứ tự sự kiện mới, trên `mosemu.exe` và `mredbg3`.
+
+## RAM and speed pass (no feature removed)
+
+Measured on the host (gcc -O2, x86-64). Levels: BUILD PASSED, UNIT TESTED,
+HOST TESTED. Nothing here is DEVICE VERIFIED.
+
+| What | Before | After |
+|---|---|---|
+| `mre_runtime` (host state per app) | 127,320 B | 65,416 B |
+| container (resource table) | 49,704 B | 25,128 B |
+| heap block table | 49,184 B | 16,416 B |
+| gfx state (canvas table) | 3,176 B | 632 B |
+| canvases per app | 128 max | no limit |
+| image window | 512 KiB fixed | RO+RW+ZI + 16 KiB (112–280 KiB seen) |
+
+- Canvases keep their size and transparent colour in their own guest header
+  ("FOSCANV1" + SDK frame_prop). There is no canvas table any more, so the
+  number of canvases is limited only by the heap. Skateboard creates 321
+  canvases: it used to crash at entry, it now reaches its "connected to the
+  internet" screen.
+- Heap blocks are 8 bytes (the in-use flag is bit 0 of the size); 2048 of
+  them. The most seen is 995 (Skateboard).
+- Resource names share one 12 KiB pool (Super Magic School: 492 names,
+  4,540 B). `mcr_container_res_name()` returns a name.
+- The image window is sized to the app; every other byte of the host's
+  backing block becomes heap (`rt->heap_size`, returned by
+  `vm_get_total_mem`). A host may now give less than
+  `mre_runtime_backing_bytes()`; `mre_runtime_open` refuses a block with less
+  than 512 KiB of heap left.
+- Removed the per-import copies of the last four arguments (written, never
+  read).
+- Speed: import rows are looked up once at resolve time; the CPU caches the
+  last memory region and the code span; AL conditions skip the condition
+  check; plain canvas-to-canvas blits copy whole rows.
+
+Check: every one of the 12 packed games gives the same five screenshots,
+pixel for pixel, as before this pass (Skateboard excepted, see above). ASan
+and UBSan are clean on mcrtest and all 16 files.
+
+| Game, 20 s of game time | Before | After |
+|---|---|---|
+| Super Mario | 0.121 s | 0.038 s |
+| Super Magic School | 3.17 s | 2.43 s |
+| Runaway Car | 0.46 s | 0.22 s |
+| Need for Speed | 0.22 s | 0.16 s |

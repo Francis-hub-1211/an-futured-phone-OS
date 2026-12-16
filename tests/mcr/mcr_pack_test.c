@@ -109,6 +109,8 @@ static void test_container(void)
     ck(r != MOS_NULL, "resource 1.dat found");
     if (r != MOS_NULL) {
         ck(r->size == 12, "1.dat size");
+        ck(mcr_container_res_name(&c, r)[0] == '1' &&
+           mcr_container_res_name(&c, r)[1] == '.', "1.dat name from the pool");
         ck(r->offset + r->size <= (u32)zf_pack_len, "1.dat inside the file");
         ck(zf_pack[r->offset] == 0x89 && zf_pack[r->offset + 1] == 'P',
            "1.dat starts with a PNG signature");

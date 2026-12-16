@@ -13,13 +13,20 @@
  */
 #include "mre_internal.h"
 
+#define USED(b)   (((b)->size_used & 1u) != 0)
+#define SIZE(b)   ((b)->size_used & ~7u)
+#define SET(b, size, used) ((b)->size_used = (size) | ((used) ? 1u : 0u))
+
 void mre_mem_reset(mre_runtime *rt)
 {
     if (rt == MOS_NULL) {
         return;
     }
+    if (rt->heap_size == 0) {
+        rt->heap_size = MRE_HEAP_SZ;    /* a runtime that was never opened */
+    }
     rt->mem.base = MRE_HEAP_BASE;
-    rt->mem.limit = MRE_HEAP_BASE + MRE_HEAP_SZ;
+    rt->mem.limit = MRE_HEAP_BASE + rt->heap_size;
     rt->mem.ptr = MRE_HEAP_BASE;
     rt->mem.allocations = 0;
     rt->mem.failures = 0;
@@ -27,13 +34,12 @@ void mre_mem_reset(mre_runtime *rt)
     rt->mem.peak = 0;
     rt->mem.count = 1;
     rt->mem.blocks[0].addr = MRE_HEAP_BASE;
-    rt->mem.blocks[0].size = MRE_HEAP_SZ;
-    rt->mem.blocks[0].used = 0;
+    SET(&rt->mem.blocks[0], rt->heap_size & ~7u, 0);
 }
 
 static void zero_guest(mre_runtime *rt, u32 p, u32 bytes)
 {
-    u8 *host = (u8 *)(void *)mcr_arm_region_of(&rt->cpu, p, bytes);
+    u8 *host = mcr_arm_region_rw(&rt->cpu, p, bytes);
     u32 i;
     if (host == MOS_NULL) {
         return;
@@ -68,16 +74,17 @@ u32 mre_mem_alloc(mre_runtime *rt, u32 bytes)
         return 0;
     }
     bytes = (bytes + 7u) & ~7u;
-    if (bytes == 0 || bytes > MRE_HEAP_SZ) {
+    if (bytes == 0 || bytes > rt->heap_size) {
         rt->mem.failures++;
         return 0;
     }
     for (i = 0; i < rt->mem.count; i++) {
         mre_mem_block *b = &rt->mem.blocks[i];
-        if (b->used || b->size < bytes) {
+        const u32 size = SIZE(b);
+        if (USED(b) || size < bytes) {
             continue;
         }
-        if (b->size > bytes) {
+        if (size > bytes) {
             u32 j;
             if (rt->mem.count >= MRE_MEM_BLOCKS) {
                 continue;           /* table full: only an exact fit works */
@@ -86,12 +93,10 @@ u32 mre_mem_alloc(mre_runtime *rt, u32 bytes)
                 rt->mem.blocks[j] = rt->mem.blocks[j - 1u];
             }
             rt->mem.blocks[i + 1u].addr = b->addr + bytes;
-            rt->mem.blocks[i + 1u].size = b->size - bytes;
-            rt->mem.blocks[i + 1u].used = 0;
+            SET(&rt->mem.blocks[i + 1u], size - bytes, 0);
             rt->mem.count++;
-            b->size = bytes;
         }
-        b->used = 1;
+        SET(b, bytes, 1);
         rt->mem.allocations++;
         rt->mem.in_use += bytes;
         if (rt->mem.in_use > rt->mem.peak) {
@@ -111,10 +116,11 @@ static void merge_at(mre_runtime *rt, u32 i)
 {
     /* merge block i with i+1 when both are free */
     u32 j;
-    if (i + 1u >= rt->mem.count || rt->mem.blocks[i].used || rt->mem.blocks[i + 1u].used) {
+    mre_mem_block *a = &rt->mem.blocks[i];
+    if (i + 1u >= rt->mem.count || USED(a) || USED(&rt->mem.blocks[i + 1u])) {
         return;
     }
-    rt->mem.blocks[i].size += rt->mem.blocks[i + 1u].size;
+    SET(a, SIZE(a) + SIZE(&rt->mem.blocks[i + 1u]), 0);
     for (j = i + 1u; j + 1u < rt->mem.count; j++) {
         rt->mem.blocks[j] = rt->mem.blocks[j + 1u];
     }
@@ -124,15 +130,17 @@ static void merge_at(mre_runtime *rt, u32 i)
 void mre_mem_free(mre_runtime *rt, u32 addr)
 {
     int i;
+    mre_mem_block *b;
     if (rt == MOS_NULL || addr == 0) {
         return;
     }
     i = find_block(rt, addr);
-    if (i < 0 || !rt->mem.blocks[i].used) {
+    if (i < 0 || !USED(&rt->mem.blocks[i])) {
         return;                     /* not ours, or already free: ignore */
     }
-    rt->mem.blocks[i].used = 0;
-    rt->mem.in_use -= rt->mem.blocks[i].size;
+    b = &rt->mem.blocks[i];
+    rt->mem.in_use -= SIZE(b);
+    SET(b, SIZE(b), 0);
     merge_at(rt, (u32)i);
     if (i > 0) {
         merge_at(rt, (u32)i - 1u);
@@ -142,7 +150,7 @@ void mre_mem_free(mre_runtime *rt, u32 addr)
 u32 mre_mem_size(const mre_runtime *rt, u32 addr)
 {
     const int i = find_block(rt, addr);
-    return (i >= 0 && rt->mem.blocks[i].used) ? rt->mem.blocks[i].size : 0u;
+    return (i >= 0 && USED(&rt->mem.blocks[i])) ? SIZE(&rt->mem.blocks[i]) : 0u;
 }
 
 u32 mre_mem_realloc(mre_runtime *rt, u32 addr, u32 bytes)
@@ -166,7 +174,7 @@ u32 mre_mem_realloc(mre_runtime *rt, u32 addr, u32 bytes)
     }
     if (old != 0) {
         const u8 *src = mcr_arm_region_of(&rt->cpu, addr, old);
-        u8 *dst = (u8 *)(void *)mcr_arm_region_of(&rt->cpu, p, old);
+        u8 *dst = mcr_arm_region_rw(&rt->cpu, p, old);
         u32 k;
         if (src != MOS_NULL && dst != MOS_NULL) {
             for (k = 0; k < old; k++) {
@@ -180,5 +188,5 @@ u32 mre_mem_realloc(mre_runtime *rt, u32 addr, u32 bytes)
 
 u32 mre_mem_free_bytes(const mre_runtime *rt)
 {
-    return MRE_HEAP_SZ - rt->mem.in_use;
+    return rt->heap_size - rt->mem.in_use;
 }

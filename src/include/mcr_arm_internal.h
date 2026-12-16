@@ -14,6 +14,8 @@
 #define MCR_ARM_CPSR_Q  (1u << 27)
 
 u32 mcr_arm_x_ld32(const u8 *p);
+/* Host pointer to code at pc (cached executable span); NULL when unmapped. */
+const u8 *mcr_arm_x_fetch(mcr_arm *cpu, u32 pc, u32 size);
 u16 mcr_arm_x_ld16(const u8 *p);
 
 int mcr_arm_x_cond(const mcr_arm *cpu, u32 cond);

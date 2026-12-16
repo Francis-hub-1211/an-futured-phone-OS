@@ -28,20 +28,11 @@ mcr_status mre_loader_setup(mre_runtime *rt, const u8 *file, u32 size,
     u32 off = 0;
     u8 word[8];
 
-    if (rt == MOS_NULL || file == MOS_NULL || backing == MOS_NULL ||
-        size == 0 || backing_bytes < mre_runtime_backing_bytes()) {
+    if (rt == MOS_NULL || file == MOS_NULL || backing == MOS_NULL || size == 0) {
         return MCR_ERR_ARG;
     }
     rt->file = file;
     rt->file_size = size;
-    rt->image = backing;
-    off += MRE_IMAGE_MAX;
-    rt->context = backing + off; off += MRE_CONTEXT_SZ;
-    rt->data = backing + off;    off += MRE_DATA_SZ;
-    rt->stack = backing + off;   off += MRE_STACK_SZ;
-    rt->heap = backing + off;    off += MRE_HEAP_SZ;
-    rt->stubs = backing + off;   off += MRE_STUB_SZ;
-    rt->gfx.screen = (u16 *)(void *)(backing + off);
 
     st = mcr_container_parse(file, size, &rt->container);
     if (st != MCR_OK || !rt->container.packed) {
@@ -56,13 +47,46 @@ mcr_status mre_loader_setup(mre_runtime *rt, const u8 *file, u32 size,
         load_reason(rt, "image does not fit the guest window");
         return MCR_ERR_RANGE;
     }
-    st = mcr_container_read_ro(&rt->container, file, size, rt->image, MRE_IMAGE_MAX);
+
+    /* Layout sized to this app: the image window is RO+RW+ZI plus 16 KiB
+     * (games read a little past their BSS), rounded to 4 KiB; every other
+     * byte of the backing block becomes heap. The same block therefore gives
+     * a small game more heap instead of an unused 512 KiB window. */
+    {
+        u32 fixed;
+        u32 window = rt->ro_size + rt->rw_size + rt->zi_size + 16u * 1024u;
+        window = (window + 0xFFFu) & ~0xFFFu;
+        if (window > MRE_IMAGE_MAX) {
+            window = MRE_IMAGE_MAX;
+        }
+        fixed = window + MRE_CONTEXT_SZ + MRE_DATA_SZ + MRE_STACK_SZ + MRE_STUB_SZ +
+                MRE_SCREEN_BYTES;
+        if (backing_bytes < fixed + MRE_HEAP_MIN) {
+            load_reason(rt, "backing block too small for this app");
+            return MCR_ERR_NO_MEM;
+        }
+        rt->image_window = window;
+        rt->heap_size = (backing_bytes - fixed) & ~0xFFFu;
+        if (rt->heap_size > MRE_HEAP_LIMIT) {
+            rt->heap_size = MRE_HEAP_LIMIT;
+        }
+        rt->image = backing;
+        off += window;
+        rt->context = backing + off; off += MRE_CONTEXT_SZ;
+        rt->data = backing + off;    off += MRE_DATA_SZ;
+        rt->stack = backing + off;   off += MRE_STACK_SZ;
+        rt->stubs = backing + off;   off += MRE_STUB_SZ;
+        rt->gfx.screen = (u16 *)(void *)(backing + off);
+        off += MRE_SCREEN_BYTES;
+        rt->heap = backing + off;
+    }
+    st = mcr_container_read_ro(&rt->container, file, size, rt->image, rt->image_window);
     if (st != MCR_OK) {
         load_reason(rt, "RO stream did not inflate");
         return st;
     }
     st = mcr_container_read_rw(&rt->container, file, size, rt->image + rt->ro_size,
-                               MRE_IMAGE_MAX - rt->ro_size);
+                               rt->image_window - rt->ro_size);
     if (st != MCR_OK) {
         load_reason(rt, "RW stream did not inflate");
         return st;
@@ -72,7 +96,7 @@ mcr_status mre_loader_setup(mre_runtime *rt, const u8 *file, u32 size,
          * not leak in, and games read a few bytes past their BSS (Assassin's
          * Creed reads 4 bytes past 0x121860, the end of RO+RW+ZI). */
         u32 i;
-        for (i = rt->ro_size + rt->rw_size; i < MRE_IMAGE_MAX; i++) {
+        for (i = rt->ro_size + rt->rw_size; i < rt->image_window; i++) {
             rt->image[i] = 0;
         }
     }
@@ -82,7 +106,7 @@ mcr_status mre_loader_setup(mre_runtime *rt, const u8 *file, u32 size,
     /* The whole image window is mapped, not just RO+RW+ZI: on the phone the
      * memory after an app's BSS is ordinary RAM, so a read just past the end
      * is not a fault there either. */
-    st = (mcr_status)mcr_arm_map(&rt->cpu, MRE_IMAGE_BASE, MRE_IMAGE_MAX,
+    st = (mcr_status)mcr_arm_map(&rt->cpu, MRE_IMAGE_BASE, rt->image_window,
                                  rt->image, 1, 1);
     if (st != MCR_OK) {
         load_reason(rt, "image region refused");
@@ -91,7 +115,7 @@ mcr_status mre_loader_setup(mre_runtime *rt, const u8 *file, u32 size,
     if (mcr_arm_map(&rt->cpu, MRE_CONTEXT_PAGE, MRE_CONTEXT_SZ, rt->context, 1, 0) != MCR_ARM_OK ||
         mcr_arm_map(&rt->cpu, MRE_DATA_BASE, MRE_DATA_SZ, rt->data, 1, 0) != MCR_ARM_OK ||
         mcr_arm_map(&rt->cpu, MRE_STACK_BASE, MRE_STACK_SZ, rt->stack, 1, 0) != MCR_ARM_OK ||
-        mcr_arm_map(&rt->cpu, MRE_HEAP_BASE, MRE_HEAP_SZ, rt->heap, 1, 0) != MCR_ARM_OK ||
+        mcr_arm_map(&rt->cpu, MRE_HEAP_BASE, rt->heap_size, rt->heap, 1, 0) != MCR_ARM_OK ||
         mcr_arm_map(&rt->cpu, MRE_STUB_PAGE, MRE_STUB_SZ, rt->stubs, 1, 1) != MCR_ARM_OK ||
         mcr_arm_map(&rt->cpu, MRE_FB_BASE, MRE_SCREEN_BYTES, (u8 *)(void *)rt->gfx.screen, 1, 0) != MCR_ARM_OK) {
         load_reason(rt, "guest regions refused");
@@ -117,7 +141,7 @@ mcr_status mre_loader_setup(mre_runtime *rt, const u8 *file, u32 size,
         mcr_arm_write_u32(&rt->cpu, ctx + 0, sp);
         mcr_arm_write_u32(&rt->cpu, ctx + 4, MRE_STUB_PAGE);
         mcr_arm_write_u32(&rt->cpu, ctx + 8, MRE_HEAP_BASE);
-        mcr_arm_write_u32(&rt->cpu, ctx + 12, MRE_HEAP_BASE + MRE_HEAP_SZ);
+        mcr_arm_write_u32(&rt->cpu, ctx + 12, MRE_HEAP_BASE + rt->heap_size);
         mcr_arm_write_u32(&rt->cpu, ctx + 16, 3072);
         /* the ADS start-up returns through [SP] = 0, [SP+4] = idle */
         mcr_arm_write_u32(&rt->cpu, sp, 0);
@@ -159,6 +183,8 @@ void mre_loader_release(mre_runtime *rt)
     rt->stubs = MOS_NULL;
     rt->gfx.screen = MOS_NULL;
     rt->image_size = 0;
+    rt->image_window = 0;
+    rt->heap_size = 0;
     rt->ro_size = 0;
     rt->rw_size = 0;
     rt->zi_size = 0;

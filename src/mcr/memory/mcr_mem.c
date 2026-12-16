@@ -129,9 +129,7 @@ void *mcr_mem_pool_get(mcr_mem *mem, mcr_tag tag)
     if (mem == MOS_NULL || !mem->ready || mem->pool == MOS_NULL) {
         return MOS_NULL;
     }
-    if (tag < 0 || tag >= MCR_TAG_COUNT) {
-        tag = MCR_TAG_NONE;
-    }
+    (void)tag;   /* slots are counted by pool_live, not by_tag (see pool_put) */
     for (i = 0; i < mem->slot_count; i++) {
         u32 word = (u32)(i >> 5);
         u32 bit = 1u << (i & 31u);

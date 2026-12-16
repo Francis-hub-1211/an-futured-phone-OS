@@ -97,7 +97,7 @@ static void alu_op(mcr_arm *cpu, u32 op, u32 rd, u32 rm)
 
 mcr_arm_status mcr_thumb_step(mcr_arm *cpu, u32 pc)
 {
-    const u8 *code = mcr_arm_region_of(cpu, pc, 2);
+    const u8 *code = mcr_arm_x_fetch(cpu, pc, 2);
     u32 h;
     u32 npc = pc + 2;
 
@@ -385,7 +385,7 @@ mcr_arm_status mcr_thumb_step(mcr_arm *cpu, u32 pc)
                 }
                 cpu->r[13] = addr;
             } else {
-                u32 vals[9];
+                u32 vals[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
                 u32 n = 0;
                 addr = cpu->r[13];
                 /* Read everything first so a fault leaves the registers as
@@ -438,7 +438,7 @@ mcr_arm_status mcr_thumb_step(mcr_arm *cpu, u32 pc)
             const u32 list = h & 0xFF;
             const u32 count = popcount8(list);
             const u32 base = cpu->r[rn];
-            u32 vals[8];
+            u32 vals[8] = {0, 0, 0, 0, 0, 0, 0, 0};
             u32 i;
             u32 n = 0;
             if (count == 0) {
@@ -492,7 +492,7 @@ mcr_arm_status mcr_thumb_step(mcr_arm *cpu, u32 pc)
              * the J1/J2 decode (DDI 0406C A8.8.25) gives the same offset as
              * the ARMv5 two-step form whenever J1 = J2 = 1, which is every
              * BL an ARMv5 toolchain can emit. */
-            const u8 *c2 = mcr_arm_region_of(cpu, pc + 2, 2);
+            const u8 *c2 = mcr_arm_x_fetch(cpu, pc + 2, 2);
             u32 h2;
             u32 s;
             u32 i1;
