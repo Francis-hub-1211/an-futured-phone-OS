@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Francis's OS emulator</title>
-<meta name="claude:search" content="A browser emulator for Francis's OS, a feature-phone operating system for a 240x320 screen. You press the on-screen keypad or the keyboard to use the launcher, calculator, calendar, clock and settings, and can open an MRE .vxp game file from your device to run it in the built-in ARM interpreter. It looks like a black candy-bar phone on a cyan background. Also known as a feature phone simulator or MRE VXP player.">
+<meta name="claude:search" content="A browser emulator for Francis's OS, a feature-phone operating system for a 240x320 screen. You press the on-screen keypad or the keyboard to use the launcher, calculator, calendar, clock and settings, and can add MRE .vxp game files from your device to a library kept in the browser, then run them in the built-in ARM interpreter. It looks like a black candy-bar phone on a cyan background. Also known as a feature phone simulator or MRE VXP player.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&family=IBM+Plex+Sans:wght@400;500&display=swap">
 <style>
@@ -90,6 +90,13 @@ canvas{display:block;width:100%;aspect-ratio:3/4;image-rendering:pixelated;borde
 details summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:500}
 pre{overflow:auto;max-height:240px;margin:0;font:13px/1.45 ui-monospace,Menlo,monospace;background:light-dark(#eaf6f8,#04181c);padding:12px;border-radius:10px;white-space:pre-wrap;overflow-wrap:anywhere}
 .note{font-size:14px;color:var(--soft);margin:10px 0 0}
+.lib{list-style:none;margin:0 0 12px;padding:0;display:grid;gap:6px}
+.lib li{display:flex;gap:6px;align-items:center}
+.lib .play{flex:1;min-height:44px;text-align:left;border:0;border-radius:10px;padding:0 14px;background:light-dark(#e3f6f9,#123c44);color:var(--ink);font:500 16px "IBM Plex Sans",sans-serif;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lib .play.on{background:var(--hot);color:#fff}
+.lib .del{min-width:44px;min-height:44px;border:0;border-radius:10px;background:transparent;color:var(--soft);font-size:20px;cursor:pointer}
+.lib .play:focus-visible,.lib .del:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+.lib .empty{color:var(--soft);font-size:15px}
 </style>
 <section class="side">
   <div>
@@ -98,9 +105,10 @@ pre{overflow:auto;max-height:240px;margin:0;font:13px/1.45 ui-monospace,Menlo,mo
   </div>
 
   <div class="card">
-    <h2>Chạy game MRE (.vxp)</h2>
+    <h2>Game của bạn</h2>
+    <ul class="lib" id="lib"><li class="empty">Chưa có game. Bấm “Thêm game” và chọn một hoặc nhiều file .vxp.</li></ul>
     <div class="row">
-      <label class="btn" for="vxp">Mở file .vxp<input id="vxp" type="file" accept=".vxp,application/octet-stream"></label>
+      <label class="btn" for="vxp">Thêm game (.vxp)<input id="vxp" type="file" multiple accept=".vxp,.vxp_2,application/octet-stream"></label>
       <button class="btn alt" id="stop" disabled>Thoát game</button>
     </div>
     <p class="stat" id="status">Đang khởi động…</p>
@@ -110,7 +118,7 @@ pre{overflow:auto;max-height:240px;margin:0;font:13px/1.45 ui-monospace,Menlo,mo
       <div id="n2">0<span>API chưa có</span></div>
       <div id="n3">0<span>timer đã chạy</span></div>
     </div>
-    <p class="note">File chỉ được đọc trong trình duyệt của bạn, không gửi đi đâu. Chưa có âm thanh. Game Java (SNAKE) chưa chạy được trên web. Phím mềm trái/phải là hai nút “—” trên cùng.</p>
+    <p class="note">Game được lưu trong trình duyệt này, trên máy bạn; không gửi đi đâu và không có trên máy khác. Chưa có âm thanh. Game Java (SNAKE) chưa chạy được trên web. Phím mềm trái/phải là hai nút “—” trên cùng.</p>
   </div>
 
   <div class="card">
@@ -194,6 +202,7 @@ function showInfo(force) {
   lastInfo = now;
   const active = w.web_vxp_active();
   stopBtn.disabled = !active;
+  if (!active && playing) { playing = ''; renderLibrary(); }
   statusEl.textContent = 'Trạng thái: ' + cstr(w.web_status());
   ['n0', 'n1', 'n2', 'n3'].forEach((id, i) => {
     $(id).firstChild.nodeValue = w.web_mre_info(i).toLocaleString('vi-VN');
@@ -241,23 +250,107 @@ addEventListener('keyup', e => {
   press(k, 0, null);
 });
 
-$('vxp').addEventListener('change', async e => {
-  const f = e.target.files[0];
-  e.target.value = '';
-  if (!f || !w) return;
-  const data = new Uint8Array(await f.arrayBuffer());
+// Game library: the user's own .vxp files, kept in this browser (IndexedDB).
+// If storage is unavailable the games still play for this visit.
+const libEl = $('lib');
+const mem_games = new Map();       // name -> Uint8Array, this visit
+let db = null, playing = '';
+function openDb() {
+  return new Promise(res => {
+    try {
+      const r = indexedDB.open('francis-os-games', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('games');
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => res(null);
+    } catch (e) { res(null); }
+  });
+}
+function dbDo(mode, fn) {
+  return new Promise(res => {
+    if (!db) return res(null);
+    try {
+      const tx = db.transaction('games', mode), st = tx.objectStore('games');
+      const r = fn(st);
+      tx.oncomplete = () => res(r && r.result);
+      tx.onerror = () => res(null);
+    } catch (e) { res(null); }
+  });
+}
+const cleanName = n => n.replace(/\.vxp(_\d+)?$/i, '').replace(/_240x320$/i, '').replace(/_/g, ' ');
+async function loadLibrary() {
+  db = await openDb();
+  const keys = (await dbDo('readonly', st => st.getAllKeys())) || [];
+  for (const k of keys) if (!mem_games.has(k)) mem_games.set(k, null);
+  renderLibrary();
+}
+function renderLibrary() {
+  const names = [...mem_games.keys()].sort((a, b) => a.localeCompare(b));
+  libEl.replaceChildren();
+  if (!names.length) {
+    const li = document.createElement('li');
+    li.className = 'empty';
+    li.textContent = 'Chưa có game. Bấm “Thêm game” và chọn một hoặc nhiều file .vxp.';
+    libEl.append(li);
+    return;
+  }
+  for (const n of names) {
+    const li = document.createElement('li');
+    const b = document.createElement('button');
+    b.className = 'play' + (n === playing ? ' on' : '');
+    b.textContent = '▶ ' + cleanName(n);
+    b.addEventListener('click', () => play(n));
+    const x = document.createElement('button');
+    x.className = 'del';
+    x.textContent = '×';
+    x.setAttribute('aria-label', 'Xoá ' + cleanName(n));
+    x.addEventListener('click', async () => {
+      mem_games.delete(n);
+      await dbDo('readwrite', st => st.delete(n));
+      renderLibrary();
+    });
+    li.append(b, x);
+    libEl.append(li);
+  }
+}
+async function play(name) {
+  if (!w) return;
+  let data = mem_games.get(name);
+  if (!data) {
+    const blob = await dbDo('readonly', st => st.get(name));
+    if (!blob) { statusEl.textContent = 'Không đọc được game đã lưu.'; return; }
+    data = new Uint8Array(blob);
+    mem_games.set(name, data);
+  }
   const p = w.web_vxp_buffer(data.length);
   if (!p) { statusEl.textContent = 'File quá lớn (tối đa 4 MB).'; return; }
   new Uint8Array(mem.buffer, p, data.length).set(data);
-  log('\n== ' + f.name + ' (' + data.length + ' bytes) ==\n');
+  log('\n== ' + name + ' (' + data.length + ' bytes) ==\n');
   const n = new Date();
   const rc = w.web_vxp_start(data.length, n.getFullYear(), n.getMonth() + 1, n.getDate(), n.getHours(), n.getMinutes(), n.getSeconds());
   if (rc !== 0) log('start failed, status ' + rc + '\n');
+  playing = name;
+  renderLibrary();
   draw();
   showInfo(true);
   lcd.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+$('vxp').addEventListener('change', async e => {
+  const files = [...e.target.files];
+  e.target.value = '';
+  let last = '';
+  for (const f of files) {
+    const data = new Uint8Array(await f.arrayBuffer());
+    if (data.length > 4 * 1024 * 1024) { statusEl.textContent = f.name + ': quá lớn (tối đa 4 MB).'; continue; }
+    const name = f.name.replace(/\.vxp_\d+$/i, '.vxp');
+    mem_games.set(name, data);
+    await dbDo('readwrite', st => st.put(data.buffer.slice(0), name));
+    last = name;
+  }
+  renderLibrary();
+  if (files.length === 1 && last) play(last);
 });
-stopBtn.addEventListener('click', () => { w.web_vxp_stop(); draw(); showInfo(true); });
+stopBtn.addEventListener('click', () => { w.web_vxp_stop(); playing = ''; renderLibrary(); draw(); showInfo(true); });
+loadLibrary();
 
 WebAssembly.instantiate(bytes(WASM_B64), { env }).then(({ instance }) => {
   w = instance.exports;
