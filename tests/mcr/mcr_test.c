@@ -26,6 +26,8 @@
 #include "mre_runtime.h"
 #include "mos_fb.h"
 #include "mos_platform.h"
+#include "armprog/prog.h"
+#include "armprog_fixture.h"
 
 static int g_checks;
 static int g_fails;
@@ -856,6 +858,13 @@ static void put_insn(u32 index, u32 word)
     p[3] = (u8)((word >> 24) & 0xFF);
 }
 
+static void put_half(u32 index, u32 half)
+{
+    u8 *p = &g_code[index * 2];
+    p[0] = (u8)(half & 0xFF);
+    p[1] = (u8)((half >> 8) & 0xFF);
+}
+
 static int arm_svc_calls;
 static u32 arm_svc_last;
 
@@ -871,6 +880,10 @@ static int test_svc(mcr_arm *cpu, u32 imm, void *user)
     if (imm == 0x800002u) {
         cpu->r[0] = 0x43;
         return 0;              /* behave like a normal call: continue */
+    }
+    if (imm == 0x01u) {        /* Thumb `svc #1`: return to LR */
+        cpu->r[0] = 0x44;
+        return 1;
     }
     return -1;                 /* unknown: stop, never guess */
 }
@@ -1098,13 +1111,18 @@ static void test_arm(void)
     CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 4), MCR_ARM_ERR_OPCODE);
     CHECK_EQ(cpu.stop_pc, CODE_BASE);
 
-    /* 10. thumb branch is refused, not run */
+    /* 10. bx to an odd address enters Thumb state and runs Thumb code
+     * (this used to stop with MCR_ARM_ERR_THUMB; Thumb is now executed) */
     arm_setup(&cpu);
-    put_insn(0, 0xE12FFF11u);          /* bx r1, r1 = 0x1001 (thumb)  */
-    put_insn(1, 0xEAFFFFFEu);
-    cpu.r[1] = CODE_BASE + 1;
+    put_insn(0, 0xE12FFF11u);          /* bx r1, r1 = CODE_BASE+0x11  */
+    put_half(8, 0x2007u);              /* +0x10: movs r0, #7          */
+    put_half(9, 0x4770u);              /*        bx lr                */
+    cpu.r[1] = CODE_BASE + 0x11;
+    cpu.r[14] = CODE_BASE + 0x40;
     cpu.r[15] = CODE_BASE;
-    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 4), MCR_ARM_ERR_THUMB);
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 0x40), MCR_ARM_OK);
+    CHECK_EQ(cpu.r[0], 7);
+    CHECK_EQ(cpu.cpsr & MCR_ARM_CPSR_T, 0);
 
     /* 11. region table refuses overlap and a full table */
     arm_setup(&cpu);
@@ -1179,6 +1197,392 @@ static void test_arm(void)
     CHECK_EQ(cpu.r[15], 0);
 }
 
+/* ARMv5TE instructions that used to be mis-decoded. Each case names what the
+ * old decoder did, so a regression is recognisable. Encodings from llvm-mc. */
+static void test_arm_v5te(void)
+{
+    mcr_arm cpu;
+
+    /* 1. blx <label> into Thumb and back (Avengers, 0x113c74..0x113c7c).
+     * Old decoder: cond 1111 failed the condition check and the blx was
+     * skipped, so r2 kept the pointer and became a memcpy length. */
+    arm_setup(&cpu);
+    put_insn(0, 0xE2810012u);          /* add r0, r1, #0x12          */
+    put_insn(1, 0xFA000005u);          /* blx CODE_BASE+0x20 (Thumb) */
+    put_insn(2, 0xE1A02000u);          /* mov r2, r0                 */
+    put_insn(3, 0xEAFFFFFEu);          /* b .  (idle)                */
+    put_half(16, 0x2007u);             /* movs r0, #7                */
+    put_half(17, 0x4770u);             /* bx lr                      */
+    cpu.r[1] = 0x04001670u;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 32, CODE_BASE + 12), MCR_ARM_OK);
+    CHECK_EQ(cpu.r[2], 7);
+    CHECK_EQ(cpu.r[14], CODE_BASE + 8);
+    CHECK_EQ(cpu.cpsr & MCR_ARM_CPSR_T, 0);
+    CHECK_EQ(cpu.insns, 5);
+
+    /* 2. clz (old: ran as a data-processing op) */
+    arm_setup(&cpu);
+    put_insn(0, 0xE16F0F11u);          /* clz r0, r1                 */
+    put_insn(1, 0xE16F2F13u);          /* clz r2, r3                 */
+    put_insn(2, 0xEAFFFFFEu);
+    cpu.r[1] = 0x00F00000u;
+    cpu.r[3] = 0;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 8), MCR_ARM_OK);
+    CHECK_EQ(cpu.r[0], 8);
+    CHECK_EQ(cpu.r[2], 32);
+
+    /* 3. long multiplies (old: ran as data processing, wrong registers) */
+    arm_setup(&cpu);
+    put_insn(0, 0xE0832190u);          /* umull r2, r3, r0, r1       */
+    put_insn(1, 0xE0C54190u);          /* smull r4, r5, r0, r1       */
+    put_insn(2, 0xE0A32190u);          /* umlal r2, r3, r0, r1       */
+    put_insn(3, 0xE0F54190u);          /* smlals r4, r5, r0, r1      */
+    put_insn(4, 0xE0060190u);          /* mul r6, r0, r1             */
+    put_insn(5, 0xEAFFFFFEu);
+    cpu.r[0] = 0xFFFFFFFFu;
+    cpu.r[1] = 2;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 20), MCR_ARM_OK);
+    CHECK_EQ(cpu.r[2], 0xFFFFFFFCu);
+    CHECK_EQ(cpu.r[3], 3);
+    CHECK_EQ(cpu.r[4], 0xFFFFFFFCu);
+    CHECK_EQ(cpu.r[5], 0xFFFFFFFFu);
+    CHECK((cpu.cpsr & MCR_ARM_CPSR_N) != 0);
+    CHECK((cpu.cpsr & MCR_ARM_CPSR_Z) == 0);
+    CHECK_EQ(cpu.r[6], 0xFFFFFFFEu);
+
+    /* 4. swpb swaps one byte (old: only SWP matched; SWPB fell through) */
+    arm_setup(&cpu);
+    put_insn(0, 0xE1402091u);          /* swpb r2, r1, [r0]          */
+    put_insn(1, 0xEAFFFFFEu);
+    g_data[0] = 0xAB;
+    g_data[1] = 0x77;
+    cpu.r[0] = DATA_BASE;
+    cpu.r[1] = 0x1CD;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 4), MCR_ARM_OK);
+    CHECK_EQ(cpu.r[2], 0xAB);
+    CHECK_EQ(g_data[0], 0xCD);
+    CHECK_EQ(g_data[1], 0x77);
+
+    /* 5. msr/mrs move the flags (old: mrs was a TST that wrote nothing) */
+    arm_setup(&cpu);
+    put_insn(0, 0xE328F20Fu);          /* msr APSR_nzcvq, #0xF0000000 */
+    put_insn(1, 0xE10F0000u);          /* mrs r0, apsr               */
+    put_insn(2, 0xEAFFFFFEu);
+    cpu.r[0] = 0x1234;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 8), MCR_ARM_OK);
+    CHECK_EQ(cpu.r[0], 0xF0000000u);
+
+    /* 6. qadd saturates and sets Q; v5TE halfword multiplies */
+    arm_setup(&cpu);
+    put_insn(0, 0xE1012050u);          /* qadd r2, r0, r1            */
+    put_insn(1, 0xEAFFFFFEu);
+    cpu.r[0] = 0x7FFFFFF0u;
+    cpu.r[1] = 0x100;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 4), MCR_ARM_OK);
+    CHECK_EQ(cpu.r[2], 0x7FFFFFFFu);
+    CHECK((cpu.cpsr & (1u << 27)) != 0);
+
+    arm_setup(&cpu);
+    put_insn(0, 0xE1620180u);          /* smulbb r2, r0, r1          */
+    put_insn(1, 0xE10431E0u);          /* smlatt r4, r0, r1, r3      */
+    put_insn(2, 0xE12501A0u);          /* smulwb r5, r0, r1          */
+    put_insn(3, 0xEAFFFFFEu);
+    cpu.r[0] = 0x0003FFFEu;            /* top 3, bottom -2           */
+    cpu.r[1] = 0x00050007u;            /* top 5, bottom 7            */
+    cpu.r[3] = 100;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 12), MCR_ARM_OK);
+    CHECK_EQ((s32)cpu.r[2], -14);
+    CHECK_EQ(cpu.r[4], 115);
+    CHECK_EQ(cpu.r[5], 27);
+
+    /* 7. ldrd / strd (old: refused as "LDRD/STRD not needed") */
+    arm_setup(&cpu);
+    put_insn(0, 0xE1C020D0u);          /* ldrd r2, r3, [r0]          */
+    put_insn(1, 0xE1C020F8u);          /* strd r2, r3, [r0, #8]      */
+    put_insn(2, 0xEAFFFFFEu);
+    g_data[0] = 0x11; g_data[1] = 0x22; g_data[2] = 0x33; g_data[3] = 0x44;
+    g_data[4] = 0x55; g_data[5] = 0x66; g_data[6] = 0x77; g_data[7] = 0x88;
+    cpu.r[0] = DATA_BASE;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 8), MCR_ARM_OK);
+    CHECK_EQ(cpu.r[2], 0x44332211u);
+    CHECK_EQ(cpu.r[3], 0x88776655u);
+    CHECK_EQ(g_data[8], 0x11);
+    CHECK_EQ(g_data[15], 0x88);
+
+    /* 8. ror by a register holding 0 is no shift, not RRX; by 32 keeps the
+     * value and copies bit 31 to C */
+    arm_setup(&cpu);
+    put_insn(0, 0xE1B00271u);          /* movs r0, r1, ror r2        */
+    put_insn(1, 0xEAFFFFFEu);
+    cpu.r[1] = 0x80000001u;
+    cpu.r[2] = 0;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 4), MCR_ARM_OK);
+    CHECK_EQ(cpu.r[0], 0x80000001u);
+    CHECK((cpu.cpsr & MCR_ARM_CPSR_C) == 0);
+    arm_setup(&cpu);
+    put_insn(0, 0xE1B03471u);          /* movs r3, r1, ror r4        */
+    put_insn(1, 0xEAFFFFFEu);
+    cpu.r[1] = 0x80000001u;
+    cpu.r[4] = 32;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 4), MCR_ARM_OK);
+    CHECK_EQ(cpu.r[3], 0x80000001u);
+    CHECK((cpu.cpsr & MCR_ARM_CPSR_C) != 0);
+
+    /* 9. pop {r4, pc} with bit 0 set returns into Thumb (ARMv5T) */
+    arm_setup(&cpu);
+    put_insn(0, 0xE8BD8010u);          /* pop {r4, pc}               */
+    put_half(8, 0x2009u);              /* +0x10: movs r0, #9         */
+    put_half(9, 0x4770u);              /*        bx lr               */
+    cpu.r[13] = STACK_BASE + 0x100;
+    g_stack[0x100] = 0x34; g_stack[0x101] = 0x12;
+    g_stack[0x104] = 0x11; g_stack[0x105] = 0x10;    /* CODE_BASE + 0x11 */
+    cpu.r[14] = CODE_BASE + 0x80;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 0x80), MCR_ARM_OK);
+    CHECK_EQ(cpu.r[0], 9);
+    CHECK_EQ(cpu.r[4], 0x1234);
+    CHECK_EQ(cpu.r[13], STACK_BASE + 0x108);
+
+    /* 10. an unknown cond-1111 instruction stops (old: silently skipped) */
+    arm_setup(&cpu);
+    put_insn(0, 0xF57FF01Fu);          /* clrex (ARMv6K)             */
+    put_insn(1, 0xEAFFFFFEu);
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 4), MCR_ARM_ERR_OPCODE);
+    CHECK_EQ(cpu.stop_pc, CODE_BASE);
+
+    /* 11. pld is a hint; svcne with Z set does not call (old: the SVC
+     * check ran before the condition check) */
+    arm_setup(&cpu);
+    put_insn(0, 0xF5D0F000u);          /* pld [r0]                   */
+    put_insn(1, 0xE1500000u);          /* cmp r0, r0                 */
+    put_insn(2, 0x1F800001u);          /* svcne #0x800001            */
+    put_insn(3, 0xE3A01005u);          /* mov r1, #5                 */
+    put_insn(4, 0xEAFFFFFEu);
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 16), MCR_ARM_OK);
+    CHECK_EQ(arm_svc_calls, 0);
+    CHECK_EQ(cpu.r[1], 5);
+
+    /* 12. media space (bit 25 and bit 4 set in the load/store group) stops
+     * (old: read as a register-offset LDR with a register shift) */
+    arm_setup(&cpu);
+    put_insn(0, 0xE6000010u);
+    put_insn(1, 0xEAFFFFFEu);
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 4), MCR_ARM_ERR_OPCODE);
+}
+
+static void test_thumb(void)
+{
+    mcr_arm cpu;
+    static const u16 prog[] = {
+        0xB510u,           /* push {r4, lr}         */
+        0x2405u,           /* movs r4, #5           */
+        0xF000u, 0xF806u,  /* bl sub1               */
+        0x1900u,           /* adds r0, r0, r4       */
+        0x280Cu,           /* cmp r0, #12           */
+        0xD000u,           /* beq good              */
+        0x2163u,           /* movs r1, #99 (skipped) */
+        0x2101u,           /* good: movs r1, #1     */
+        0xBD10u,           /* pop {r4, pc}          */
+        0x2007u,           /* sub1: movs r0, #7     */
+        0x4770u            /* bx lr                 */
+    };
+    u32 i;
+
+    /* 1. BL pair, push/pop {pc}, conditional branch, return to ARM idle */
+    arm_setup(&cpu);
+    for (i = 0; i < sizeof(prog) / sizeof(prog[0]); i++) {
+        put_half(i, prog[i]);
+    }
+    cpu.r[4] = 0x1234;
+    cpu.r[14] = CODE_BASE + 0x100;
+    cpu.cpsr |= MCR_ARM_CPSR_T;
+    cpu.r[15] = CODE_BASE;
+    {
+        const u32 sp0 = cpu.r[13];
+        CHECK_EQ(mcr_arm_run(&cpu, 64, CODE_BASE + 0x100), MCR_ARM_OK);
+        CHECK_EQ(cpu.r[0], 12);
+        CHECK_EQ(cpu.r[1], 1);
+        CHECK_EQ(cpu.r[4], 0x1234);
+        CHECK_EQ(cpu.r[13], sp0);
+        CHECK_EQ(cpu.cpsr & MCR_ARM_CPSR_T, 0);
+    }
+
+    /* 2. a 32-bit Thumb-2 instruction stops with the PC, not a guess */
+    arm_setup(&cpu);
+    put_half(0, 0xF8D0u);              /* ldr.w r0, [r0]             */
+    put_half(1, 0x0000u);
+    cpu.cpsr |= MCR_ARM_CPSR_T;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 0x100), MCR_ARM_ERR_THUMB);
+    CHECK_EQ(cpu.stop_pc, CODE_BASE);
+
+    /* 3. IT blocks are Thumb-2: refused */
+    arm_setup(&cpu);
+    put_half(0, 0xBF08u);              /* it eq                      */
+    cpu.cpsr |= MCR_ARM_CPSR_T;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 0x100), MCR_ARM_ERR_THUMB);
+
+    /* 4. lsrs/asrs #32 (imm5 = 0 encodes 32) */
+    arm_setup(&cpu);
+    put_half(0, 0x0808u);              /* lsrs r0, r1, #32           */
+    put_half(1, 0x100Au);              /* asrs r2, r1, #32           */
+    put_half(2, 0x4770u);              /* bx lr                      */
+    cpu.r[0] = 0x1234;
+    cpu.r[1] = 0x80000000u;
+    cpu.r[14] = CODE_BASE + 0x100;
+    cpu.cpsr |= MCR_ARM_CPSR_T;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 0x100), MCR_ARM_OK);
+    CHECK_EQ(cpu.r[0], 0);
+    CHECK_EQ(cpu.r[2], 0xFFFFFFFFu);
+    CHECK((cpu.cpsr & MCR_ARM_CPSR_C) != 0);
+
+    /* 5. ARM code calls a Thumb routine that ends in svc: the SVC return
+     * goes back to the ARM caller (LR even), not on in Thumb state */
+    arm_setup(&cpu);
+    put_insn(0, 0xFA000002u);          /* blx CODE_BASE+0x10 (Thumb) */
+    put_insn(1, 0xE1A02000u);          /* mov r2, r0                 */
+    put_insn(2, 0xEAFFFFFEu);          /* b .  (idle)                */
+    put_half(8, 0xDF01u);              /* +0x10: svc #1              */
+    put_half(9, 0x2063u);              /* movs r0, #99 (never runs)  */
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 8), MCR_ARM_OK);
+    CHECK_EQ(cpu.r[2], 0x44);
+    CHECK_EQ(cpu.cpsr & MCR_ARM_CPSR_T, 0);
+
+    /* 6. Thumb svc reaches the handler with its 8-bit number */
+    arm_setup(&cpu);
+    put_half(0, 0xDF05u);              /* svc #5                     */
+    cpu.cpsr |= MCR_ARM_CPSR_T;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 0x100), MCR_ARM_ERR_SVC);
+    CHECK_EQ(arm_svc_last, 5);
+}
+
+/* Real compiled code: tests/mcr/armprog built for ARMv5TE as ARM, as Thumb,
+ * and as an ARM->Thumb->ARM(SVC) mix (tools/mkarmprog.sh). The answers come
+ * from the same C source compiled for this host. */
+static u8 g_prog_img[0x4000];
+static u8 g_prog_stack[0x2000];
+static u8 g_prog_data[0x400];
+
+#define PROG_IMG_BASE   0x00100000u
+#define PROG_DATA_BASE  0x02000000u
+#define PROG_STACK_BASE 0x02100000u
+#define PROG_IDLE       0x0F000000u
+
+unsigned int vm_import(unsigned int x)
+{
+    return x * 3u + 1u;
+}
+
+static int prog_svc(mcr_arm *cpu, u32 imm, void *user)
+{
+    (void)user;
+    if (imm == 0x800001u) {            /* the vm_import trampoline */
+        cpu->r[0] = vm_import(cpu->r[0]);
+        return 1;
+    }
+    return -1;
+}
+
+static u32 prog_rd32(const u8 *p)
+{
+    return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
+}
+
+static void prog_wr32(u8 *p, u32 v)
+{
+    p[0] = (u8)v;
+    p[1] = (u8)(v >> 8);
+    p[2] = (u8)(v >> 16);
+    p[3] = (u8)(v >> 24);
+}
+
+static void run_prog(const char *name, const unsigned char *img, u32 size, u32 entry,
+                     int is_mix, const u32 *in)
+{
+    mcr_arm cpu;
+    u32 expect[PROG_OUT_WORDS];
+    u32 expect_n;
+    u32 i;
+    int bad = -1;
+
+    memset(expect, 0, sizeof(expect));
+    expect_n = is_mix ? mix_main(expect, in) : prog_run(expect, in);
+
+    mcr_arm_reset(&cpu);
+    memset(g_prog_img, 0, sizeof(g_prog_img));
+    memset(g_prog_stack, 0, sizeof(g_prog_stack));
+    memset(g_prog_data, 0, sizeof(g_prog_data));
+    CHECK(size <= sizeof(g_prog_img));
+    memcpy(g_prog_img, img, size);
+    CHECK_EQ(mcr_arm_map(&cpu, PROG_IMG_BASE, sizeof(g_prog_img), g_prog_img, 1, 1), MCR_ARM_OK);
+    CHECK_EQ(mcr_arm_map(&cpu, PROG_DATA_BASE, sizeof(g_prog_data), g_prog_data, 1, 0), MCR_ARM_OK);
+    CHECK_EQ(mcr_arm_map(&cpu, PROG_STACK_BASE, sizeof(g_prog_stack), g_prog_stack, 1, 0), MCR_ARM_OK);
+    for (i = 0; i < PROG_IN_WORDS; i++) {
+        prog_wr32(&g_prog_data[i * 4], in[i]);
+    }
+    cpu.svc = prog_svc;
+    cpu.r[0] = PROG_DATA_BASE + 0x100;           /* out */
+    cpu.r[1] = PROG_DATA_BASE;                   /* in  */
+    cpu.r[13] = PROG_STACK_BASE + sizeof(g_prog_stack);
+    cpu.r[14] = PROG_IDLE;
+    if (entry & 1u) {
+        cpu.cpsr |= MCR_ARM_CPSR_T;
+    }
+    cpu.r[15] = entry & ~1u;
+    CHECK_EQ(mcr_arm_run(&cpu, 5000000u, PROG_IDLE), MCR_ARM_OK);
+    if (cpu.status != MCR_ARM_OK) {
+        printf("  %s: stop pc=0x%08x op=0x%08x addr=0x%08x\n", name,
+               (unsigned)cpu.stop_pc, (unsigned)cpu.last_opcode, (unsigned)cpu.stop_addr);
+    }
+    CHECK_EQ(cpu.r[0], expect_n);
+    for (i = 0; i < expect_n && i < PROG_OUT_WORDS; i++) {
+        if (prog_rd32(&g_prog_data[0x100 + i * 4]) != expect[i]) {
+            bad = (int)i;
+            break;
+        }
+    }
+    if (bad >= 0) {
+        printf("  %s: out[%d] = 0x%08x, expected 0x%08x\n", name, bad,
+               (unsigned)prog_rd32(&g_prog_data[0x100 + (u32)bad * 4]), (unsigned)expect[bad]);
+    }
+    CHECK_EQ(bad, -1);
+}
+
+static void test_armprog(void)
+{
+    static const u32 inputs[3][PROG_IN_WORDS] = {
+        { 3, 17, 12345, 999, 20, 1000000, 0x00018000u, 0x00030000u,
+          0xDEADBEEFu, 0x12345678u, 0x7FFF1234u, 0x0000ABCDu, 0x00F00000u, 0x87654321u, 13, 5 },
+        { 0xFFFFFFFFu, 0, 0x80000000u, 1, 0, 0xFFFFFFFFu, 0xFFFF0000u, 0x7FFFFFFFu,
+          0xFFFFFFFFu, 0xFFFFFFFFu, 0x80008000u, 0xFFFFFFFFu, 1, 0, 32, 0xFFFFFFF0u },
+        { 77, 0xABCDEF01u, 0x0BADF00Du, 0x7FFFFFFFu, 24, 2, 0xFFFFFFF9u, 0x80000001u,
+          10, 0x80000000u, 0x00000001u, 0x8000u, 0x0000FFFFu, 0xF0F0F0F0u, 31, 0x7FFFFFF9u },
+    };
+    u32 k;
+    for (k = 0; k < 3; k++) {
+        run_prog("arm", armprog_arm, sizeof(armprog_arm), ARMPROG_ARM_ENTRY, 0, inputs[k]);
+        run_prog("thumb", armprog_thumb, sizeof(armprog_thumb), ARMPROG_THUMB_ENTRY, 0, inputs[k]);
+        run_prog("mix", armprog_mix, sizeof(armprog_mix), ARMPROG_MIX_ENTRY, 1, inputs[k]);
+    }
+}
+
 int main(void)
 {
     /* One line per group: when a check fails, the last printed group is the
@@ -1197,6 +1601,9 @@ int main(void)
         { "diagnostics", test_diagnostics },
         { "mre-runtime", test_mre_runtime },
         { "arm-exec", test_arm },
+        { "arm-v5te", test_arm_v5te },
+        { "thumb", test_thumb },
+        { "arm-programs", test_armprog },
         { "profiles", test_profiles }
     };
     int i;

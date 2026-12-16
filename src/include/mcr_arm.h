@@ -1,13 +1,17 @@
-/* MasstelOS - MCR ARM32 interpreter (the VXP executor).
+/* Francis's OS - MCR ARM32/Thumb interpreter (the VXP executor).
  *
  * A VXP file is ARM machine code; the phone's MRE kernel is what runs it. MCR
  * cannot link a MediaTek kernel, so it interprets the code itself and answers
  * the app's SVC calls (the vm_* API) from our own bridge.
  *
  * Scope, stated plainly:
- *   - ARM state only. The two VXP files inspected so far have bit0 = 0 on every
- *     callback and on vm_entry, so Thumb never appears. A bx with bit0 set stops
- *     with MCR_ARM_ERR_THUMB instead of guessing.
+ *   - ARM (A32, ARMv5TE) and Thumb (ARMv5T, src/mcr/exec/mcr_thumb.c) with
+ *     interworking: BX, BLX (register and immediate), LDR/LDM/POP into PC and
+ *     the SVC return all honour bit 0. Tank City is pure ARM, but other games
+ *     call Thumb helpers with `blx label` (Avengers at 0x113c78). The CPSR T
+ *     bit says which decoder runs.
+ *   - 32-bit Thumb-2 instructions other than BL/BLX stop with
+ *     MCR_ARM_ERR_THUMB; an ARMv5 toolchain never emits them.
  *   - No MMU, no caches, no coprocessor: those instructions stop the run with
  *     MCR_ARM_ERR_OPCODE and the PC, so the gap is a fact, not a silent wrong
  *     answer.
@@ -28,7 +32,7 @@
 
 #define MCR_ARM_REGIONS 8
 
-/* CPSR bits we keep. Only the condition flags and the T bit matter here. */
+/* CPSR bits we keep: the condition flags, Q (mcr_arm_internal.h) and T. */
 #define MCR_ARM_CPSR_T  (1u << 5)
 #define MCR_ARM_CPSR_N  (1u << 31)
 #define MCR_ARM_CPSR_Z  (1u << 30)
@@ -41,7 +45,7 @@ typedef enum {
     MCR_ARM_ERR_REGION,     /* region table full or overlapping */
     MCR_ARM_ERR_MEMORY,     /* unmapped read/write/fetch */
     MCR_ARM_ERR_OPCODE,     /* instruction MCR does not implement */
-    MCR_ARM_ERR_THUMB,      /* bx/blx to a Thumb address */
+    MCR_ARM_ERR_THUMB,      /* Thumb instruction MCR does not implement */
     MCR_ARM_ERR_SVC,        /* SVC with no handler, or handler refused */
     MCR_ARM_ERR_LIMIT       /* instruction budget used up */
 } mcr_arm_status;

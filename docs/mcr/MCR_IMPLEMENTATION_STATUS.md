@@ -20,7 +20,7 @@ Số liệu dưới đây đo trên máy, không phải ước lượng, trừ c
 | API | `api/mcr_api.c` | **PARTIAL** | 6/61 hàm |
 | Backend | `backend/mcr_backend.c` | **BLOCKED** | `mre-elf-arm` trả UNSUPPORTED |
 | Relocation loader | — | **NOT_IMPLEMENTED** | đặc tả PARTIAL |
-| Executor ARM | `exec/mcr_arm.c` | **IMPLEMENTED (partial)** | 16 test; 4211 lệnh thật của Tank City |
+| Executor ARM + Thumb | `exec/mcr_arm.c`, `exec/mcr_thumb.c` | **IMPLEMENTED** (ARMv5TE + Thumb ARMv5T; chưa Thumb-2) | UNIT TESTED: 16 + 12 + 6 test tay, 3 chương trình C biên dịch thật × 3 bộ input; xem `MCR_THUMB_INTERWORKING_REPORT.md` |
 | MRE Runtime (10 module) | `runtime/mre_*.c` | **PARTIAL** | chạy thật 4211 lệnh; xem `MRE_RUNTIME_ARCHITECTURE.md` |
 | API registry MRE | `runtime/mre_api.c` | **PARTIAL** | 23 dòng, 19 có thân hàm; xem `MRE_API_MATRIX.md` |
 | Resource decoder (PNG) | — | **NOT_IMPLEMENTED** | — |

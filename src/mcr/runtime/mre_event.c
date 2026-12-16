@@ -21,6 +21,7 @@
  * app's own state (r9 = data base) survives the call.
  */
 #include "mre_internal.h"
+#include "mcr_arm_internal.h"
 
 void mre_event_reset(mre_runtime *rt)
 {
@@ -66,14 +67,6 @@ mcr_status mre_event_call(mre_runtime *rt, u32 addr, u32 a0, u32 a1, u32 a2,
     if (addr == 0) {
         return MCR_ERR_STATE;
     }
-    if ((addr & 1u) != 0) {
-        /* Thumb callbacks are real in MRE, but this interpreter is A32 only.
-         * Record it and stop with a named error instead of jumping blind. */
-        rt->last_unknown_pc = addr;
-        rt->ev.faults++;
-        return MCR_ERR_UNSUPPORTED;
-    }
-
     saved = rt->cpu;
     sp = MRE_STACK_BASE + MRE_STACK_SZ - 8;
     rt->cpu.r[0] = a0;
@@ -83,7 +76,8 @@ mcr_status mre_event_call(mre_runtime *rt, u32 addr, u32 a0, u32 a1, u32 a2,
     rt->cpu.r[12] = 0;
     rt->cpu.r[13] = sp;
     rt->cpu.r[14] = MRE_IDLE_ADDR;
-    rt->cpu.r[15] = addr;
+    /* Bit 0 of a callback address selects Thumb, exactly as BX would. */
+    mcr_arm_x_bx(&rt->cpu, addr);
     mcr_arm_write_u32(&rt->cpu, sp, 0);
     mcr_arm_write_u32(&rt->cpu, sp + 4, MRE_IDLE_ADDR);
 

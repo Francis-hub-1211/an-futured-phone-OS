@@ -49,7 +49,7 @@ Nhãn bằng chứng dùng trong tài liệu: **CONFIRMED**, **STRONGLY_SUPPORTE
 | 8 | Timer Service | `src/mcr/runtime/mre_timer.c` | PARTIAL (ghi nhận, chưa tick) | harness ghi interval + cb |
 | 9 | Resource Manager | `src/mcr/runtime/mre_res.c` | IMPLEMENTED | 55 resource có tên + offset |
 | 10 | Application Lifecycle | `src/mcr/runtime/mre_lifecycle.c` | IMPLEMENTED | test chuyển trạng thái |
-| 11 | ARM Execution Backend | `src/mcr/exec/mcr_arm.c` | IMPLEMENTED (A32 một phần) | 16 test + chạy thật |
+| 11 | ARM Execution Backend | `src/mcr/exec/mcr_arm.c`, `src/mcr/exec/mcr_thumb.c` | IMPLEMENTED (ARMv5TE + Thumb, có interworking; chưa Thumb-2) | unit test + chương trình C biên dịch thật |
 
 Header: `src/include/mre_runtime.h` (công khai), `src/include/mre_internal.h` (nội bộ).
 

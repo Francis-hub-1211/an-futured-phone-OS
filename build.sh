@@ -50,7 +50,7 @@ MCR_SRC="src/mcr/core/mcr_core.c src/mcr/core/mcr_time.c \
          src/mcr/filesystem/mcr_fs.c src/mcr/resources/mcr_res.c \
          src/mcr/api/mcr_api.c src/mcr/backend/mcr_backend.c \
          src/mcr/loader/mcr_app.c src/mcr/audio/mcr_audio.c \
-         src/mcr/exec/mcr_arm.c \
+         src/mcr/exec/mcr_arm.c src/mcr/exec/mcr_thumb.c \
          src/mcr/runtime/mre_runtime.c src/mcr/runtime/mre_loader.c \
          src/mcr/runtime/mre_api.c src/mcr/runtime/mre_mem.c \
          src/mcr/runtime/mre_gfx.c src/mcr/runtime/mre_event.c \
@@ -99,7 +99,8 @@ $ZIG $CFLAGS -o build/mostest $COMMON tests/test_main.c
 
 # MCR has its own suite: it builds VXP images in memory and drives the runtime
 # end to end, so a regression in MCR cannot hide behind the OS tests.
-$ZIG $CFLAGS -o build/mcrtest $COMMON tests/mcr/mcr_test.c
+$ZIG $CFLAGS -o build/mcrtest $COMMON tests/mcr/mcr_test.c \
+    tests/mcr/armprog/prog.c tests/mcr/armprog/mix_arm.c tests/mcr/armprog/mix_thumb.c
 
 # Read-only probe: points the real parser and validator at a file on disk and
 # prints what MCR would do with it. Runs no guest code and does not modify the
