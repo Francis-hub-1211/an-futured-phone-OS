@@ -68,15 +68,21 @@ mcr_status mre_loader_setup(mre_runtime *rt, const u8 *file, u32 size,
         return st;
     }
     {
+        /* ZI and the rest of the window are zero: the earlier app's bytes must
+         * not leak in, and games read a few bytes past their BSS (Assassin's
+         * Creed reads 4 bytes past 0x121860, the end of RO+RW+ZI). */
         u32 i;
-        for (i = 0; i < rt->zi_size; i++) {
-            rt->image[rt->ro_size + rt->rw_size + i] = 0;
+        for (i = rt->ro_size + rt->rw_size; i < MRE_IMAGE_MAX; i++) {
+            rt->image[i] = 0;
         }
     }
     rt->image_size = rt->ro_size + rt->rw_size + rt->zi_size;
 
     mcr_arm_reset(&rt->cpu);
-    st = (mcr_status)mcr_arm_map(&rt->cpu, MRE_IMAGE_BASE, rt->image_size,
+    /* The whole image window is mapped, not just RO+RW+ZI: on the phone the
+     * memory after an app's BSS is ordinary RAM, so a read just past the end
+     * is not a fault there either. */
+    st = (mcr_status)mcr_arm_map(&rt->cpu, MRE_IMAGE_BASE, MRE_IMAGE_MAX,
                                  rt->image, 1, 1);
     if (st != MCR_OK) {
         load_reason(rt, "image region refused");

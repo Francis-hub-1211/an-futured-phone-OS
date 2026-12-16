@@ -28,6 +28,7 @@
 #include "mos_platform.h"
 #include "armprog/prog.h"
 #include "armprog_fixture.h"
+#include "zlib_fixtures.h"
 
 static int g_checks;
 static int g_fails;
@@ -935,17 +936,20 @@ static void test_mre_runtime(void)
      * The screen lives in the backing block, so the test points at its own. */
     rt.gfx.screen = (u16 *)(void *)g_backing;
     mre_gfx_reset(&rt);
-    rt.gfx.color = 0x1234;
-    /* vm_graphic_set_clip takes two inclusive corners (vmgraph.h). */
-    mre_gfx_set_clip(&rt, 0, 0, MRE_SCREEN_W - 1, MRE_SCREEN_H - 1);
-    mre_gfx_fill_rect(&rt, 10, 20, 4, 3);
-    CHECK_EQ(rt.gfx.pixels_written, 12);
-    CHECK_EQ(rt.gfx.screen[20 * MRE_SCREEN_W + 10], 0x1234);
-    mre_gfx_fill_rect(&rt, -5, -5, 4, 4);
-    CHECK_EQ(rt.gfx.pixels_written, 12);
-    mre_gfx_set_clip(&rt, 30, 30, 31, 31);    /* corners 30..31 = 2x2 */
-    mre_gfx_fill_rect(&rt, 25, 25, 20, 20);   /* 2x2 left inside the clip */
-    CHECK_EQ(rt.gfx.pixels_written, 16);
+    {
+        mre_surf disp;
+        CHECK(mre_gfx_buf_surf(&rt, MRE_FB_BASE, &disp));
+        /* vm_graphic_set_clip takes two inclusive corners (vmgraph.h). */
+        mre_gfx_set_clip(&rt, 0, 0, MRE_SCREEN_W - 1, MRE_SCREEN_H - 1);
+        mre_gfx_fill(&rt, &disp, 10, 20, 4, 3, 0x1234);
+        CHECK_EQ(rt.gfx.pixels_written, 12);
+        CHECK_EQ(rt.gfx.screen[20 * MRE_SCREEN_W + 10], 0x1234);
+        mre_gfx_fill(&rt, &disp, -5, -5, 4, 4, 0x1234);
+        CHECK_EQ(rt.gfx.pixels_written, 12);
+        mre_gfx_set_clip(&rt, 30, 30, 31, 31);    /* corners 30..31 = 2x2 */
+        mre_gfx_fill(&rt, &disp, 25, 25, 20, 20, 0x1234);   /* 2x2 inside the clip */
+        CHECK_EQ(rt.gfx.pixels_written, 16);
+    }
     /* colour struct: the 888 word wins over the 565 word (vmgraph.h) */
     {
         const u8 raw[8] = { 0xFF, 0xFF, 0, 0, 0x58, 0xCE, 0xFF, 0xFF };
@@ -1473,6 +1477,247 @@ static void test_thumb(void)
     CHECK_EQ(arm_svc_last, 5);
 }
 
+/* ------------------------------------------------- MRE runtime services -- */
+
+/* 3x2 GIF89a (Pillow): red, green, [transparent] / blue, white, red. */
+static const u8 k_gif[] = {
+    0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x03, 0x00, 0x02, 0x00, 0x82, 0x00, 0x00, 0xff,
+    0x00, 0x00, 0x00, 0xff, 0x00, 0xff, 0x00, 0xff, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x21, 0xf9, 0x04, 0x01, 0x00,
+    0x00, 0x02, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x02, 0x00, 0x00, 0x08,
+    0x09, 0x00, 0x01, 0x04, 0x10, 0x30, 0x80, 0x00, 0x80, 0x80, 0x00, 0x3b};
+/* 2x2 RGBA PNG (Pillow): red, alpha 0 / blue, green alpha 200. */
+static const u8 k_png[] = {
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+    0x44, 0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x06, 0x00, 0x00,
+    0x00, 0x72, 0xb6, 0x0d, 0x24, 0x00, 0x00, 0x00, 0x16, 0x49, 0x44, 0x41, 0x54, 0x78,
+    0x5e, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x9f, 0x01, 0x02, 0xfe, 0xff, 0x67, 0xf8, 0xcf,
+    0x70, 0x02, 0x00, 0x2d, 0xad, 0x05, 0xc4, 0x83, 0x37, 0xf0, 0x19, 0x00, 0x00, 0x00,
+    0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
+
+static u16 guest16(mre_runtime *rt, u32 addr)
+{
+    u8 b[2] = {0, 0};
+    mcr_arm_read_bytes(&rt->cpu, addr, b, 2);
+    return (u16)(b[0] | (b[1] << 8));
+}
+
+static u32 guest32(mre_runtime *rt, u32 addr)
+{
+    u32 v = 0;
+    mcr_arm_read_u32(&rt->cpu, addr, &v);
+    return v;
+}
+
+static void put_wpath(mre_runtime *rt, u32 at, const char *s)
+{
+    u32 i = 0;
+    for (;;) {
+        u8 b[2];
+        b[0] = (u8)s[i];
+        b[1] = 0;
+        mcr_arm_write_bytes(&rt->cpu, at + i * 2u, b, 2);
+        if (s[i] == '\0') {
+            break;
+        }
+        i++;
+    }
+}
+
+/* Calls one import by name, the way the guest's trampoline would. */
+static u32 call_api(mre_runtime *rt, const char *name, u32 r0, u32 r1, u32 r2, u32 r3)
+{
+    const u32 stub = mre_api_resolve(rt, name);
+    u16 i;
+    for (i = 0; i < rt->api.count; i++) {
+        if (rt->api.imports[i].addr == stub) {
+            rt->cpu.r[0] = r0;
+            rt->cpu.r[1] = r1;
+            rt->cpu.r[2] = r2;
+            rt->cpu.r[3] = r3;
+            return mre_api_dispatch(rt, i);
+        }
+    }
+    return 0xDEADBEEFu;
+}
+
+static void test_mre_services(void)
+{
+    static mre_runtime rt;
+    u32 a, b, c;
+
+    CHECK_EQ(mre_runtime_init(&rt), MCR_OK);
+    CHECK_EQ(mre_runtime_open(&rt, zf_pack, sizeof(zf_pack), g_backing, sizeof(g_backing)), MCR_OK);
+    rt.cpu.r[13] = MRE_STACK_BASE + MRE_STACK_SZ - 64;
+
+    /* heap: free blocks are reused, realloc keeps the bytes */
+    a = mre_mem_alloc(&rt, 100);
+    b = mre_mem_alloc(&rt, 100);
+    CHECK(a != 0 && b != 0 && a != b);
+    mre_mem_free(&rt, a);
+    c = mre_mem_alloc(&rt, 64);
+    CHECK_EQ(c, a);                               /* first fit reuses the hole */
+    mcr_arm_write_u32(&rt.cpu, b, 0xCAFEBABEu);
+    c = mre_mem_realloc(&rt, b, 4096);
+    CHECK(c != 0);
+    CHECK_EQ(guest32(&rt, c), 0xCAFEBABEu);
+    CHECK_EQ(mre_mem_alloc(&rt, MRE_HEAP_SZ * 2u), 0);
+
+    /* canvas: handle is the guest address, pixels at +32, frame_prop at +8 */
+    a = mre_gfx_create_canvas(&rt, 5, 4);
+    CHECK(a >= MRE_HEAP_BASE && a < MRE_HEAP_BASE + MRE_HEAP_SZ);
+    CHECK_EQ(call_api(&rt, "vm_graphic_get_canvas_buffer", a, 0, 0, 0), a + 32u);
+    CHECK_EQ(call_api(&rt, "vm_graphic_get_img_property", a, 0, 0, 0), a + 8u);
+    CHECK_EQ(guest16(&rt, a + 8u + 6u), 5);       /* frame_prop.width  */
+    CHECK_EQ(guest16(&rt, a + 8u + 8u), 4);       /* frame_prop.height */
+
+    /* layers: base layer is handle 0; flush composites and skips the
+     * upper layer's transparent colour */
+    {
+        u32 handles;
+        mre_surf l0, l1;
+        CHECK_EQ(call_api(&rt, "vm_graphic_create_layer", 0, 0, 240, 320), 0);
+        rt.cpu.r[13] -= 8;                      /* 5th argument: trans = 0xF81F */
+        mcr_arm_write_u32(&rt.cpu, rt.cpu.r[13], 0xF81Fu);
+        CHECK_EQ(call_api(&rt, "vm_graphic_create_layer", 0, 0, 240, 320), 1);
+        rt.cpu.r[13] += 8;
+        CHECK(mre_gfx_layer_surf(&rt, 0, &l0));
+        CHECK(mre_gfx_layer_surf(&rt, 1, &l1));
+        CHECK(l0.addr != l1.addr && l0.addr != MRE_FB_BASE);
+        mre_gfx_fill(&rt, &l0, 0, 0, 240, 320, 0x001F);       /* blue */
+        mre_gfx_fill(&rt, &l1, 0, 0, 240, 320, 0xF81F);       /* all transparent */
+        mre_gfx_fill(&rt, &l1, 10, 10, 2, 2, 0xF800);         /* red square */
+        handles = mre_mem_alloc(&rt, 8);
+        mcr_arm_write_u32(&rt.cpu, handles, 0);
+        mcr_arm_write_u32(&rt.cpu, handles + 4u, 1);
+        CHECK_EQ(call_api(&rt, "vm_graphic_flush_layer", handles, 2, 0, 0), 0);
+        CHECK_EQ(rt.gfx.screen[0], 0x001F);
+        CHECK_EQ(rt.gfx.screen[10 * 240 + 10], 0xF800);
+        CHECK_EQ(rt.gfx.screen[5 * 240 + 5], 0x001F);
+        CHECK(mre_runtime_screen(&rt) == rt.gfx.screen);
+        CHECK_EQ(call_api(&rt, "vm_graphic_clear_layer_bg", 1, 0, 0, 0), 0);
+        CHECK_EQ(l1.px[10 * 240 + 10], 0xF81F);
+        CHECK_EQ(call_api(&rt, "vm_graphic_active_layer", 7, 0, 0, 0), (u32)-1);
+    }
+
+    /* GIF: palette, transparency index -> key colour + canvas trans */
+    {
+        const u32 img = mre_mem_alloc(&rt, sizeof(k_gif));
+        mcr_arm_write_bytes(&rt.cpu, img, k_gif, sizeof(k_gif));
+        a = call_api(&rt, "vm_graphic_load_image", img, sizeof(k_gif), 0, 0);
+        CHECK(a >= MRE_HEAP_BASE);
+        b = a + 32u;
+        CHECK_EQ(guest16(&rt, b), 0xF800);
+        CHECK_EQ(guest16(&rt, b + 2u), 0x07E0);
+        CHECK_EQ(guest16(&rt, b + 4u), 0xF81F);
+        CHECK_EQ(guest16(&rt, b + 6u), 0x001F);
+        CHECK_EQ(guest16(&rt, b + 8u), 0xFFFF);
+        CHECK_EQ(guest16(&rt, b + 10u), 0xF800);
+        CHECK_EQ(mre_gfx_canvas_by_handle(&rt, a)->trans, 0xF81F);
+    }
+
+    /* PNG with alpha: alpha < 128 becomes the key colour */
+    {
+        const u32 img = mre_mem_alloc(&rt, sizeof(k_png));
+        mcr_arm_write_bytes(&rt.cpu, img, k_png, sizeof(k_png));
+        a = call_api(&rt, "vm_graphic_load_image", img, sizeof(k_png), 0, 0);
+        CHECK(a >= MRE_HEAP_BASE);
+        b = a + 32u;
+        CHECK_EQ(guest16(&rt, b), 0xF800);
+        CHECK_EQ(guest16(&rt, b + 2u), 0xF81F);
+        CHECK_EQ(guest16(&rt, b + 4u), 0x001F);
+        CHECK_EQ(guest16(&rt, b + 6u), 0x07E0);
+        /* blt skips the canvas's transparent pixel */
+        {
+            mre_surf l0;
+            CHECK(mre_gfx_layer_surf(&rt, 0, &l0));
+            mre_gfx_reset_clip(&rt);
+            l0.px[0] = 0x1111;
+            l0.px[1] = 0x2222;
+            mre_gfx_blt(&rt, l0.addr, 0, 0, b, 0, 0, 2, 1, 255u, 0);
+            CHECK_EQ(l0.px[0], 0xF800);
+            CHECK_EQ(l0.px[1], 0x2222);
+        }
+        /* a JPEG is refused with an error code, not a fake canvas */
+        mcr_arm_write_u32(&rt.cpu, img, 0xE0FFD8FFu);
+        CHECK_EQ(call_api(&rt, "vm_graphic_load_image", img, sizeof(k_png), 0, 0), (u32)-8);
+    }
+
+    /* RAM files: create, write, reopen, read, seek; the app's own file */
+    {
+        const u32 path = mre_mem_alloc(&rt, 128);
+        const u32 buf = mre_mem_alloc(&rt, 64);
+        const u32 n = mre_mem_alloc(&rt, 4);
+        s32 h;
+        put_wpath(&rt, path, "E:/Game/Save.DAT");
+        CHECK_EQ(call_api(&rt, "vm_file_open", path, 1, 1, 0), (u32)-2);   /* missing */
+        h = (s32)call_api(&rt, "vm_file_open", path, 4, 1, 0);           /* create */
+        CHECK(h > 0);
+        mcr_arm_write_bytes(&rt.cpu, buf, "score=42", 8);
+        CHECK_EQ(call_api(&rt, "vm_file_write", (u32)h, buf, 8, n), 8);
+        CHECK_EQ(guest32(&rt, n), 8);
+        call_api(&rt, "vm_file_close", (u32)h, 0, 0, 0);
+        put_wpath(&rt, path, "e:\\\\game\\\\save.dat");
+        h = (s32)call_api(&rt, "vm_file_open", path, 1, 1, 0);
+        CHECK(h > 0);
+        CHECK_EQ(call_api(&rt, "vm_file_seek", (u32)h, 6, 1, 0), 0);
+        CHECK_EQ(call_api(&rt, "vm_file_read", (u32)h, buf, 10, n), 2);
+        CHECK_EQ(guest16(&rt, buf), ('4' | ('2' << 8)));
+        CHECK_EQ(call_api(&rt, "vm_file_is_eof", (u32)h, 0, 0, 0), 1);
+        call_api(&rt, "vm_file_close", (u32)h, 0, 0, 0);
+        CHECK_EQ(call_api(&rt, "vm_file_get_attributes", path, 0, 0, 0), 0x20);
+        put_wpath(&rt, path, "e:\\\\app.vxp");
+        h = (s32)call_api(&rt, "vm_file_open", path, 1, 1, 0);
+        CHECK(h > 0);
+        CHECK_EQ(call_api(&rt, "vm_file_read", (u32)h, buf, 4, n), 4);
+        CHECK_EQ(guest32(&rt, buf), mre_rd32(zf_pack));
+        call_api(&rt, "vm_file_close", (u32)h, 0, 0, 0);
+        CHECK_EQ(call_api(&rt, "vm_file_open", path, 4, 1, 0), (u32)-2);   /* read-only */
+    }
+
+    /* timers: ids reuse freed slots */
+    CHECK_EQ(call_api(&rt, "vm_create_timer", 100, 0x00100000u, 0, 0), 1);
+    CHECK_EQ(call_api(&rt, "vm_create_timer", 100, 0x00100004u, 0, 0), 2);
+    CHECK_EQ(call_api(&rt, "vm_delete_timer", 1, 0, 0, 0), 0);
+    CHECK_EQ(call_api(&rt, "vm_delete_timer", 1, 0, 0, 0), (u32)-1);
+    CHECK_EQ(call_api(&rt, "vm_create_timer", 50, 0x00100008u, 0, 0), 1);
+
+    /* vm_get_time: the host clock plus the seconds the app has run */
+    {
+        const u32 t = mre_mem_alloc(&rt, 24);
+        mre_runtime_set_time(&rt, 2026, 12, 31, 23, 59, 30);
+        rt.now_ms = 45000;
+        CHECK_EQ(call_api(&rt, "vm_get_time", t, 0, 0, 0), 0);
+        CHECK_EQ(guest32(&rt, t), 2027);
+        CHECK_EQ(guest32(&rt, t + 4u), 1);
+        CHECK_EQ(guest32(&rt, t + 8u), 1);
+        CHECK_EQ(guest32(&rt, t + 12u), 0);
+        CHECK_EQ(guest32(&rt, t + 16u), 0);
+        CHECK_EQ(guest32(&rt, t + 20u), 15);
+    }
+
+    /* vm_get_vm_tag reads this container's tags (tag 0x04 = app name) */
+    {
+        const u32 buf = mre_mem_alloc(&rt, 32);
+        const u32 size = mre_mem_alloc(&rt, 4);
+        char name[16];
+        mcr_arm_write_u32(&rt.cpu, size, 32);
+        CHECK_EQ(call_api(&rt, "vm_get_vm_tag", 0, 0x04, buf, size), 1);
+        CHECK_EQ(guest32(&rt, size), 8);
+        mcr_arm_read_cstr(&rt.cpu, buf, name, sizeof(name));
+        CHECK(strcmp(name, "TestApp") == 0);
+        CHECK_EQ(call_api(&rt, "vm_get_vm_tag", 0, 0x77, buf, size), (u32)-3);
+    }
+
+    /* no system callback registered: starting is not an error */
+    CHECK_EQ(mre_runtime_start(&rt, 1000), MCR_OK);
+    /* vm_exit_app asks to stop; ticks then do nothing */
+    call_api(&rt, "vm_exit_app", 0, 0, 0, 0);
+    CHECK_EQ(mre_runtime_exit_requested(&rt), 1);
+    CHECK_EQ(mre_runtime_tick(&rt, 999999u, 1000), MCR_OK);
+    mre_runtime_close(&rt);
+}
+
 /* Real compiled code: tests/mcr/armprog built for ARMv5TE as ARM, as Thumb,
  * and as an ARM->Thumb->ARM(SVC) mix (tools/mkarmprog.sh). The answers come
  * from the same C source compiled for this host. */
@@ -1604,6 +1849,7 @@ int main(void)
         { "arm-v5te", test_arm_v5te },
         { "thumb", test_thumb },
         { "arm-programs", test_armprog },
+        { "mre-services", test_mre_services },
         { "profiles", test_profiles }
     };
     int i;

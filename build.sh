@@ -56,7 +56,8 @@ MCR_SRC="src/mcr/core/mcr_core.c src/mcr/core/mcr_time.c \
          src/mcr/runtime/mre_gfx.c src/mcr/runtime/mre_event.c \
          src/mcr/runtime/mre_input.c src/mcr/runtime/mre_timer.c \
          src/mcr/runtime/mre_res.c src/mcr/runtime/mre_img.c src/mcr/runtime/mre_text.c \
-         src/mcr/runtime/mre_lifecycle.c \
+         src/mcr/runtime/mre_lifecycle.c src/mcr/runtime/mre_fs.c \
+         src/mcr/runtime/mre_api_gfx.c src/mcr/runtime/mre_api_sys.c \
          src/mcr/diagnostics/mcr_diag.c"
 COMMON="src/core/mos_string.c src/core/mos_printf.c src/core/mos_log.c \
         src/core/mos_settings.c \
@@ -99,7 +100,7 @@ $ZIG $CFLAGS -o build/mostest $COMMON tests/test_main.c
 
 # MCR has its own suite: it builds VXP images in memory and drives the runtime
 # end to end, so a regression in MCR cannot hide behind the OS tests.
-$ZIG $CFLAGS -o build/mcrtest $COMMON tests/mcr/mcr_test.c \
+$ZIG $CFLAGS -Itests/data -o build/mcrtest $COMMON tests/mcr/mcr_test.c \
     tests/mcr/armprog/prog.c tests/mcr/armprog/mix_arm.c tests/mcr/armprog/mix_thumb.c
 
 # Read-only probe: points the real parser and validator at a file on disk and
@@ -115,6 +116,10 @@ $ZIG $CFLAGS -o build/mcrprobe tools/mcr_probe.c \
     src/mcr/parser/mcr_validate.c src/mcr/backend/mcr_backend.c \
     src/mcr/container/mcr_inflate.c src/mcr/container/mcr_container.c \
     src/core/mos_string.c
+
+# Headless MRE runner: runs one .vxp with a virtual clock, scripted keys and
+# screenshots (build/mrerun game.vxp --ms 8000 --keys 3000:ok --shots 2000).
+$ZIG $CFLAGS -o build/mrerun $COMMON tools/mre_run.c
 
 echo "== ARM payload =="
 ARMFLAGS="-target arm-freestanding-eabi -mcpu=cortex_a7 -marm -mfloat-abi=soft \

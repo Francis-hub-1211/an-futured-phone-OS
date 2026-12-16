@@ -33,9 +33,9 @@
 
 #define MRE_SCREEN_W 240
 #define MRE_SCREEN_H 320
-#define MRE_MAX_IMPORTS 96
+#define MRE_MAX_IMPORTS 256
 #define MRE_NAME_MAX 48
-#define MRE_MAX_TIMERS 8
+#define MRE_MAX_TIMERS 32
 #define MRE_INPUT_QUEUE 16
 
 /* Guest layout. Every number is the one the working host harness uses
@@ -50,13 +50,21 @@
 /* The RGB565 screen is mapped into guest memory so the guest can draw through
  * vm_graphic_get_layer_buffer(0) / vm_graphic_blt, as it does on the phone. */
 #define MRE_FB_BASE       0x03000000u
-#define MRE_MAX_CANVASES  4
+#define MRE_MAX_CANVASES  128
+/* vmgraph.h MAX_LAYER is 16; the games seen use 1 to 3. */
+#define MRE_MAX_LAYERS    16
+/* vmgraph.h: VM_CANVAS_DATA_OFFSET 32 = signature + frame_prop, pixels after. */
+#define MRE_CANVAS_HDR    32u
+#define MRE_CANVAS_PROP   8u
+#define MRE_NO_TRANS      (-1)
 
 #define MRE_IMAGE_MAX     (512u * 1024u)
 #define MRE_CONTEXT_SZ    0x1000u
 #define MRE_DATA_SZ       0x10000u
 #define MRE_STACK_SZ      0x10000u
-#define MRE_HEAP_SZ       (1024u * 1024u)
+/* The VXP tag 0x0F asks for 800 KB in the games measured; Assassin's Creed
+ * asks vm_malloc for 2 MiB at once. 4 MiB covers both with room for canvases. */
+#define MRE_HEAP_SZ       (4u * 1024u * 1024u)
 #define MRE_STUB_SZ       0x4000u
 /* RGB565 screen, kept in the backing block so an idle runtime owns no pixels. */
 #define MRE_SCREEN_BYTES  ((u32)MRE_SCREEN_W * MRE_SCREEN_H * 2u)
@@ -121,20 +129,46 @@ typedef struct {
     void *log_user;
 } mre_api_state;
 
+/* Guest heap blocks, kept host-side so the guest cannot corrupt them.
+ * Blocks tile the heap in address order; free neighbours are merged. */
+#define MRE_MEM_BLOCKS 4096
+typedef struct {
+    u32 addr;
+    u32 size;
+    u8 used;
+} mre_mem_block;
 typedef struct {
     u32 base;
     u32 limit;
-    u32 ptr;
+    u32 ptr;              /* highest address handed out so far (statistics) */
     u32 allocations;
     u32 failures;
+    u32 in_use;           /* bytes currently allocated */
+    u32 peak;
+    u32 count;
+    mre_mem_block blocks[MRE_MEM_BLOCKS];
 } mre_mem_state;
 
+/* A canvas lives in guest memory as the SDK lays it out: the handle IS its
+ * guest address (vmgraph.h: frame_buffer = hcanvas + signature + frame_prop),
+ * frame_prop at +8, RGB565 pixels at +MRE_CANVAS_HDR. */
 typedef struct {
-    u32 handle;           /* 1-based id the guest sees                     */
-    u32 buf;              /* guest address of the RGB565 pixels            */
-    u32 prop;             /* guest address of the frame_prop structure     */
+    u32 base;             /* handle = guest address of the canvas header   */
     u32 w, h;
+    s32 trans;            /* transparent RGB565 colour, or MRE_NO_TRANS    */
+    u8 used;
 } mre_canvas;
+
+/* A layer: an RGB565 buffer in guest memory placed at (x, y) on the screen.
+ * vm_graphic_flush_layer composites layers onto the display. */
+typedef struct {
+    u32 buf;
+    s32 x, y, w, h;
+    s32 trans;
+    u8 used;
+    u8 owns_canvas;       /* created with VM_CREATE_CANVAS                 */
+    u32 canvas;
+} mre_layer;
 
 typedef struct {
     u16 *screen;          /* points into the backing block, NULL when empty */
@@ -156,7 +190,39 @@ typedef struct {
     u32 canvas_count;
     u32 next_canvas_handle;
     mre_canvas canvas[MRE_MAX_CANVASES];
+    mre_layer layer[MRE_MAX_LAYERS];
+    s32 active_layer;
+    u32 flushes;            /* vm_graphic_flush_layer calls that reached the display */
+    u32 alpha_layer;        /* handle given to set_alpha_blending_layer, +1 */
+    u32 key_color;          /* colour that marks transparent pixels in decoded images */
 } mre_gfx_state;
+
+/* RAM file system for vm_file_* (mre_fs.c). Nothing touches the host disk. */
+#define MRE_FS_FILES      48
+#define MRE_FS_HANDLES    16
+#define MRE_FS_NAME       96
+typedef struct {
+    char name[MRE_FS_NAME];     /* lower-case ASCII path, '\\' separators */
+    u32 data;                   /* guest heap address of the bytes         */
+    u32 size;
+    u32 cap;
+    u8 used;
+    u8 is_dir;
+    u8 attr;
+} mre_fs_file;
+typedef struct {
+    s32 file;                   /* index into files, -1 when free          */
+    u32 pos;
+    u8 mode;
+} mre_fs_handle;
+typedef struct {
+    mre_fs_file files[MRE_FS_FILES];
+    mre_fs_handle handles[MRE_FS_HANDLES];
+    s32 find_next;              /* vm_find_first/next cursor               */
+    char find_pattern[MRE_FS_NAME];
+    u32 opens;
+    u32 failures;
+} mre_fs_state;
 
 typedef struct {
     u32 sysevt_cb;
@@ -218,6 +284,18 @@ typedef struct {
 
     u32 img_scratch;       /* guest heap block reused by the PNG decoder */
     u32 img_scratch_bytes;
+    u32 img_scratch2;      /* second block: gathered IDAT / GIF code stream */
+    u32 img_scratch2_bytes;
+
+    mre_fs_state fs;
+    /* Wall clock the host gives (mre_runtime_set_time); vm_get_time adds the
+     * seconds the app has been running. */
+    u8 clock_valid;
+    s32 clock_year, clock_mon, clock_day, clock_hour, clock_min, clock_sec;
+    u8 exit_requested;     /* the app called vm_exit_app */
+    u32 stat_block;        /* vm_get_malloc_stat answer, one block */
+    u32 imei_str;          /* vm_get_imei / imsi answers, one block each */
+    u32 imsi_str;
 
     u32 svc_unknown;
     u32 last_unknown_imm;
@@ -261,6 +339,15 @@ void mre_runtime_set_log(mre_runtime *rt, mre_log_fn fn, void *user);
 /* Event delivery. The host loop drives these after the app parks.
  * The numbers are read from the app's own switch tables (mre_event.c), and
  * docs/mcr/MRE_API_MATRIX.md labels them INFERRED. */
+/* vmsys.h VM_MSG_*: PAINT 1, ACTIVE 2, INACTIVE 3, CREATE 4, QUIT 5, HIDE 6.
+ * The phone sends CREATE, ACTIVE, PAINT when an app starts. Tank City's own
+ * switch reads 2 as start, which is ACTIVE. */
+#define MRE_SYSEVT_PAINT      1u
+#define MRE_SYSEVT_ACTIVE     2u
+#define MRE_SYSEVT_INACTIVE   3u
+#define MRE_SYSEVT_CREATE     4u
+#define MRE_SYSEVT_QUIT       5u
+#define MRE_SYSEVT_HIDE       6u
 #define MRE_SYSEVT_APP_START  2u
 #define MRE_SYSEVT_APP_PAUSE  3u
 #define MRE_SYSEVT_APP_RESUME 4u
@@ -280,6 +367,14 @@ mcr_status mre_runtime_deliver(mre_runtime *rt, u32 event, u32 param, u32 budget
 mcr_status mre_runtime_key(mre_runtime *rt, u32 action, int key, u32 budget);
 mcr_status mre_runtime_pen(mre_runtime *rt, u32 action, int x, int y, u32 budget);
 mcr_status mre_runtime_tick(mre_runtime *rt, u32 now_ms, u32 budget);
+/* Sends CREATE, PAINT and ACTIVE when an app starts (order: mre_runtime.c).
+ * An app that registered no system callback is not an error. */
+mcr_status mre_runtime_start(mre_runtime *rt, u32 budget);
+/* Wall clock for vm_get_time (local time). */
+void mre_runtime_set_time(mre_runtime *rt, int year, int mon, int day, int hour,
+                          int min, int sec);
+/* 1 once the app asked to exit (vm_exit_app). */
+int mre_runtime_exit_requested(const mre_runtime *rt);
 int mre_key_from_mos(int key);
 
 /* The registry, row by row. Count first, then index 0 .. count-1. */

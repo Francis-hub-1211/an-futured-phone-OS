@@ -82,12 +82,19 @@ mcr_status mre_event_call(mre_runtime *rt, u32 addr, u32 a0, u32 a1, u32 a2,
     mcr_arm_write_u32(&rt->cpu, sp + 4, MRE_IDLE_ADDR);
 
     st = mcr_arm_run(&rt->cpu, budget, MRE_IDLE_ADDR);
-    rt->cpu = saved;
-
     rt->ev.delivered++;
-    if (st == MCR_ARM_OK || st == MCR_ARM_ERR_LIMIT) {
+    /* vm_exit_app stops the guest mid-call through the SVC handler; that is
+     * a clean end, not a fault. */
+    if (rt->exit_requested) {
+        rt->cpu = saved;
         return MCR_OK;
     }
+    if (st == MCR_ARM_OK || st == MCR_ARM_ERR_LIMIT) {
+        rt->cpu = saved;
+        return MCR_OK;
+    }
+    /* On a fault the CPU is NOT restored: stop_pc, the registers and LR are
+     * what a debugger needs to find the cause. */
     rt->ev.faults++;
     mre_lifecycle_set(rt, MRE_STATE_FAULT, mcr_arm_status_name((int)st));
     return MCR_ERR_CRASH;

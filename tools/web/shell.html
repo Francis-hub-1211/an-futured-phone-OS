@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Francis's OS emulator</title>
+<meta name="claude:search" content="A browser emulator for Francis's OS, a feature-phone operating system for a 240x320 screen. You press the on-screen keypad or the keyboard to use the launcher, calculator, calendar, clock and settings, and can open an MRE .vxp game file from your device to run it in the built-in ARM interpreter. It looks like a black candy-bar phone on a cyan background. Also known as a feature phone simulator or MRE VXP player.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&family=IBM+Plex+Sans:wght@400;500&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#19b3c6,#05343b);--ink:light-dark(#04181c,#e6fbff);--soft:light-dark(#0b4c55,#8fd9e3);--hot:#ff5a36;--body:#15171b;--key:#2a2e35;--keyhi:#3b4049}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"Chakra Petch",system-ui,sans-serif;line-height:1.05;margin:0}
+button,label.btn{font:inherit}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+main{max-width:1100px;margin:0 auto;padding:clamp(16px,3vw,40px) max(16px,4vw);display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:clamp(20px,4vw,56px);align-items:start}
+@media(max-width:760px){main{grid-template-columns:minmax(0,1fr);justify-items:center}}
+.phone{width:min(100%,330px);background:linear-gradient(160deg,#2b2f36,var(--body) 40%);border-radius:34px 34px 46px 46px;padding:22px 18px 20px;box-shadow:inset 0 2px 0 #4a505a,inset 0 -3px 0 #0a0b0d,0 24px 40px -18px #0009;user-select:none;-webkit-user-select:none;touch-action:manipulation}
+.brand{text-align:center;color:#9aa3ad;font:600 12px "Chakra Petch",sans-serif;letter-spacing:.02em;margin-bottom:10px}
+.glass{background:#050607;border-radius:8px;padding:8px;box-shadow:inset 0 0 0 1px #000,0 1px 0 #3b4049}
+canvas{display:block;width:100%;aspect-ratio:3/4;image-rendering:pixelated;border-radius:2px;background:#0b1830}
+.pad{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:16px}
+.k{min-height:44px;border:0;border-radius:12px;background:linear-gradient(#353a42,var(--key));color:#e8edf2;font:600 17px "Chakra Petch",sans-serif;box-shadow:0 2px 0 #0b0c0f,inset 0 1px 0 #4b515b;cursor:pointer;touch-action:none}
+.k small{display:block;font:500 10px "IBM Plex Sans",sans-serif;color:#9aa3ad;margin-top:-3px}
+.k.on,.k:active{background:var(--keyhi);transform:translateY(1px);box-shadow:0 1px 0 #0b0c0f}
+.k:focus-visible{outline:2px solid var(--hot);outline-offset:2px}
+.k.ok{background:linear-gradient(#ff7a5c,var(--hot));color:#fff;box-shadow:0 2px 0 #8a2a14}
+.k.soft{font-size:13px}
+.nav{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+</style>
+<main>
+<section class="phone" aria-label="Phone">
+  <div class="brand">FRANCIS'S OS</div>
+  <div class="glass"><canvas id="lcd" width="240" height="320" aria-label="Phone screen, 240 by 320"></canvas></div>
+  <div class="pad" id="pad">
+    <div class="nav">
+      <button class="k soft" data-k="6" aria-label="Left soft key">—</button>
+      <button class="k" data-k="1" aria-label="Up">▲</button>
+      <button class="k soft" data-k="7" aria-label="Right soft key">—</button>
+      <button class="k" data-k="3" aria-label="Left">◀</button>
+      <button class="k ok" data-k="5">OK</button>
+      <button class="k" data-k="4" aria-label="Right">▶</button>
+      <button class="k soft" data-k="8">C</button>
+      <button class="k" data-k="2" aria-label="Down">▼</button>
+      <button class="k soft" data-k="8">Back</button>
+    </div>
+    <button class="k" data-k="10">1<small>.,?</small></button>
+    <button class="k" data-k="11">2<small>abc</small></button>
+    <button class="k" data-k="12">3<small>def</small></button>
+    <button class="k" data-k="13">4<small>ghi</small></button>
+    <button class="k" data-k="14">5<small>jkl</small></button>
+    <button class="k" data-k="15">6<small>mno</small></button>
+    <button class="k" data-k="16">7<small>pqrs</small></button>
+    <button class="k" data-k="17">8<small>tuv</small></button>
+    <button class="k" data-k="18">9<small>wxyz</small></button>
+    <button class="k" data-k="19">*</button>
+    <button class="k" data-k="9">0<small>␣</small></button>
+    <button class="k" data-k="20">#</button>
+  </div>
+</section>
+
+<style>
+.side{display:grid;gap:20px;padding-top:8px;width:100%}
+.side h1{font-size:clamp(32px,5vw,48px)}
+.lede{margin:10px 0 0;max-width:60ch;color:var(--soft)}
+.card{background:light-dark(#ffffffd9,#0a252b);border-radius:16px;padding:18px}
+.card h2{font-size:20px;margin-bottom:8px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:var(--ink);color:var(--bg);font-weight:500;cursor:pointer}
+.btn.alt{background:transparent;color:var(--ink);box-shadow:inset 0 0 0 2px var(--ink)}
+.btn:focus-visible,.btn:focus-within{outline:3px solid var(--hot);outline-offset:2px}
+.btn[disabled]{opacity:.45;cursor:default}
+#vxp{position:absolute;width:1px;height:1px;opacity:0}
+.stat{font-variant-numeric:tabular-nums;margin:12px 0 0}
+.stat b{color:var(--hot)}
+.nums{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:12px}
+.nums div{font:700 20px "Chakra Petch",sans-serif}
+.nums span{display:block;font:400 13px "IBM Plex Sans",sans-serif;color:var(--soft)}
+@media(max-width:420px){.nums{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.keys{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 14px;margin:0;font-size:15px}
+.keys dt{font-weight:500}.keys dd{margin:0;color:var(--soft)}
+details summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:500}
+pre{overflow:auto;max-height:240px;margin:0;font:13px/1.45 ui-monospace,Menlo,monospace;background:light-dark(#eaf6f8,#04181c);padding:12px;border-radius:10px;white-space:pre-wrap;overflow-wrap:anywhere}
+.note{font-size:14px;color:var(--soft);margin:10px 0 0}
+</style>
+<section class="side">
+  <div>
+    <h1>Francis's OS, chạy trong trình duyệt</h1>
+    <p class="lede">Cùng mã nguồn với bản cho Nokia 215 4G, biên dịch sang WebAssembly. Bấm bàn phím bên cạnh hoặc dùng bàn phím máy tính.</p>
+  </div>
+
+  <div class="card">
+    <h2>Chạy game MRE (.vxp)</h2>
+    <div class="row">
+      <label class="btn" for="vxp">Mở file .vxp<input id="vxp" type="file" accept=".vxp,application/octet-stream"></label>
+      <button class="btn alt" id="stop" disabled>Thoát game</button>
+    </div>
+    <p class="stat" id="status">Đang khởi động…</p>
+    <div class="nums">
+      <div id="n0">0<span>lệnh ARM</span></div>
+      <div id="n1">0<span>lần gọi API</span></div>
+      <div id="n2">0<span>API chưa có</span></div>
+      <div id="n3">0<span>timer đã chạy</span></div>
+    </div>
+    <p class="note">File chỉ được đọc trong trình duyệt của bạn, không gửi đi đâu. Chưa có âm thanh. Game Java (SNAKE) chưa chạy được trên web. Phím mềm trái/phải là hai nút “—” trên cùng.</p>
+  </div>
+
+  <div class="card">
+    <h2>Phím trên bàn phím máy tính</h2>
+    <dl class="keys">
+      <dt>Mũi tên</dt><dd>Lên, xuống, trái, phải</dd>
+      <dt>Enter, Space</dt><dd>OK</dd>
+      <dt>Esc, Backspace</dt><dd>Back</dd>
+      <dt>F1, F2</dt><dd>Phím mềm trái, phải</dd>
+      <dt>0–9, *, #</dt><dd>Bàn phím số</dd>
+    </dl>
+  </div>
+
+  <details class="card">
+    <summary>Nhật ký hệ thống</summary>
+    <pre id="log"></pre>
+  </details>
+</section>
+</main>
+
+<script>
+{
+const WASM_B64 = "__WASM_B64__";
+const IMG_B64 = "__IMG_B64__";
+const $ = id => document.getElementById(id);
+const lcd = $('lcd'), ctx = lcd.getContext('2d'), frame = ctx.createImageData(240, 320);
+const statusEl = $('status'), logEl = $('log'), stopBtn = $('stop');
+let w, mem, logText = '';
+const t0 = performance.now();
+const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+const cstr = p => { const b = new Uint8Array(mem.buffer, p, 256); return new TextDecoder('latin1').decode(b.subarray(0, b.indexOf(0))); };
+
+function log(s) {
+  logText = (logText + s).slice(-20000);
+  logEl.textContent = logText;
+}
+
+const env = {
+  js_log: (p, n) => log(new TextDecoder('latin1').decode(new Uint8Array(mem.buffer, p, n))),
+  js_now: () => Math.floor(performance.now() - t0) >>> 0,
+  js_settings_read: (p, cap) => {
+    try {
+      const s = localStorage.getItem('fos-settings');
+      if (!s) return 0;
+      const b = bytes(s).subarray(0, cap);
+      new Uint8Array(mem.buffer, p, b.length).set(b);
+      return b.length;
+    } catch (e) { return 0; }
+  },
+  js_settings_write: (p, n) => {
+    try {
+      localStorage.setItem('fos-settings', btoa(String.fromCharCode(...new Uint8Array(mem.buffer, p, n))));
+      return n;
+    } catch (e) { return 0; }
+  }
+};
+
+function draw() {
+  const fb = new Uint16Array(mem.buffer, w.web_framebuffer(), 240 * 320), d = frame.data;
+  for (let i = 0, o = 0; i < fb.length; i++, o += 4) {
+    const c = fb[i];
+    d[o] = ((c >> 11) & 31) * 255 / 31;
+    d[o + 1] = ((c >> 5) & 63) * 255 / 63;
+    d[o + 2] = (c & 31) * 255 / 31;
+    d[o + 3] = 255;
+  }
+  ctx.putImageData(frame, 0, 0);
+}
+
+let lastSec = -1, lastInfo = 0;
+function setTime() {
+  const n = new Date();
+  if (n.getSeconds() === lastSec) return;
+  lastSec = n.getSeconds();
+  w.web_set_time(n.getFullYear(), n.getMonth() + 1, n.getDate(), n.getHours(), n.getMinutes(), n.getSeconds());
+}
+
+function showInfo(force) {
+  const now = performance.now();
+  if (!force && now - lastInfo < 250) return;
+  lastInfo = now;
+  const active = w.web_vxp_active();
+  stopBtn.disabled = !active;
+  statusEl.textContent = 'Trạng thái: ' + cstr(w.web_status());
+  ['n0', 'n1', 'n2', 'n3'].forEach((id, i) => {
+    $(id).firstChild.nodeValue = w.web_mre_info(i).toLocaleString('vi-VN');
+  });
+}
+
+function loop() {
+  setTime();
+  if (w.web_step(Math.floor(performance.now() - t0) >>> 0)) draw();
+  showInfo(false);
+  requestAnimationFrame(loop);
+}
+
+// Keypad: press and release, so held keys stay down inside games.
+const held = new Map();
+function press(k, down, el) {
+  w.web_key(down, k);
+  if (el) el.classList.toggle('on', down === 1);
+}
+for (const b of document.querySelectorAll('.k')) {
+  const k = +b.dataset.k;
+  b.addEventListener('pointerdown', e => { e.preventDefault(); b.setPointerCapture?.(e.pointerId); press(k, 1, b); });
+  const up = () => { if (b.classList.contains('on')) press(k, 0, b); };
+  b.addEventListener('pointerup', up);
+  b.addEventListener('pointercancel', up);
+  b.addEventListener('lostpointercapture', up);
+  b.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); press(k, e.repeat ? 2 : 1, b); } });
+  b.addEventListener('keyup', e => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); press(k, 0, b); } });
+}
+const keyMap = { ArrowUp: 1, ArrowDown: 2, ArrowLeft: 3, ArrowRight: 4, Enter: 5, ' ': 5, F1: 6, F2: 7, Escape: 8, Backspace: 8, '*': 19, '#': 20 };
+for (let i = 0; i <= 9; i++) keyMap[String(i)] = 9 + i;
+function keyFor(e) { return keyMap[e.key]; }
+addEventListener('keydown', e => {
+  if (e.target.closest && e.target.closest('input,button,summary')) return;
+  const k = keyFor(e);
+  if (!k || !w) return;
+  e.preventDefault();
+  press(k, e.repeat ? 2 : 1, null);
+});
+addEventListener('keyup', e => {
+  if (e.target.closest && e.target.closest('input,button,summary')) return;
+  const k = keyFor(e);
+  if (!k || !w) return;
+  e.preventDefault();
+  press(k, 0, null);
+});
+
+$('vxp').addEventListener('change', async e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f || !w) return;
+  const data = new Uint8Array(await f.arrayBuffer());
+  const p = w.web_vxp_buffer(data.length);
+  if (!p) { statusEl.textContent = 'File quá lớn (tối đa 4 MB).'; return; }
+  new Uint8Array(mem.buffer, p, data.length).set(data);
+  log('\n== ' + f.name + ' (' + data.length + ' bytes) ==\n');
+  const n = new Date();
+  const rc = w.web_vxp_start(data.length, n.getFullYear(), n.getMonth() + 1, n.getDate(), n.getHours(), n.getMinutes(), n.getSeconds());
+  if (rc !== 0) log('start failed, status ' + rc + '\n');
+  draw();
+  showInfo(true);
+  lcd.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+});
+stopBtn.addEventListener('click', () => { w.web_vxp_stop(); draw(); showInfo(true); });
+
+WebAssembly.instantiate(bytes(WASM_B64), { env }).then(({ instance }) => {
+  w = instance.exports;
+  mem = w.memory;
+  const img = bytes(IMG_B64);
+  const p = w.web_images_buffer(img.length);
+  if (p) new Uint8Array(mem.buffer, p, img.length).set(img);
+  w.web_init();
+  setTime();
+  draw();
+  showInfo(true);
+  requestAnimationFrame(loop);
+}).catch(err => {
+  statusEl.textContent = 'Không chạy được WebAssembly: ' + err.message;
+});
+}
+</script>
+</body>
+</html>

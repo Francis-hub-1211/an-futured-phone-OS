@@ -64,33 +64,36 @@ u32 mre_text_baseline(void)
     return MRE_FONT_BASE;
 }
 
-void mre_text_draw(mre_runtime *rt, u32 addr, u32 len, int x, int y)
+void mre_text_draw(mre_runtime *rt, const mre_surf *s, u32 addr, u32 len, int x, int y,
+                   u16 color)
 {
-    const u16 color = rt->gfx.color;
-    const u8 r = (u8)(((color >> 11) & 0x1Fu) * 255u / 31u);
-    const u8 g = (u8)(((color >> 5) & 0x3Fu) * 255u / 63u);
-    const u8 b = (u8)((color & 0x1Fu) * 255u / 31u);
     u32 i;
-
-    if (rt == MOS_NULL || len == 0 || addr == 0) {
+    if (rt == MOS_NULL || s == MOS_NULL || len == 0 || addr == 0) {
         return;
+    }
+    if (len > 1024u) {
+        len = 1024u;
     }
     for (i = 0; i < len; i++) {
         const u32 ch = read_wchar(rt, addr + i * 2u);
         u8 rows[7];
         const int cx = x + (int)(i * MRE_FONT_W);
         int row;
-
-        if (mos_font_rows((u8)(ch & 0xFF), rows) == 0) {
+        if (ch == 0) {
+            break;
+        }
+        if (ch < 32u) {
+            continue;           /* CR, LF, tabs: no glyph, keep the cell */
+        }
+        if (mos_font_rows((u8)(ch < 128u ? ch : '?'), rows) == 0) {
             continue;
         }
         for (row = 0; row < 7; row++) {
             const u8 bits = rows[row];
             int col;
-
             for (col = 0; col < 5; col++) {
                 if ((bits & (1u << (4 - col))) != 0) {
-                    mre_gfx_put_pixel(rt, cx + col, y + row, r, g, b, 255);
+                    mre_gfx_pixel(rt, s, cx + col, y + row, color);
                 }
             }
         }

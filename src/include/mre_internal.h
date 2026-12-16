@@ -13,35 +13,91 @@ mcr_status mre_loader_setup(mre_runtime *rt, const u8 *file, u32 size,
                             u8 *backing, u32 backing_bytes);
 void mre_loader_release(mre_runtime *rt);
 
-/* mre_mem.c: bump allocator inside the guest heap region. 0 means no room. */
+/* mre_mem.c: first-fit allocator inside the guest heap. 0 means no room. */
 u32 mre_mem_alloc(mre_runtime *rt, u32 bytes);
+void mre_mem_free(mre_runtime *rt, u32 addr);
+u32 mre_mem_realloc(mre_runtime *rt, u32 addr, u32 bytes);
+u32 mre_mem_size(const mre_runtime *rt, u32 addr);
+u32 mre_mem_free_bytes(const mre_runtime *rt);
 void mre_mem_reset(mre_runtime *rt);
 
-/* mre_gfx.c: drawing into the runtime's own screen buffer. */
+/* mre_gfx.c: a drawable RGB565 surface (display, layer or canvas). */
+typedef struct {
+    u16 *px;
+    u32 addr;          /* guest address of the pixels */
+    int w, h;
+    int ox, oy;        /* position on screen (layers), for the clip */
+    int clipped;       /* 1: vm_graphic_set_clip applies */
+    s32 trans;         /* transparent colour, MRE_NO_TRANS when none */
+} mre_surf;
+
 void mre_gfx_reset(mre_runtime *rt);
 void mre_gfx_set_color(mre_runtime *rt, const u8 *raw8);
 void mre_gfx_set_clip(mre_runtime *rt, int x1, int y1, int x2, int y2);
-void mre_gfx_fill_rect(mre_runtime *rt, int x, int y, int w, int h);
-void mre_gfx_rect(mre_runtime *rt, int x, int y, int w, int h);
-void mre_gfx_put_pixel(mre_runtime *rt, int x, int y, u8 r, u8 g, u8 b, u8 a);
-u32 mre_gfx_get_layer_buffer(mre_runtime *rt, u32 handle);
-u32 mre_gfx_add_canvas(mre_runtime *rt, u32 buf, u32 prop, u32 w, u32 h);
-mre_canvas *mre_gfx_canvas_by_handle(mre_runtime *rt, u32 handle);
-void mre_gfx_release_canvas(mre_runtime *rt, u32 handle);
+void mre_gfx_reset_clip(mre_runtime *rt);
+int mre_gfx_layer_surf(mre_runtime *rt, s32 handle, mre_surf *s);
+int mre_gfx_buf_surf(mre_runtime *rt, u32 addr, mre_surf *s);
+void mre_gfx_pixel(mre_runtime *rt, const mre_surf *s, int x, int y, u16 c);
+void mre_gfx_blend(mre_runtime *rt, const mre_surf *s, int x, int y, u8 r, u8 g, u8 b, u8 a);
+void mre_gfx_fill(mre_runtime *rt, const mre_surf *s, int x, int y, int w, int h, u16 c);
+void mre_gfx_frame(mre_runtime *rt, const mre_surf *s, int x, int y, int w, int h, u16 c);
+void mre_gfx_line(mre_runtime *rt, const mre_surf *s, int x0, int y0, int x1, int y1, u16 c);
+void mre_gfx_ellipse(mre_runtime *rt, const mre_surf *s, int x, int y, int w, int h, u16 c, int fill);
+void mre_gfx_roundrect(mre_runtime *rt, const mre_surf *s, int x, int y, int w, int h,
+                       int corner, u16 c, int fill);
+void mre_gfx_polygon(mre_runtime *rt, const mre_surf *s, u32 pts, int n, u16 c, int fill);
+void mre_gfx_blit(mre_runtime *rt, const mre_surf *dst, int xd, int yd, const mre_surf *src,
+                  int xs, int ys, int w, int h, u32 alpha, int transform);
 void mre_gfx_blt(mre_runtime *rt, u32 dst, int xd, int yd, u32 src, int xs, int ys,
-                 int w, int h);
+                 int w, int h, u32 alpha, int transform);
+s32 mre_gfx_create_layer(mre_runtime *rt, int x, int y, int w, int h, s32 trans,
+                         u32 mode, u32 buf);
+s32 mre_gfx_delete_layer(mre_runtime *rt, s32 handle);
+u32 mre_gfx_get_layer_buffer(mre_runtime *rt, u32 handle);
+s32 mre_gfx_layer_set_trans(mre_runtime *rt, s32 handle, s32 trans);
+s32 mre_gfx_translate_layer(mre_runtime *rt, s32 handle, int x, int y);
+s32 mre_gfx_layer_exists(mre_runtime *rt, s32 handle);
+s32 mre_gfx_flush(mre_runtime *rt, u32 handles_addr, u32 count);
+s32 mre_gfx_clear_layer(mre_runtime *rt, s32 handle);
+const u16 *mre_gfx_visible(const mre_runtime *rt);
+u32 mre_gfx_create_canvas(mre_runtime *rt, u32 w, u32 h);
+mre_canvas *mre_gfx_canvas_by_handle(mre_runtime *rt, u32 handle);
+void mre_gfx_canvas_set_trans(mre_runtime *rt, mre_canvas *c, s32 trans);
+void mre_gfx_release_canvas(mre_runtime *rt, u32 handle);
+u32 mre_gfx_canvas_pixels(const mre_canvas *c);
 
 /* mre_text.c: UTF-16 text with the OS 5x7 font. */
-void mre_text_draw(mre_runtime *rt, u32 addr, u32 len, int x, int y);
+void mre_text_draw(mre_runtime *rt, const mre_surf *s, u32 addr, u32 len, int x, int y,
+                   u16 color);
 u32 mre_text_measure(mre_runtime *rt, u32 addr);
 u32 mre_text_width(u32 len);
 u32 mre_text_height(void);
 u32 mre_text_baseline(void);
 
-/* mre_img.c: decode a PNG held in guest memory and blit it at (x, y). */
-mcr_status mre_img_draw(mre_runtime *rt, u32 data_addr, u32 len, int x, int y);
-/* mre_img.c: decode a PNG into a new guest RGB565 buffer (canvas pixels). */
-u32 mre_img_load_canvas(mre_runtime *rt, u32 data_addr, u32 len, u32 *w_out, u32 *h_out);
+/* mre_img.c: PNG/GIF/BMP held in guest memory. */
+int mre_img_size(mre_runtime *rt, u32 addr, u32 len, u32 *w, u32 *h);
+mcr_status mre_img_draw_to(mre_runtime *rt, const mre_surf *s, u32 addr, u32 len,
+                           int x, int y, u32 dw, u32 dh);
+u32 mre_img_load_canvas(mre_runtime *rt, u32 addr, u32 len, u32 dw, u32 dh);
+
+/* mre_fs.c: RAM file system behind vm_file_* (paths are UCS-2 in guest memory). */
+void mre_fs_reset(mre_runtime *rt);
+s32 mre_fs_open(mre_runtime *rt, u32 wpath, u32 mode, u32 binary);
+s32 mre_fs_close(mre_runtime *rt, s32 h);
+s32 mre_fs_read(mre_runtime *rt, s32 h, u32 dst, u32 size, u32 nread_ptr);
+s32 mre_fs_write(mre_runtime *rt, s32 h, u32 src, u32 size, u32 nwritten_ptr);
+s32 mre_fs_seek(mre_runtime *rt, s32 h, s32 offset, u32 base);
+s32 mre_fs_tell(mre_runtime *rt, s32 h);
+s32 mre_fs_eof(mre_runtime *rt, s32 h);
+s32 mre_fs_size(mre_runtime *rt, s32 h, u32 size_ptr);
+s32 mre_fs_delete(mre_runtime *rt, u32 wpath);
+s32 mre_fs_rename(mre_runtime *rt, u32 wold, u32 wnew);
+s32 mre_fs_mkdir(mre_runtime *rt, u32 wpath);
+s32 mre_fs_rmdir(mre_runtime *rt, u32 wpath);
+s32 mre_fs_get_attr(mre_runtime *rt, u32 wpath);
+s32 mre_fs_set_attr(mre_runtime *rt, u32 wpath, u32 attr);
+s32 mre_fs_find_first(mre_runtime *rt, u32 wpattern, u32 info_ptr, int ext);
+s32 mre_fs_find_next(mre_runtime *rt, u32 info_ptr, int ext);
 
 /* mre_res.c: loads one named resource into guest memory. 0 when absent. */
 u32 mre_res_load(mre_runtime *rt, u32 name_addr, u32 size_addr);
@@ -52,6 +108,7 @@ void mre_event_reset(mre_runtime *rt);
 
 /* mre_timer.c: records one timer, returns the id the guest sees. */
 u32 mre_timer_create(mre_runtime *rt, u32 interval_ms, u32 cb);
+s32 mre_timer_delete(mre_runtime *rt, u32 id);
 void mre_timer_reset(mre_runtime *rt);
 
 /* mre_input.c: key queue for the guest (queued only, never delivered yet). */
@@ -66,6 +123,22 @@ mcr_status mre_event_call(mre_runtime *rt, u32 addr, u32 a0, u32 a1, u32 a2,
 
 /* mre_timer.c: call every timer whose due time has passed. */
 mcr_status mre_timer_tick(mre_runtime *rt, u32 now_ms, u32 budget);
+
+/* API tables. Each mre_api_*.c file owns the rows of its subsystem; mre_api.c
+ * looks names up across all of them and dispatches. */
+typedef u32 (*mre_handler)(mre_runtime *rt, const u32 *a);
+typedef struct {
+    mre_api_desc desc;
+    mre_handler fn;
+} mre_row;
+#define MRE_ROW(n, sub, ev, fn, note) { { n, sub, ev, 1, note }, fn }
+#define MRE_ROW_NONE(n, sub, ev, note) { { n, sub, ev, 0, note }, MOS_NULL }
+extern const mre_row mre_rows_gfx[];
+extern const u16 mre_rows_gfx_count;
+extern const mre_row mre_rows_sys[];
+extern const u16 mre_rows_sys_count;
+/* Argument n of the current import call (AAPCS: r0-r3, then the stack). */
+u32 mre_arg(mre_runtime *rt, int n);
 
 /* mre_api.c: name -> trampoline address; dispatch of `svc 0x800000|index`. */
 u32 mre_api_resolve(mre_runtime *rt, const char *name);

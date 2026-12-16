@@ -502,9 +502,9 @@ static void sync_clock(mos_shell *sh)
 /* ------------------------------------------------- MRE apps (.vxp) ------ */
 
 /* One MRE app at a time; the backing block holds every guest region (see
- * mre_runtime.h): image 512K, context 4K, data 64K, stack 64K, heap 1M, stubs 16K.
- * The runtime itself claims no memory until mre_runtime_open(). */
-static u8 g_mre_backing[2u * 1024u * 1024u];
+ * mre_runtime.h): image 512K, context 4K, data 64K, stack 64K, heap 4M, stubs
+ * 16K, display 150K. The runtime claims no memory until mre_runtime_open(). */
+static u8 g_mre_backing[8u * 1024u * 1024u];
 static mre_runtime g_mre;
 
 static unsigned g_mre_log_lines;
@@ -583,7 +583,13 @@ static int run_vxp(const char *path, u32 budget)
         u32 last_fired = 0;
         int keys = 0;
 
-        st = mre_runtime_deliver(&g_mre, MRE_SYSEVT_APP_START, 0, budget2);
+        {
+            SYSTEMTIME lt;
+            GetLocalTime(&lt);
+            mre_runtime_set_time(&g_mre, lt.wYear, lt.wMonth, lt.wDay, lt.wHour,
+                                 lt.wMinute, lt.wSecond);
+        }
+        st = mre_runtime_start(&g_mre, budget2);
         fprintf(stderr, "mre: app start pixels=%u timers=%u\n", (unsigned)mre_runtime_pixels_written(&g_mre), (unsigned)g_mre.timer.created);
         t0 = GetTickCount();
         while (!g_quit) {
@@ -608,6 +614,10 @@ static int run_vxp(const char *path, u32 budget)
                 }
             }
             st = mre_runtime_tick(&g_mre, GetTickCount() - t0, budget2);
+            if (mre_runtime_exit_requested(&g_mre)) {
+                fprintf(stderr, "mre: the app exited (vm_exit_app)\n");
+                break;
+            }
             if (g_mre.timer.fired != last_fired) {
                 if (last_fired == 0) {
                     fprintf(stderr, "mre: first tick at %u ms fired=%u\n",
@@ -619,11 +629,13 @@ static int run_vxp(const char *path, u32 budget)
                 fprintf(stderr, "mre: tick stopped (%d): %s\n", (int)st, mre_runtime_reason(&g_mre));
                 break;
             }
-            if (mre_runtime_pixels_written(&g_mre) != last_pixels) {
-                last_pixels = mre_runtime_pixels_written(&g_mre);
+            /* copied every pass: a game may draw into its base layer and
+             * never flush, so a pixel counter on the display misses it */
+            if (mre_runtime_screen(&g_mre) != NULL) {
                 memcpy(g_pixels, mre_runtime_screen(&g_mre), sizeof(g_pixels));
                 present();
             }
+            last_pixels = mre_runtime_pixels_written(&g_mre);
             Sleep(10);
         }
         fprintf(stderr, "mre: loop ended after %u ms keys=%u fired=%u pixels=%u\n",

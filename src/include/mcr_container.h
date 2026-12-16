@@ -34,7 +34,7 @@
 
 #include "mcr.h"
 
-#define MCR_PK_MAX_RES   64
+#define MCR_PK_MAX_RES   1024
 #define MCR_PK_MAX_TAGS  32
 #define MCR_PK_NAME_MAX  40
 #define MCR_PK_END_SIZE  86
