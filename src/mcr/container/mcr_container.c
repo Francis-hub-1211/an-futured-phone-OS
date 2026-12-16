@@ -243,6 +243,25 @@ mcr_status mcr_container_parse(const u8 *data, u32 size, mcr_container *out)
     return MCR_OK;
 }
 
+static int str_eq_nocase(const char *a, const char *b)
+{
+    for (;;) {
+        char x = *a++;
+        char y = *b++;
+        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
+        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
+        if (x != y) {
+            return 0;
+        }
+        if (x == '\0') {
+            return 1;
+        }
+    }
+}
+
+/* An exact match wins; otherwise names compare without case, as on the
+ * phone's FAT card (Runaway Car asks for "language_en.TXT", the container
+ * holds "language_en.txt"). */
 const mcr_pk_res *mcr_container_res(const mcr_container *c, const char *name)
 {
     u16 i;
@@ -251,6 +270,11 @@ const mcr_pk_res *mcr_container_res(const mcr_container *c, const char *name)
     }
     for (i = 0; i < c->res_count; i++) {
         if (str_eq(c->res[i].name, name)) {
+            return &c->res[i];
+        }
+    }
+    for (i = 0; i < c->res_count; i++) {
+        if (str_eq_nocase(c->res[i].name, name)) {
             return &c->res[i];
         }
     }

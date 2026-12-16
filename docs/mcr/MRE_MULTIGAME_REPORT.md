@@ -34,6 +34,7 @@ Môi trường test: **Linux host, `build/mrerun` (không cửa sổ) và bản 
 | Mtone không có tài nguyên | Game mở chính file .vxp qua `vm_get_exec_filename` + `vm_file_open` | Trace: 151 lần `vm_file_open` lỗi -2 trước khi sửa |
 | `vm_resource_get_data` | Offset tính từ đầu vùng tài nguyên | Real Football: offset tuyệt đối làm game crash, offset tương đối chạy tiếp |
 | `vm_get_resource_offset_from_file` | Trả offset tuyệt đối trong file | Mtone đọc file ở offset đó và hiện đúng ảnh |
+| Runaway Car, Slice Fruit crash khi bấm phím | Game xin `language_en.TXT`, container có `language_en.txt`; tra tên phân biệt hoa thường nên trả NULL, game dùng NULL làm chuỗi định dạng | Tra không phân biệt hoa thường (như thẻ FAT): cả hai vào màn chơi |
 
 Thứ tự CREATE (4), PAINT (1), ACTIVE (2): Tank City đọc 2 là "start" và 4 là "resume".
 Gửi 4 trước 2 cho Tank City **chưa được kiểm chứng** (không có file Tank City ở đây).
@@ -51,9 +52,9 @@ Mức: HOST TESTED = chạy trên host và xem ảnh chụp. Chưa game nào GAM
 | Parkour (Mtone) | packed | Menu Start/Continue/Help/Options/About |
 | Slot Machine (Mtone) | packed | Logo nhà phát triển |
 | Star Zuma | packed | Menu; chữ trên nút chưa hiện |
-| Slice Fruit | packed | Menu; crash khi bấm phím ở ~6 s (đọc NULL, chưa tìm nguyên nhân) |
+| Slice Fruit | packed | Vào màn chơi sau khi bấm phím: trái cây, điểm, mạng |
 | Savage Return Home | packed | Màn "Sound?" |
-| Runaway Car | packed | Màn tiêu đề; crash khi bấm phím (đọc NULL, chưa tìm nguyên nhân) |
+| Runaway Car | packed | Vào màn chơi sau khi bấm phím: xe trên đường đua, đếm ngược |
 | Real Football 2012 | packed | Màn "VERIFYING DATA" đứng yên; game gọi `vm_asyn_http_req` (mạng) chưa có |
 | Skateboard | packed | Crash ở entry: `strhgt r2,[r12]` với r12 = 0x20 (cùng lệnh với lỗi Asphalt trong handoff) |
 | Soccer Star Puzzle | packed | Crash ở entry: đọc NULL sau `vm_get_gmobi_language` (chưa có chữ ký) |
@@ -72,9 +73,8 @@ Mức: HOST TESTED = chạy trên host và xem ảnh chụp. Chưa game nào GAM
 ## 6. Còn lại
 
 1. Loader cho .vxp dạng ELF thô (4 game).
-2. Crash khi bấm phím: Runaway Car, Slice Fruit.
-3. Skateboard, Soccer Star Puzzle: crash ở entry.
-4. Âm thanh (MIDI/WAV) — hiện tất cả trả thành công nhưng im lặng.
-5. Font: chữ dùng font 5x7 của OS, không phải font máy; Star Zuma thiếu chữ trên nút.
-6. Mạng (`vm_asyn_http_req`): Real Football cần.
-7. Kiểm tra lại Tank City với thứ tự sự kiện mới, trên `mosemu.exe` và `mredbg3`.
+2. Skateboard, Soccer Star Puzzle: crash ở entry.
+3. Âm thanh (MIDI/WAV) — hiện tất cả trả thành công nhưng im lặng.
+4. Font: chữ dùng font 5x7 của OS, không phải font máy; Star Zuma thiếu chữ trên nút.
+5. Mạng (`vm_asyn_http_req`): Real Football cần.
+6. Kiểm tra lại Tank City với thứ tự sự kiện mới, trên `mosemu.exe` và `mredbg3`.

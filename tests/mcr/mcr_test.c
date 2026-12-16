@@ -1709,6 +1709,11 @@ static void test_mre_services(void)
         CHECK_EQ(call_api(&rt, "vm_get_vm_tag", 0, 0x77, buf, size), (u32)-3);
     }
 
+    /* resource names compare without case, like the phone's FAT card */
+    CHECK(mcr_container_res(&rt.container, "1.dat") != MOS_NULL);
+    CHECK(mcr_container_res(&rt.container, "1.DAT") == mcr_container_res(&rt.container, "1.dat"));
+    CHECK(mcr_container_res(&rt.container, "2.dat") == MOS_NULL);
+
     /* no system callback registered: starting is not an error */
     CHECK_EQ(mre_runtime_start(&rt, 1000), MCR_OK);
     /* vm_exit_app asks to stop; ticks then do nothing */
