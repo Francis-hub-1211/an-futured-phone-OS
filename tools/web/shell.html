@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Francis's OS emulator</title>
-<meta name="claude:search" content="A browser emulator for Francis's OS, a feature-phone operating system for a 240x320 screen. You press the on-screen keypad or the keyboard to use the launcher, calculator, calendar, clock and settings, and can add MRE .vxp game files from your device to a library kept in the browser, then run them in the built-in ARM interpreter. It looks like a black candy-bar phone on a cyan background. Also known as a feature phone simulator or MRE VXP player.">
+<meta name="claude:search" content="A browser emulator for Francis's OS, a feature-phone operating system for a 240x320 screen. You press the on-screen keypad or the keyboard to use the launcher, calculator, calendar, clock and settings, and can add MRE .vxp game files from your device to a library kept in the browser, then run them in the built-in ARM interpreter, either at full browser speed or with the real Nokia 215 4G limits on CPU, RAM and screen refresh. It looks like a black candy-bar phone on a cyan background. Also known as a feature phone simulator or MRE VXP player.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&family=IBM+Plex+Sans:wght@400;500&display=swap">
 <style>
@@ -38,7 +38,7 @@ canvas{display:block;width:100%;aspect-ratio:3/4;image-rendering:pixelated;borde
 </style>
 <main>
 <section class="phone" aria-label="Phone">
-  <div class="brand">FRANCIS'S OS</div>
+  <div class="brand" id="brand">FRANCIS'S OS</div>
   <div class="glass"><canvas id="lcd" width="240" height="320" aria-label="Phone screen, 240 by 320"></canvas></div>
   <div class="pad" id="pad">
     <div class="nav">
@@ -97,11 +97,47 @@ pre{overflow:auto;max-height:240px;margin:0;font:13px/1.45 ui-monospace,Menlo,mo
 .lib .del{min-width:44px;min-height:44px;border:0;border-radius:10px;background:transparent;color:var(--soft);font-size:20px;cursor:pointer}
 .lib .play:focus-visible,.lib .del:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
 .lib .empty{color:var(--soft);font-size:15px}
+.seg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;background:light-dark(#d9f1f5,#04181c);padding:5px;border-radius:14px}
+.seg button{min-height:44px;border:0;border-radius:10px;background:transparent;color:var(--ink);font:500 15px "IBM Plex Sans",sans-serif;cursor:pointer;padding:6px 10px;line-height:1.2}
+.seg button small{display:block;font-size:12px;color:var(--soft)}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.seg button[aria-pressed=true] small{color:inherit;opacity:.8}
+.seg button:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+.meters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:14px}
+@media(max-width:420px){.meters{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.meters div{font:700 20px "Chakra Petch",sans-serif;font-variant-numeric:tabular-nums}
+.meters span{display:block;font:400 13px "IBM Plex Sans",sans-serif;color:var(--soft)}
+.bar{height:6px;border-radius:3px;background:light-dark(#cfe9ee,#123c44);margin-top:4px;overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--ink)}
+.bar i.hot{background:var(--hot)}
+.limits{margin:12px 0 0;padding-left:18px;font-size:14px;color:var(--soft)}
+.limits li{margin:2px 0}
+.badge{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:8px;background:var(--hot);color:#fff;font-size:10px;vertical-align:1px}
 </style>
 <section class="side">
   <div>
     <h1>Francis's OS, chạy trong trình duyệt</h1>
     <p class="lede">Cùng mã nguồn với bản cho Nokia 215 4G, biên dịch sang WebAssembly. Bấm bàn phím bên cạnh hoặc dùng bàn phím máy tính.</p>
+  </div>
+
+  <div class="card">
+    <h2>Chế độ máy</h2>
+    <div class="seg" role="group" aria-label="Chế độ giả lập">
+      <button id="modeFree" aria-pressed="true">Không giới hạn<small>Nhanh như trình duyệt</small></button>
+      <button id="modeLimit" aria-pressed="false">Nokia 215 4G<small>Giới hạn phần cứng thật</small></button>
+    </div>
+    <div class="meters">
+      <div><b id="mCpu">0%</b><span>Tải CPU máy 215</span><div class="bar"><i id="bCpu"></i></div></div>
+      <div><b id="mFps">0</b><span>Khung hình/giây</span></div>
+      <div><b id="mRam">0 KB</b><span id="mRamL">RAM game đang dùng</span><div class="bar"><i id="bRam"></i></div></div>
+      <div><b id="mSkip">0</b><span>Nhịp bị trễ do CPU</span></div>
+    </div>
+    <ul class="limits" id="limits">
+      <li>CPU: 1 nhân Cortex-A7 1 GHz (chip T117). Game chạy qua trình thông dịch ARM: ước tính 40 ns/lệnh, 4 ns/điểm ảnh, 0,3 µs/lần gọi API.</li>
+      <li>RAM cho mỗi game: 2 MiB (ngân sách của dự án cho máy 64 MB). Game lớn hơn sẽ không mở được.</li>
+      <li>Màn hình 240×320 qua SPI: tối đa ~30 khung hình/giây (ước tính).</li>
+    </ul>
+    <p class="note">Tải CPU trên 100% nghĩa là máy thật không theo kịp: game sẽ giật. Các con số là ước tính, chưa đo trên máy thật. Đổi chế độ RAM có hiệu lực từ lần mở game sau.</p>
   </div>
 
   <div class="card">
@@ -207,7 +243,27 @@ function showInfo(force) {
   ['n0', 'n1', 'n2', 'n3'].forEach((id, i) => {
     $(id).firstChild.nodeValue = w.web_mre_info(i).toLocaleString('vi-VN');
   });
+  const cpu = active ? w.web_mre_info(5) : 0, ram = w.web_mre_info(7), heap = w.web_mre_info(9), block = w.web_mre_info(10);
+  $('mCpu').textContent = cpu + '%';
+  $('bCpu').style.width = Math.min(cpu, 100) + '%';
+  $('bCpu').classList.toggle('hot', cpu > 100);
+  $('mFps').textContent = active ? w.web_mre_info(6) : 0;
+  $('mRam').textContent = Math.round(ram / 1024).toLocaleString('vi-VN') + ' KB';
+  $('mRamL').textContent = block ? 'RAM game / ' + (block / 1048576).toLocaleString('vi-VN', { maximumFractionDigits: 1 }) + ' MiB' : 'RAM game đang dùng';
+  $('bRam').style.width = heap ? Math.min(100, ram * 100 / heap) + '%' : '0';
+  $('mSkip').textContent = w.web_mre_info(11).toLocaleString('vi-VN');
 }
+
+function setMode(on) {
+  w.web_set_limit(on ? 1 : 0);
+  $('modeFree').setAttribute('aria-pressed', String(!on));
+  $('modeLimit').setAttribute('aria-pressed', String(on));
+  $('brand').innerHTML = "FRANCIS'S OS" + (on ? '<span class="badge">NOKIA 215 4G</span>' : '');
+  try { localStorage.setItem('fos-limit', on ? '1' : '0'); } catch (e) {}
+  showInfo(true);
+}
+$('modeFree').addEventListener('click', () => setMode(false));
+$('modeLimit').addEventListener('click', () => setMode(true));
 
 function loop() {
   setTime();
@@ -359,6 +415,9 @@ WebAssembly.instantiate(bytes(WASM_B64), { env }).then(({ instance }) => {
   const p = w.web_images_buffer(img.length);
   if (p) new Uint8Array(mem.buffer, p, img.length).set(img);
   w.web_init();
+  let saved = false;
+  try { saved = localStorage.getItem('fos-limit') === '1'; } catch (e) {}
+  setMode(saved);
   setTime();
   draw();
   showInfo(true);

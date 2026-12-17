@@ -15,6 +15,7 @@
  *   web_vxp_buffer(size)           space for a .vxp chosen on the page
  *   web_vxp_start(size)            runs it in the MRE runtime (MCR)
  *   web_vxp_stop()                 back to the launcher
+ *   web_set_limit(on)              1 = behave like a real Nokia 215 4G (below)
  *
  * Not available here: the integer-Java games from games.img (SNAKE). The JVM
  * runs a game as one blocking loop, which a browser tab cannot do; selecting
@@ -156,6 +157,100 @@ static int g_mre_active;
 static u32 g_mre_t0;
 static char g_status[128];
 
+/* --------------------------------------------- Nokia 215 4G limit mode --
+ *
+ * With the limit on, a game gets what the phone could give it, so a game that
+ * is smooth in the browser but too heavy for the phone shows it here:
+ *
+ *   RAM    2 MiB per app - the project's own budget for a 64 MB phone
+ *          (docs/mcr/MCR_MEMORY_BUDGET.md, "RAM/app"). An app that does not
+ *          fit fails to open or sees vm_malloc fail, as it would on the phone.
+ *   CPU    the T117 is one Cortex-A7 at 1 GHz (CONFIRMED by public spec
+ *          tables). On the phone our MCR interprets the game's ARM code, so the
+ *          work of a callback is charged as phone time:
+ *            LIM_NS_PER_INSN  per guest instruction   (ESTIMATE: ~40 cycles of
+ *                             interpreter dispatch on an in-order A7)
+ *            LIM_NS_PER_PIXEL per pixel the runtime writes (ESTIMATE: LPDDR2
+ *                             x16, read-modify-write of RGB565)
+ *            LIM_NS_PER_CALL  per vm_* API call       (ESTIMATE)
+ *          While that time has not passed, no callback runs: timers fire late
+ *          and frames drop, the way an overloaded phone behaves.
+ *   LCD    one frame to the panel every LIM_FRAME_MS (ESTIMATE: 240x320x16 bit
+ *          over SPI is ~1.2 Mbit a frame, about 30 frames/s at the clocks such
+ *          panels run at). The GC9305 SPI clock on this board is UNKNOWN.
+ *
+ * Nothing here is measured on the phone; the numbers are a test fixture for
+ * "would this run", not a promise. Change them in one place. */
+#define LIM_BACKING_BYTES (2u * 1024u * 1024u)
+#define LIM_NS_PER_INSN   40u
+#define LIM_NS_PER_PIXEL  4u
+#define LIM_NS_PER_CALL   300u
+#define LIM_FRAME_MS      33u
+
+static int g_limit;
+static u32 g_busy_until;      /* ms: the emulated CPU is busy until then */
+static u32 g_next_present;    /* ms: next frame the panel can take */
+static u32 g_backing_used;    /* bytes of backing handed to this app */
+/* One-second windows for the page's meters. */
+static u32 g_win_start;
+static u32 g_win_busy_us;
+static u32 g_win_frames;
+static u32 g_cpu_load;        /* percent, last full window */
+static u32 g_fps;             /* frames shown, last full window */
+static u32 g_skipped;         /* callbacks deferred because the CPU was busy */
+
+typedef struct {
+    u32 insns;
+    u32 calls;
+    u32 pixels;
+} work_mark;
+
+static work_mark mark_now(void)
+{
+    work_mark m;
+    m.insns = g_mre.cpu.insns;
+    m.calls = g_mre.api.calls;
+    m.pixels = mre_runtime_pixels_written(&g_mre);
+    return m;
+}
+
+/* Phone time, in microseconds, of the work done since `from`. */
+static u32 work_us(work_mark from)
+{
+    const work_mark to = mark_now();
+    const u64 ns = (u64)(to.insns - from.insns) * LIM_NS_PER_INSN +
+                   (u64)(to.pixels - from.pixels) * LIM_NS_PER_PIXEL +
+                   (u64)(to.calls - from.calls) * LIM_NS_PER_CALL;
+    const u64 us = ns / 1000u;
+    return us > 0xFFFFFFFFu ? 0xFFFFFFFFu : (u32)us;
+}
+
+static void charge(u32 now, u32 us)
+{
+    g_win_busy_us += us;
+    if (!g_limit) {
+        return;
+    }
+    const u32 start = (s32)(g_busy_until - now) > 0 ? g_busy_until : now;
+    g_busy_until = start + (us + 999u) / 1000u;
+}
+
+static void meter_tick(u32 now)
+{
+    if (g_win_start == 0 || (s32)(now - g_win_start) < 0) {
+        g_win_start = now;
+    }
+    const u32 span = now - g_win_start;
+    if (span >= 1000u) {
+        const u32 load = (u32)((u64)g_win_busy_us / 10u / span);
+        g_cpu_load = load;
+        g_fps = g_win_frames * 1000u / span;
+        g_win_start = now;
+        g_win_busy_us = 0;
+        g_win_frames = 0;
+    }
+}
+
 static void set_status(const char *a, const char *b)
 {
     g_status[0] = '\0';
@@ -295,12 +390,22 @@ static void step_mre(u32 now)
     int key;
     mcr_status st;
 
+    meter_tick(now);
+    /* Limit mode: the phone's CPU is still on the last callback. Keys wait
+     * in the queue, timers fire late, the screen keeps its last frame. */
+    if (g_limit && (s32)(g_busy_until - now) > 0) {
+        g_skipped++;
+        return;
+    }
+
     while (pop_mre_ev(&action, &key)) {
         const int mkey = mre_key_from_mos(key);
         if (mkey == 0) {
             continue;
         }
+        const work_mark m = mark_now();
         st = mre_runtime_key(&g_mre, (u32)action, mkey, MRE_BUDGET);
+        charge(now, work_us(m));
         if (st != MCR_OK) {
             set_status("key stopped the app: ", mre_runtime_reason(&g_mre));
             mos_log("mre: key %d stopped (%d): %s pc=0x%x\n", mkey, (int)st,
@@ -310,7 +415,9 @@ static void step_mre(u32 now)
         }
     }
     if (g_mre_active) {
+        const work_mark m = mark_now();
         st = mre_runtime_tick(&g_mre, now - g_mre_t0, MRE_BUDGET);
+        charge(now, work_us(m));
         if (mre_runtime_exit_requested(&g_mre)) {
             stop_mre("the game exited");
             return;
@@ -324,12 +431,18 @@ static void step_mre(u32 now)
         }
     }
     /* What the game shows: copied every frame (150 KB), because a game may
-     * draw into its base layer without flushing. */
+     * draw into its base layer without flushing. In limit mode the panel
+     * only takes a frame every LIM_FRAME_MS. */
+    if (g_limit && (s32)(g_next_present - now) > 0) {
+        return;
+    }
     {
         const u16 *scr = mre_runtime_screen(&g_mre);
         if (scr != MOS_NULL) {
             mos_memcpy(g_pixels, scr, sizeof(g_pixels));
             g_need_redraw = 1;
+            g_win_frames++;
+            g_next_present = now + LIM_FRAME_MS;
         }
     }
 }
@@ -389,13 +502,14 @@ WEB_EXPORT("web_vxp_start") int web_vxp_start(u32 size, int year, int mon, int d
         return (int)MCR_ERR_ARG;
     }
     g_mre_head = g_mre_tail = 0;
+    g_backing_used = g_limit ? LIM_BACKING_BYTES : (u32)sizeof(g_mre_backing);
     st = mre_runtime_init(&g_mre);
     if (st == MCR_OK) {
-        st = mre_runtime_open(&g_mre, g_vxp_file, size, g_mre_backing,
-                              (u32)sizeof(g_mre_backing));
+        st = mre_runtime_open(&g_mre, g_vxp_file, size, g_mre_backing, g_backing_used);
     }
     if (st != MCR_OK) {
-        set_status("cannot open: ", mre_runtime_reason(&g_mre));
+        set_status(g_limit ? "too big for a Nokia 215 (2 MiB per app): " : "cannot open: ",
+                   mre_runtime_reason(&g_mre));
         return (int)st;
     }
     {
@@ -404,9 +518,17 @@ WEB_EXPORT("web_vxp_start") int web_vxp_start(u32 size, int year, int mon, int d
                 c->developer[0] ? c->developer : "(no developer)", (unsigned)c->res_count);
     }
     mre_runtime_set_time(&g_mre, year, mon, day, hour, min, sec);
-    st = mre_runtime_run(&g_mre, 4000000u);
-    if (st == MCR_OK && !mre_runtime_exit_requested(&g_mre)) {
-        st = mre_runtime_start(&g_mre, MRE_BUDGET);
+    g_busy_until = js_now();
+    g_next_present = g_busy_until;
+    g_skipped = 0;
+    {
+        const work_mark m = mark_now();
+        st = mre_runtime_run(&g_mre, 4000000u);
+        if (st == MCR_OK && !mre_runtime_exit_requested(&g_mre)) {
+            st = mre_runtime_start(&g_mre, MRE_BUDGET);
+        }
+        /* Start-up work counts too: a heavy game loads slowly on the phone. */
+        charge(js_now(), work_us(m));
     }
     if (st != MCR_OK) {
         set_status("start failed: ", mre_runtime_reason(&g_mre));
@@ -430,6 +552,21 @@ WEB_EXPORT("web_vxp_stop") void web_vxp_stop(void)
     }
 }
 
+/* 1 = Nokia 215 4G limits (see the block above), 0 = run as fast as the
+ * browser can. Takes effect at once for CPU and LCD; RAM applies from the
+ * next game started. */
+WEB_EXPORT("web_set_limit") void web_set_limit(int on)
+{
+    g_limit = on != 0;
+    g_busy_until = js_now();
+    g_next_present = g_busy_until;
+}
+
+WEB_EXPORT("web_get_limit") int web_get_limit(void)
+{
+    return g_limit;
+}
+
 /* Counters for the page's status line. */
 WEB_EXPORT("web_mre_info") u32 web_mre_info(int what)
 {
@@ -439,6 +576,14 @@ WEB_EXPORT("web_mre_info") u32 web_mre_info(int what)
     case 2: return g_mre.api.unanswered;
     case 3: return g_mre.timer.fired;
     case 4: return g_mre.cpu.stop_pc;
+    case 5: return g_cpu_load;            /* % of the emulated phone CPU, last second */
+    case 6: return g_fps;                 /* frames shown, last second */
+    case 7: return g_mre.mem.in_use;      /* guest heap bytes in use */
+    case 8: return g_mre.mem.peak;
+    case 9: return g_mre.heap_size;       /* guest heap for this app */
+    case 10: return g_backing_used;       /* whole block this app was given */
+    case 11: return g_skipped;            /* callbacks held back by a busy CPU */
+    case 12: return g_mre.mem.failures;   /* vm_malloc calls that found no room */
     default: return 0;
     }
 }
