@@ -1,32 +1,35 @@
 #include "mos_settings.h"
 
 #include "mos_fb.h"
+#include "mos_i18n.h"
 #include "mos_launcher.h"
 #include "mos_platform.h"
 #include "mos_printf.h"
 #include "mos_string.h"
+#include "mos_text.h"
 #include "mos_theme.h"
 
-/* Settings app: group list -> item list, S60-style.
+/* Settings app: group list -> item list.
  *
- *   status bar / header (46px)   title of the current level
+ *   status bar + title (58px)    title of the current level
  *   list                         5 groups, or 7 visible rows of a group
- *   soft keys (24px)             Open/Change + Back, and the modal note
+ *   soft keys (30px)             and the modal card over a dimmed screen
  *
- * Focus is a filled bar (S60 p.32, Figure 23a) because every level is a list.
- * Values are right-aligned in the item list and changed with LEFT/RIGHT, so a
- * whole group is usable with four keys. Unsupported rows are dimmed and show
- * what is missing instead of a fake value.
+ * Focus is a filled rounded bar (S60 p.32, Figure 23a) because every level is
+ * a list. On/off values are switches, other values are right-aligned in the
+ * accent colour and change with LEFT/RIGHT, so a whole group is usable with
+ * four keys. Unsupported rows are dimmed and say so instead of faking a value.
+ * Model strings stay English keys; the screen shows mos_tr() of them.
  */
-#define FOOTER_H 24
-#define LIST_TOP (MOS_UI_HEADER_H + 6)
-#define GROUP_ROW_H 42
-#define ITEM_ROW_H 34
+#define LIST_TOP (MOS_UI_HEADER_H + 2)
+#define GROUP_ROW_H 44
+#define ITEM_ROW_H 32
 #define ITEM_ROWS 7
 
 static const char *const k_group_names[MOS_SET_GROUPS] = {"DISPLAY", "SOUND", "STORAGE",
                                                           "SECURITY", "SYSTEM"};
-static const char *const k_group_glyphs[MOS_SET_GROUPS] = {"D", "A", "M", "K", "Y"};
+static const int k_group_icons[MOS_SET_GROUPS] = {MOS_ICON_DISPLAY, MOS_ICON_SOUND,
+                                                  MOS_ICON_STORAGE, MOS_ICON_LOCK, MOS_ICON_INFO};
 static const u16 k_group_tints[MOS_SET_GROUPS] = {MOS_COL_APP2, MOS_COL_APP4, MOS_COL_APP6,
                                                   MOS_COL_APP3, MOS_COL_APP5};
 
@@ -38,39 +41,17 @@ static int wrap_index(int value, int limit)
     return r < 0 ? r + limit : r;
 }
 
-static void text_shadow(const mos_fb *fb, int x, int y, const char *text, u16 color, int scale)
+/* Greedy word wrap in `font` inside `max_w` pixels, at most `max_lines`,
+ * centred on cx. UTF-8 safe: it only ever breaks at spaces. */
+static void draw_wrapped(const mos_fb *fb, int cx, int y, int max_w, int max_lines,
+                         const char *text, u16 color, const mos_font *font)
 {
-    mos_fb_text(fb, x + 1, y + 1, text, MOS_COL_TEXT_SHADOW, scale);
-    mos_fb_text(fb, x, y, text, color, scale);
-}
-
-static void text_center(const mos_fb *fb, int y, const char *text, u16 color, int scale)
-{
-    text_shadow(fb, (fb->width - mos_fb_text_width(text, scale)) / 2, y, text, color, scale);
-}
-
-static void draw_footer(const mos_fb *fb, const mos_palette *pal, const char *left,
-                        const char *right)
-{
-    const int y = fb->height - FOOTER_H + 7;
-    const int half = fb->width / 2;
-    if (left != MOS_NULL && left[0] != '\0') {
-        text_shadow(fb, (half - mos_fb_text_width(left, 1)) / 2, y, left, pal->text, 1);
-    }
-    if (right != MOS_NULL && right[0] != '\0') {
-        text_shadow(fb, half + (half - mos_fb_text_width(right, 1)) / 2, y, right, pal->text, 1);
-    }
-}
-
-/* Greedy word wrap at scale 1 inside `max_w` pixels, at most `max_lines`. */
-static void draw_wrapped(const mos_fb *fb, int x, int y, int max_w, int max_lines,
-                         const char *text, u16 color)
-{
-    char line[48];
-    char candidate[48];
+    char line[96];
+    char candidate[96];
     int line_len = 0;
     int drawn = 0;
     const char *p = text;
+    const int step = font->height + 2;
 
     if (text == MOS_NULL || max_lines <= 0) {
         return;
@@ -101,13 +82,12 @@ static void draw_wrapped(const mos_fb *fb, int x, int y, int max_w, int max_line
         }
         candidate[len] = '\0';
 
-        if (line_len > 0 && mos_fb_text_width(candidate, 1) > max_w) {
-            mos_fb_text(fb, x, y + drawn * 10, line, color, 1);
+        if (line_len > 0 && mos_text_width(font, candidate) > max_w) {
+            mos_text_center(fb, cx, y + drawn * step, line, color, font);
             drawn++;
             if (drawn >= max_lines) {
                 return;
             }
-            /* Put the word on the fresh line. */
             len = 0;
             for (int i = 0; i < word_len && len < (int)sizeof(candidate) - 1; i++) {
                 candidate[len++] = word[i];
@@ -120,7 +100,7 @@ static void draw_wrapped(const mos_fb *fb, int x, int y, int max_w, int max_line
         line_len = len;
     }
     if (line_len > 0 && drawn < max_lines) {
-        mos_fb_text(fb, x, y + drawn * 10, line, color, 1);
+        mos_text_center(fb, cx, y + drawn * step, line, color, font);
     }
 }
 
@@ -141,25 +121,35 @@ static int group_supported_count(int group)
 static void draw_groups(const mos_settings_app *a, const mos_settings *cfg, const mos_fb *fb,
                         const mos_palette *pal)
 {
-    mos_ui_header(fb, "SETTINGS", "S", MOS_COL_APP3);
+    mos_ui_header(fb, "Cài đặt", MOS_NULL);
 
     for (int i = 0; i < MOS_SET_GROUPS; i++) {
         const int y = LIST_TOP + i * GROUP_ROW_H;
         const int selected = i == a->group;
         if (selected) {
-            mos_fb_fill(fb, 6, y, fb->width - 12, GROUP_ROW_H - 6, pal->sel);
+            mos_ui_row_focus(fb, 8, y, fb->width - 16, GROUP_ROW_H - 2);
         }
-        mos_ui_icon(fb, 14, y + 5, 28, k_group_glyphs[i], k_group_tints[i]);
-        const u16 fg = selected ? pal->status : pal->text;
-        mos_fb_text(fb, 52, y + 6, k_group_names[i], fg, 2);
+        mos_ui_tile(fb, 16, y + 5, 32, k_group_icons[i], MOS_NULL, k_group_tints[i]);
+        mos_text_draw(fb, 60, y + 4, mos_tr(k_group_names[i]), selected ? pal->title : pal->text,
+                      MOS_FONT_M);
 
-        char sub[16];
-        mos_snprintf(sub, sizeof(sub), "%d/%d WORK", group_supported_count(i),
-                     mos_settings_item_count(i));
-        mos_fb_text(fb, 52, y + 25, sub, selected ? pal->status : pal->text_faint, 1);
+        char sub[32];
+        const int works = group_supported_count(i);
+        const int total = mos_settings_item_count(i);
+        if (works == 0) {
+            mos_snprintf(sub, sizeof(sub), "Chưa hỗ trợ");
+        } else {
+            mos_snprintf(sub, sizeof(sub), "%d/%d mục dùng được", works, total);
+        }
+        mos_text_draw(fb, 60, y + 22, sub, selected ? pal->text_dim : pal->text_faint,
+                      MOS_FONT_S);
+        if (selected) {
+            mos_icon_draw(fb, fb->width - 40, y + (GROUP_ROW_H - 2 - MOS_ICON_SIZE) / 2,
+                          MOS_ICON_CHEVRON, pal->text_dim);
+        }
     }
 
-    draw_footer(fb, pal, "Open", "Back");
+    mos_ui_softkeys(fb, MOS_NULL, "Mở", "Quay lại");
     (void)cfg;
 }
 
@@ -181,56 +171,74 @@ static void ensure_item_visible(mos_settings_app *a, int count)
     }
 }
 
+static int is_switch_value(const char *value)
+{
+    return mos_strcmp(value, "ON") == 0 || mos_strcmp(value, "OFF") == 0;
+}
+
 static void draw_items(const mos_settings_app *a, const mos_settings *cfg, const mos_fb *fb,
                        const mos_palette *pal)
 {
     const int group = a->group;
     const int count = mos_settings_item_count(group);
-    mos_ui_header(fb, k_group_names[group], k_group_glyphs[group], k_group_tints[group]);
+    const mos_font *name_font = cfg->font ? MOS_FONT_L : MOS_FONT_M;
+    mos_ui_header(fb, mos_tr(k_group_names[group]), MOS_NULL);
 
     for (int i = a->top; i < a->top + ITEM_ROWS && i < count; i++) {
         const int y = LIST_TOP + (i - a->top) * ITEM_ROW_H;
         const int selected = i == a->item;
         const int supported = mos_settings_item_supported(group, i);
         if (selected) {
-            mos_fb_fill(fb, 6, y, fb->width - 12, ITEM_ROW_H - 4, pal->sel);
+            mos_ui_row_focus(fb, 8, y, fb->width - 16, ITEM_ROW_H - 2);
         }
 
         char value[20];
         mos_settings_item_value(cfg, group, i, value, sizeof(value));
+        const int right = fb->width - 18;
+        int value_w = 0;
 
-        int scale = mos_settings_label_scale(cfg);
-        const char *name = mos_settings_item_name(group, i);
-        if (mos_fb_text_width(name, scale) > 150) {
-            scale--;
+        if (supported && is_switch_value(value)) {
+            mos_ui_switch(fb, right - 30, y + (ITEM_ROW_H - 2 - 16) / 2, value[1] == 'N');
+            value_w = 30;
+        } else if (value[0] != '\0') {
+            const char *shown = supported ? mos_tr(value) : "Chưa có";
+            char fitted[32];
+            mos_text_fit(MOS_FONT_S, shown, 96, fitted, sizeof(fitted));
+            value_w = mos_text_width(MOS_FONT_S, fitted);
+            const u16 vfg = supported ? (selected ? pal->sel_edge : pal->accent) : pal->text_faint;
+            mos_text_right(fb, right, y + (ITEM_ROW_H - 2 - mos_font_s.height) / 2, fitted, vfg,
+                           MOS_FONT_S);
+        } else if (selected) {
+            mos_icon_draw(fb, right - MOS_ICON_SIZE + 4, y + (ITEM_ROW_H - 2 - MOS_ICON_SIZE) / 2,
+                          MOS_ICON_CHEVRON, pal->text_dim);
+            value_w = MOS_ICON_SIZE;
         }
-        const u16 fg = selected ? pal->status : (supported ? pal->text : pal->text_faint);
-        const int ty = y + (ITEM_ROW_H - 4 - scale * 7) / 2;
-        mos_fb_text(fb, 12, ty, name, fg, scale);
 
-        /* The value column shrinks to scale 1 when it would collide with the
-         * name, so a long label can never run into its value. */
-        int vscale = 2;
-        const int name_w = mos_fb_text_width(name, scale);
-        if (mos_fb_text_width(value, vscale) > 88 ||
-            12 + name_w + 8 + mos_fb_text_width(value, vscale) > fb->width - 12) {
-            vscale = 1;
+        char name[48];
+        const mos_font *nf = name_font;
+        const int name_max = right - value_w - 10 - 20;
+        if (mos_text_width(nf, mos_tr(mos_settings_item_name(group, i))) > name_max) {
+            nf = MOS_FONT_M;
         }
-        const int vx = fb->width - 12 - mos_fb_text_width(value, vscale);
-        const u16 vfg = selected ? pal->status : (supported ? pal->accent : pal->text_faint);
-        mos_fb_text(fb, vx, y + (ITEM_ROW_H - 4 - vscale * 7) / 2, value, vfg, vscale);
+        mos_text_fit(nf, mos_tr(mos_settings_item_name(group, i)), name_max, name, sizeof(name));
+        const u16 fg = selected ? pal->title : (supported ? pal->text : pal->text_faint);
+        mos_text_draw(fb, 20, y + (ITEM_ROW_H - 2 - nf->height) / 2, name, fg, nf);
     }
 
-    /* Scroll marks, same language as the menu. */
-    if (a->top > 0) {
-        mos_fb_fill(fb, fb->width - 10, LIST_TOP - 3, 6, 2, pal->text_faint);
-    }
-    if (a->top + ITEM_ROWS < count) {
-        mos_fb_fill(fb, fb->width - 10, LIST_TOP + ITEM_ROWS * ITEM_ROW_H - 10, 6, 2,
-                    pal->text_faint);
+    /* Scroll track, same language as the menu. */
+    if (count > ITEM_ROWS) {
+        const int track_y = LIST_TOP + 2;
+        const int track_h = ITEM_ROWS * ITEM_ROW_H - 6;
+        int th = track_h * ITEM_ROWS / count;
+        if (th < 14) {
+            th = 14;
+        }
+        const int ty = track_y + (track_h - th) * a->top / (count - ITEM_ROWS);
+        mos_fb_round(fb, fb->width - 5, track_y, 3, track_h, 1, pal->panel_edge, 200);
+        mos_fb_round(fb, fb->width - 5, ty, 3, th, 1, pal->text_dim, 256);
     }
 
-    draw_footer(fb, pal, "Change", "Back");
+    mos_ui_softkeys(fb, "Đổi", "Chọn", "Quay lại");
 }
 
 /* ---------------------------------------------------------------- editor -- */
@@ -238,24 +246,26 @@ static void draw_items(const mos_settings_app *a, const mos_settings *cfg, const
 static void draw_editor(const mos_settings_app *a, const mos_settings *cfg, const mos_fb *fb,
                         const mos_palette *pal)
 {
-    mos_ui_header(fb, "DEVICE NAME", "Y", k_group_tints[MOS_SET_GROUP_SYSTEM]);
+    mos_ui_header(fb, "Tên máy", MOS_NULL);
 
     const int x = 12;
-    const int y = 84;
+    const int y = 74;
     const int w = fb->width - 24;
-    const int h = 64;
-    mos_fb_fill(fb, x, y, w, h, pal->panel);
-    mos_fb_frame(fb, x, y, w, h, pal->panel_edge);
+    const int h = 60;
+    mos_fb_round(fb, x, y, w, h, 16, pal->panel, 230);
+    mos_fb_round_ring(fb, x, y, w, h, 16, 2, pal->accent);
 
-    const int text_w = mos_fb_text_width(a->edit, 2);
-    mos_fb_text(fb, x + 10, y + 16, a->edit, pal->text, 2);
-    /* Cursor block right after the last character. */
-    mos_fb_fill(fb, x + 10 + text_w + 2, y + 16, 9, 14, pal->accent);
+    const int ty = y + (h - mos_font_l.height) / 2;
+    const int text_w = mos_text_draw(fb, x + 16, ty, a->edit, pal->title, MOS_FONT_L);
+    /* Caret right after the last character. */
+    mos_fb_round(fb, x + 16 + text_w + 2, ty + 3, 2, mos_font_l.height - 6, 1, pal->accent, 256);
 
-    text_center(fb, y + h + 14, "0-9 MULTI-TAP  * DEL", pal->text_dim, 1);
-    text_center(fb, y + h + 30, "OK SAVES, BACK CANCELS", pal->text_faint, 1);
+    mos_text_center(fb, fb->width / 2, y + h + 18, "Phím số: bấm nhiều lần để đổi chữ",
+                    pal->text_dim, MOS_FONT_S);
+    mos_text_center(fb, fb->width / 2, y + h + 36, "* xoá   ·   OK lưu   ·   Quay lại huỷ",
+                    pal->text_faint, MOS_FONT_S);
 
-    draw_footer(fb, pal, "* Del", "Cancel");
+    mos_ui_softkeys(fb, "Xoá", "Lưu", "Huỷ");
     (void)cfg;
 }
 
@@ -264,53 +274,59 @@ static void draw_editor(const mos_settings_app *a, const mos_settings *cfg, cons
 static void draw_notice(const mos_settings_app *a, const mos_settings *cfg, const mos_fb *fb,
                         const mos_palette *pal)
 {
-    const int w = 216;
-    const int h = 132;
+    const int w = 212;
+    const int h = 160;
     const int x = (fb->width - w) / 2;
-    const int y = 100;
+    const int y = 80;
+    const int cx = fb->width / 2;
 
-    mos_fb_fill(fb, x, y, w, h, pal->panel);
-    mos_fb_frame(fb, x, y, w, h, pal->panel_edge);
+    mos_ui_dim(fb);
+    mos_ui_card(fb, x, y, w, h);
 
     if (a->confirm) {
-        text_center(fb, y + 12, "RESET SETTINGS?", pal->accent, 1);
-        text_center(fb, y + 36, "ALL VALUES RETURN", pal->text, 1);
-        text_center(fb, y + 50, "TO THE DEFAULTS", pal->text, 1);
+        mos_text_center(fb, cx, y + 18, "Đặt lại cài đặt?", pal->title, MOS_FONT_M);
+        draw_wrapped(fb, cx, y + 44, w - 32, 2, "Mọi giá trị sẽ trở về mặc định.",
+                     pal->text_dim, MOS_FONT_S);
 
-        const int by = y + 80;
+        const int by = y + h - 50;
         for (int i = 0; i < 2; i++) {
-            const int bx = x + 36 + i * 76;
+            const int bx = x + 16 + i * 94;
             const int on = (i == 0) == (a->confirm_yes != 0);
             if (on) {
-                mos_fb_fill(fb, bx, by, 68, 24, pal->sel);
+                mos_fb_round(fb, bx, by, 86, 32, 16, i == 0 ? MOS_COL_WARN : pal->accent, 256);
             } else {
-                mos_fb_frame(fb, bx, by, 68, 24, pal->panel_edge);
+                mos_fb_round_ring(fb, bx, by, 86, 32, 16, 1, pal->panel_edge);
             }
-            const char *label = i == 0 ? "YES" : "NO";
-            mos_fb_text(fb, bx + (68 - mos_fb_text_width(label, 2)) / 2, by + 5, label,
-                        on ? pal->status : pal->text, 2);
+            mos_text_center(fb, bx + 43, by + (32 - mos_font_m.height) / 2,
+                            i == 0 ? "Đặt lại" : "Huỷ", on ? MOS_COL_TITLE : pal->text,
+                            MOS_FONT_M);
         }
-        text_center(fb, y + h - 16, "LEFT/RIGHT CHOOSE, OK APPLY", pal->text_faint, 1);
         return;
     }
 
     const int supported =
         mos_settings_item_supported(a->group, a->item) && a->group != MOS_SET_GROUP_SYSTEM;
-    char value[20];
-    mos_settings_item_value(cfg, a->group, a->item, value, sizeof(value));
+    const int system = a->group == MOS_SET_GROUP_SYSTEM;
+    const char *name = mos_tr(mos_settings_item_name(a->group, a->item));
 
-    text_center(fb, y + 10, supported ? mos_settings_item_name(a->group, a->item)
-                                      : "NOT SUPPORTED",
-                supported ? pal->accent : MOS_COL_APP4, 1);
-    if (supported) {
-        mos_fb_text(fb, x + 10, y + 30, mos_settings_item_name(a->group, a->item), pal->text, 1);
-        draw_wrapped(fb, x + 10, y + 46, w - 20, 2, value, pal->text);
+    if (system || supported) {
+        char value[20];
+        mos_settings_item_value(cfg, a->group, a->item, value, sizeof(value));
+        mos_ui_tile(fb, cx - 18, y + 16, 36, MOS_ICON_INFO, MOS_NULL, k_group_tints[a->group]);
+        mos_text_center(fb, cx, y + 60, name, pal->text_dim, MOS_FONT_S);
+        draw_wrapped(fb, cx, y + 80, w - 28, 2, mos_tr(value), pal->title, MOS_FONT_L);
+        const char *hint = mos_settings_item_hint(a->group, a->item);
+        if (hint[0] != '\0') {
+            draw_wrapped(fb, cx, y + 110, w - 28, 2, mos_tr(hint), pal->text_faint, MOS_FONT_S);
+        }
     } else {
-        text_center(fb, y + 34, mos_settings_item_name(a->group, a->item), pal->text, 1);
-        draw_wrapped(fb, x + 10, y + 54, w - 20, 3, mos_settings_item_hint(a->group, a->item),
-                     pal->text_dim);
+        mos_ui_tile(fb, cx - 18, y + 16, 36, MOS_ICON_LOCK, MOS_NULL, MOS_COL_WARN);
+        mos_text_center(fb, cx, y + 60, name, pal->title, MOS_FONT_M);
+        mos_text_center(fb, cx, y + 80, "Chưa hỗ trợ", MOS_COL_WARN, MOS_FONT_S);
+        draw_wrapped(fb, cx, y + 100, w - 28, 3, mos_tr(mos_settings_item_hint(a->group, a->item)),
+                     pal->text_dim, MOS_FONT_S);
     }
-    text_center(fb, y + h - 16, "PRESS ANY KEY", pal->text_faint, 1);
+    mos_text_center(fb, cx, y + h - 22, "Nhấn phím bất kỳ", pal->text_faint, MOS_FONT_S);
 }
 
 /* ---------------------------------------------------------------- public -- */
@@ -346,8 +362,9 @@ void mos_settings_app_draw(const mos_settings_app *a, const mos_settings *cfg, c
     }
     const mos_palette *pal = mos_settings_palette(cfg->theme);
     mos_ui_set_palette(pal);
+    mos_ui_set_wallpaper(cfg->wallpaper);
 
-    mos_fb_gradient(fb, 0, 0, fb->width, fb->height, pal->bg, pal->bg_bottom);
+    mos_ui_wallpaper(fb);
     mos_ui_status_bar(fb);
 
     if (a->level == MOS_SET_LEVEL_EDIT) {

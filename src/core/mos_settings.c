@@ -34,25 +34,28 @@ const char *mos_settings_theme_name(int theme)
 
 /* --------------------------------------------------------------- palettes -- */
 
-/* Theme 0 keeps the compile-time S60 navy, so the whole existing test suite
- * sees exactly the colours it always saw. The other themes are hand-picked
- * 565 values with the same contrast structure (white title, pale selection). */
+/* Theme 0 is the compile-time palette from mos_theme.h, so tests that name
+ * MOS_COL_* see the same colours the UI draws. The other themes are
+ * hand-picked 565 values with the same roles (see mos_theme.h). */
 static const mos_palette k_palettes[MOS_SET_THEMES] = {
     {MOS_COL_BG, MOS_COL_BG_BOTTOM, MOS_COL_STATUS, MOS_COL_TITLE, MOS_COL_TEXT,
      MOS_COL_TEXT_DIM, MOS_COL_TEXT_FAINT, MOS_COL_PANEL, MOS_COL_PANEL_EDGE, MOS_COL_ACCENT,
      MOS_COL_SEL, MOS_COL_SEL_EDGE},
-    {MOS_RGB565(92, 52, 16), MOS_RGB565(30, 16, 6), MOS_RGB565(60, 34, 10),
-     MOS_RGB565(255, 255, 255), MOS_RGB565(255, 240, 214), MOS_RGB565(232, 206, 170),
-     MOS_RGB565(198, 168, 132), MOS_RGB565(76, 44, 14), MOS_RGB565(150, 110, 60),
-     MOS_RGB565(255, 214, 128), MOS_RGB565(232, 196, 132), MOS_RGB565(255, 236, 190)},
-    {MOS_RGB565(18, 74, 62), MOS_RGB565(6, 26, 22), MOS_RGB565(12, 50, 42),
-     MOS_RGB565(255, 255, 255), MOS_RGB565(232, 250, 240), MOS_RGB565(202, 234, 222),
-     MOS_RGB565(160, 200, 188), MOS_RGB565(16, 60, 50), MOS_RGB565(70, 140, 120),
-     MOS_RGB565(186, 255, 214), MOS_RGB565(170, 224, 206), MOS_RGB565(232, 252, 242)},
-    {MOS_RGB565(62, 62, 68), MOS_RGB565(22, 22, 26), MOS_RGB565(40, 40, 46),
-     MOS_RGB565(255, 255, 255), MOS_RGB565(238, 238, 242), MOS_RGB565(214, 214, 220),
-     MOS_RGB565(166, 166, 176), MOS_RGB565(54, 54, 60), MOS_RGB565(128, 128, 138),
-     MOS_RGB565(242, 242, 242), MOS_RGB565(196, 196, 202), MOS_RGB565(240, 240, 246)},
+    /* AMBER: warm brown night, honey accent. */
+    {MOS_RGB565(46, 28, 14), MOS_RGB565(12, 7, 3), MOS_RGB565(10, 6, 2),
+     MOS_RGB565(255, 255, 255), MOS_RGB565(255, 244, 230), MOS_RGB565(218, 194, 165),
+     MOS_RGB565(154, 132, 104), MOS_RGB565(58, 39, 22), MOS_RGB565(86, 60, 34),
+     MOS_RGB565(255, 181, 71), MOS_RGB565(92, 62, 28), MOS_RGB565(255, 200, 112)},
+    /* MINT: deep green-teal, mint accent. */
+    {MOS_RGB565(12, 44, 38), MOS_RGB565(3, 16, 13), MOS_RGB565(2, 10, 8),
+     MOS_RGB565(255, 255, 255), MOS_RGB565(233, 251, 245), MOS_RGB565(166, 211, 198),
+     MOS_RGB565(107, 151, 139), MOS_RGB565(18, 58, 51), MOS_RGB565(30, 82, 72),
+     MOS_RGB565(61, 220, 151), MOS_RGB565(22, 86, 68), MOS_RGB565(106, 240, 182)},
+    /* MONO: graphite, white accent. */
+    {MOS_RGB565(34, 34, 40), MOS_RGB565(8, 8, 10), MOS_RGB565(5, 5, 6),
+     MOS_RGB565(255, 255, 255), MOS_RGB565(242, 242, 244), MOS_RGB565(180, 180, 188),
+     MOS_RGB565(122, 122, 132), MOS_RGB565(44, 44, 50), MOS_RGB565(62, 62, 70),
+     MOS_RGB565(232, 232, 238), MOS_RGB565(64, 64, 74), MOS_RGB565(250, 250, 255)},
 };
 
 const mos_palette *mos_settings_palette(int theme)

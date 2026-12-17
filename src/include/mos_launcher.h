@@ -1,8 +1,8 @@
 /* MasstelOS - home screen / game launcher UI.
  *
  * Pure drawing + input state, no platform calls, so tests can drive it and dump
- * frames. The visual language: dark navy shell, S60 title band, 5x7 caps type,
- * a frame around the focused grid item (S60 p.32) and a filled bar for the
+ * frames. The visual language: dark wallpaper with soft glows, Inter text,
+ * rounded tiles, a ring around the focused grid item (S60 p.32) and a filled bar for the
  * focused row of the Options list. Designed for 240x320 at scale 1 and 2.
  */
 #ifndef MOS_LAUNCHER_H
@@ -19,7 +19,10 @@
 #define MOS_LAUNCHER_ROWS 3
 #define MOS_LAUNCHER_PAGE (MOS_LAUNCHER_COLS * MOS_LAUNCHER_ROWS)
 /* Height of the status bar plus the title band, shared with the shell screens. */
-#define MOS_UI_HEADER_H 46
+#define MOS_UI_STATUS_H 22
+#define MOS_UI_HEADER_H 58
+/* Soft-key bar at the bottom of every screen. */
+#define MOS_UI_FOOTER_H 30
 
 typedef struct {
     char names[MOS_LAUNCHER_MAX_GAMES][MOS_IMAGE_NAME_LEN];
@@ -54,13 +57,34 @@ int mos_ui_add_name(mos_launcher *ui, const char *name);
 void mos_ui_draw(const mos_launcher *ui, const mos_fb *fb);
 void mos_ui_draw_splash(const mos_fb *fb, int progress_percent);
 
-/* Drawing pieces shared with the shell screens (src/ui/shell.c). */
-/* Palette used by the launcher and the shared header/status bar. NULL restores
- * the built-in S60 navy; the shell sets the theme palette once per frame. */
+/* Drawing pieces shared with the shell and settings screens. */
+
+/* Palette used by the launcher and the shared pieces below. NULL restores the
+ * built-in theme 0; the shell sets the theme palette once per frame. */
 void mos_ui_set_palette(const mos_palette *pal);
+const mos_palette *mos_ui_palette(void);
+/* Wallpaper style (mos_settings.wallpaper) and the status-bar clock text
+ * ("18:57"; NULL or "" hides it). Both are set by the shell once per frame. */
+void mos_ui_set_wallpaper(int style);
+void mos_ui_set_status_time(const char *text);
+
+void mos_ui_wallpaper(const mos_fb *fb);
 void mos_ui_status_bar(const mos_fb *fb);
-void mos_ui_header(const mos_fb *fb, const char *title, const char *glyph, u16 tint);
-void mos_ui_icon(const mos_fb *fb, int x, int y, int size, const char *name, u16 accent);
+/* Screen title (big, left) with an optional small note on the right. */
+void mos_ui_header(const mos_fb *fb, const char *title, const char *note);
+/* Soft-key labels; any may be NULL. The centre one is the OK action. */
+void mos_ui_softkeys(const mos_fb *fb, const char *left, const char *center, const char *right);
+/* Rounded gradient tile with a white line icon (MOS_ICON_*), or with the first
+ * letter of `letter` when icon < 0. */
+void mos_ui_tile(const mos_fb *fb, int x, int y, int size, int icon, const char *letter, u16 tint);
+/* Focused list row: a rounded bar in the palette's selection colour. */
+void mos_ui_row_focus(const mos_fb *fb, int x, int y, int w, int h);
+/* Darkens the whole frame behind a dialog. */
+void mos_ui_dim(const mos_fb *fb);
+/* Rounded dialog card. */
+void mos_ui_card(const mos_fb *fb, int x, int y, int w, int h);
+/* On/off switch, 30x16, top-left at (x, y). */
+void mos_ui_switch(const mos_fb *fb, int x, int y, int on);
 
 int mos_ui_handle(mos_launcher *ui, int key);
 int mos_ui_selected_index(const mos_launcher *ui);

@@ -17,7 +17,7 @@ see [docs/BUILD_AND_FLASH.md](docs/BUILD_AND_FLASH.md), "Install routes".
 
 | Piece | State |
 | --- | --- |
-| Build (host + ARM), tests | ✅ `./build.sh` → 576 + 505 + 45 checks, 0 failures |
+| Build (host + ARM), tests | ✅ `./build.sh` → 793 + 1804 + 46 checks, 0 failures |
 | Launcher UI (240×320, RGB565, Symbian S60 style 3×3 grid) | ✅ renders (`build/frame.png`) |
 | Game image format + packer | ✅ `tools/mkimage.py` |
 | Class file parser | ✅ constant pool, fields, methods, `Code` |
@@ -38,7 +38,7 @@ but the panel stays dark: **no hardware address in this tree is guessed.**
 python -m pip install --target .tools/py ziglang   # toolchain (no admin needed)
 ./build.sh                                         # host runner, tests, payload, image
 ./run.sh                                           # the OS in a window, real keyboard
-./build/mostest                                    # 576 checks
+./build/mostest                                    # 793 checks
 ./build/moshost --image build/games.img --ppm build/frame.ppm
 python tools/fb2png.py build/frame.ppm build/frame.png
 ```

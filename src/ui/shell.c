@@ -1,43 +1,67 @@
 #include "mos_shell.h"
 
 #include "mos_apps.h"
+#include "mos_i18n.h"
 #include "mos_platform.h"
 #include "mos_printf.h"
 #include "mos_settings.h"
 #include "mos_string.h"
+#include "mos_text.h"
 #include "mos_theme.h"
 
 /* Application shell for a 240x320 panel.
  *
- *   0    status bar (signal + battery), shared with the launcher
- *   46   header band: 24px icon, white title, accent rule
+ *   0    status bar (clock, signal, battery) over the wallpaper
+ *   22   screen title (Inter Bold) and an optional note on the right
  *   ...  screen body
- *   296  soft keys
+ *   290  soft keys
  *
- * Screens: HOME (big clock, date, installed-game count), MENU (list of the
- * built-in apps, scrolling), GAMES (the launcher's 3x3 grid), CLOCK, CALC,
- * CALENDAR, STOPWATCH, CONVERTER and SETTINGS. Navigation is one level at a
- * time: Back returns to the screen that opened the current one, and only the
- * home screen's Back leaves the OS.
+ * Screens: HOME (big clock, date, games card), MENU (list of the built-in apps,
+ * scrolling), GAMES (the launcher grid), CLOCK (analog face), CALC, CALENDAR,
+ * STOPWATCH, CONVERTER and SETTINGS. Navigation is one level at a time: Back
+ * returns to the screen that opened the current one, and only the home
+ * screen's Back leaves the OS.
  *
  * Everything visual reads the live mos_settings: the palette, the wallpaper,
  * the list label size and the clock options. Settings owns the values; this
  * file only honours them, so a change is visible on the very next frame.
+ * Text on screen is Vietnamese; the *_text() helpers the tests call keep their
+ * original English format.
  */
-#define FOOTER_H 24
-#define ROW_H 40
-#define LIST_TOP (MOS_UI_HEADER_H + 8)
+#define ROW_H 38
+#define LIST_TOP (MOS_UI_HEADER_H + 2)
 
-static const char *const k_app_names[MOS_SHELL_APPS] = {"Games",  "Calculator", "Calendar",
-                                                        "Timer",  "Units",      "Clock",
-                                                        "Settings"};
-static const char *const k_app_glyphs[MOS_SHELL_APPS] = {"G", "M", "D", "T", "U", "C", "S"};
+static const char *const k_app_names[MOS_SHELL_APPS] = {
+    "Trò chơi", "Máy tính", "Lịch", "Bấm giờ", "Đổi đơn vị", "Đồng hồ", "Cài đặt"};
+static const char *const k_app_subs[MOS_SHELL_APPS] = {
+    "", "Cộng, trừ, nhân, chia", "Xem ngày tháng", "Đo thời gian",
+    "cm, kg, nhiệt độ", "Mặt đồng hồ kim", "Giao diện, hệ thống"};
+static const int k_app_icons[MOS_SHELL_APPS] = {MOS_ICON_GAMES,    MOS_ICON_CALC,  MOS_ICON_CALENDAR,
+                                                MOS_ICON_TIMER,    MOS_ICON_UNITS, MOS_ICON_CLOCK,
+                                                MOS_ICON_SETTINGS};
 static const u16 k_app_tints[MOS_SHELL_APPS] = {MOS_COL_APP0, MOS_COL_APP6, MOS_COL_APP4,
                                                 MOS_COL_APP5, MOS_COL_APP8, MOS_COL_APP2,
                                                 MOS_COL_APP3};
 
+/* sin(i * 6 degrees) * 1024, for the clock face and the stopwatch ring. */
+static const s16 k_sin60[60] = {
+    0,     107,   213,   316,   416,   512,   602,   685,   761,   828,   887,   935,
+    974,   1002,  1018,  1024,  1018,  1002,  974,   935,   887,   828,   761,   685,
+    602,   512,   416,   316,   213,   107,   0,     -107,  -213,  -316,  -416,  -512,
+    -602,  -685,  -761,  -828,  -887,  -935,  -974,  -1002, -1018, -1024, -1018, -1002,
+    -974,  -935,  -887,  -828,  -761,  -685,  -602,  -512,  -416,  -316,  -213,  -107};
+
+static int sin60(int i)
+{
+    return k_sin60[((i % 60) + 60) % 60];
+}
+
+static int cos60(int i)
+{
+    return sin60(i + 15);
+}
+
 static const char *const k_weekdays[7] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
-static const char *const k_day_initials[7] = {"S", "M", "T", "W", "T", "F", "S"};
 static const char *const k_months[12] = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN",
                                          "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
 
@@ -107,109 +131,97 @@ static const mos_palette *pal_of(const mos_shell *sh)
     return mos_settings_palette(sh->cfg.theme);
 }
 
-/* Linear mix of two RGB565 colours; t is 0..256 (0 = a, 256 = b). */
-static u16 mix565(u16 a, u16 b, int t)
+/* Clock split for display: the big "18:57" and a small tail (":20", "SA"). */
+static void clock_parts(const mos_shell *sh, char *big, int big_cap, char *tail, int tail_cap)
 {
-    const int ar = (a >> 11) & 0x1F, ag = (a >> 5) & 0x3F, ab = a & 0x1F;
-    const int br = (b >> 11) & 0x1F, bg = (b >> 5) & 0x3F, bb = b & 0x1F;
-    const int r = ar + (br - ar) * t / 256;
-    const int g = ag + (bg - ag) * t / 256;
-    const int bl = ab + (bb - ab) * t / 256;
-    return (u16)((r << 11) | (g << 5) | bl);
-}
-
-static void text_shadow(const mos_fb *fb, int x, int y, const char *text, u16 color, int scale)
-{
-    mos_fb_text(fb, x + 1, y + 1, text, MOS_COL_TEXT_SHADOW, scale);
-    mos_fb_text(fb, x, y, text, color, scale);
-}
-
-static void text_center(const mos_fb *fb, int y, const char *text, u16 color, int scale)
-{
-    text_shadow(fb, (fb->width - mos_fb_text_width(text, scale)) / 2, y, text, color, scale);
-}
-
-static void draw_footer(const mos_fb *fb, const mos_palette *pal, const char *left,
-                        const char *right)
-{
-    const int y = fb->height - FOOTER_H + 7;
-    const int half = fb->width / 2;
-    if (left != MOS_NULL && left[0] != '\0') {
-        text_shadow(fb, (half - mos_fb_text_width(left, 1)) / 2, y, left, pal->text, 1);
+    tail[0] = '\0';
+    if (!sh->time_valid) {
+        mos_snprintf(big, (size_t)big_cap, "--:--");
+        return;
     }
-    if (right != MOS_NULL && right[0] != '\0') {
-        text_shadow(fb, half + (half - mos_fb_text_width(right, 1)) / 2, y, right, pal->text,
-                    1);
+    const int h = wrap(sh->hour, 24);
+    const int mi = wrap(sh->minute, 60);
+    const int s = wrap(sh->second, 60);
+    char sec[8];
+    sec[0] = '\0';
+    if (sh->cfg.show_seconds) {
+        mos_snprintf(sec, sizeof(sec), ":%02d", s);
     }
+    if (sh->cfg.clock24) {
+        mos_snprintf(big, (size_t)big_cap, "%02d:%02d", h, mi);
+        mos_snprintf(tail, (size_t)tail_cap, "%s", sec);
+        return;
+    }
+    int h12 = h % 12;
+    if (h12 == 0) {
+        h12 = 12;
+    }
+    mos_snprintf(big, (size_t)big_cap, "%d:%02d", h12, mi);
+    /* SA = sáng (a.m.), CH = chiều (p.m.). */
+    mos_snprintf(tail, (size_t)tail_cap, "%s%s%s", sec, sec[0] ? " " : "", h < 12 ? "SA" : "CH");
 }
 
-/* Wallpaper styles from mos_settings (see mos_settings_wallpaper_name). All of
- * them are drawn from primitives, so there is no image file to load or store. */
-static void draw_wallpaper(const mos_fb *fb, const mos_palette *pal, int style)
+/* "Thứ Năm, 17 tháng 12" */
+static void date_vi(const mos_shell *sh, char *out, int cap)
 {
-    const int w = fb->width;
-    const int h = fb->height;
-    switch (style) {
-    case 1: /* GRID: faint 16px squares over the gradient */
-        mos_fb_gradient(fb, 0, 0, w, h, pal->bg, pal->bg_bottom);
-        for (int y = 0; y < h; y += 16) {
-            mos_fb_fill(fb, 0, y, w, 1, mix565(pal->bg, pal->text_faint, 30));
-        }
-        for (int x = 0; x < w; x += 16) {
-            mos_fb_fill(fb, x, 0, 1, h, mix565(pal->bg, pal->text_faint, 30));
-        }
-        break;
-    case 2: /* BANDS: wide horizontal stripes, darker towards the bottom */
-        mos_fb_gradient(fb, 0, 0, w, h, pal->bg, pal->bg_bottom);
-        for (int y = 0; y < h; y += 32) {
-            mos_fb_fill(fb, 0, y, w, 10, mix565(pal->bg, pal->bg_bottom, 70));
-        }
-        break;
-    case 3: /* PLAIN: one flat colour */
-        mos_fb_fill(fb, 0, 0, w, h, pal->bg);
-        break;
-    default: /* DUSK: the original S60 vertical gradient */
-        mos_fb_gradient(fb, 0, 0, w, h, pal->bg, pal->bg_bottom);
-        break;
+    if (!sh->time_valid) {
+        mos_snprintf(out, (size_t)cap, "Chưa có giờ hệ thống");
+        return;
     }
+    const int wd = mos_app_weekday(sh->year, sh->month, sh->day);
+    mos_snprintf(out, (size_t)cap, "%s, %d tháng %d", mos_tr_weekday(wd), sh->day, sh->month);
 }
 
-static void draw_shell_bg(const mos_shell *sh, const mos_fb *fb)
+/* Card used on the home screen and in apps: translucent panel + hairline. */
+static void soft_card(const mos_fb *fb, const mos_palette *pal, int x, int y, int w, int h)
 {
-    draw_wallpaper(fb, pal_of(sh), sh->cfg.wallpaper);
-    mos_ui_status_bar(fb);
+    mos_fb_round(fb, x, y, w, h, 18, pal->panel, 210);
+    mos_fb_round_ring(fb, x, y, w, h, 18, 1, pal->panel_edge);
 }
 
 static void draw_home(const mos_shell *sh, const mos_fb *fb)
 {
     const mos_palette *pal = pal_of(sh);
-    draw_shell_bg(sh, fb);
+    const int cx = fb->width / 2;
+    mos_ui_wallpaper(fb);
+    mos_ui_status_bar(fb);
 
     if (sh->cfg.show_clock) {
-        char clock[16];
-        mos_shell_clock_text(sh, clock, sizeof(clock));
-        text_center(fb, 84, clock, pal->title, 4);
+        char big[16];
+        char tail[16];
+        clock_parts(sh, big, sizeof(big), tail, sizeof(tail));
+        const int bw = mos_text_width(MOS_FONT_XXL, big);
+        const int tw = tail[0] ? mos_text_width(MOS_FONT_M, tail) + 4 : 0;
+        const int x = cx - (bw + tw) / 2;
+        /* Digit ink runs from y+15 to y+57: the clock sits at 76..118. */
+        const int y = 61;
+        mos_text_draw(fb, x, y, big, pal->title, MOS_FONT_XXL);
+        if (tail[0]) {
+            const int ty = y + mos_font_xxl.ascent - mos_font_m.ascent - 3;
+            mos_text_draw(fb, x + bw + 4, ty, tail, pal->text_dim, MOS_FONT_M);
+        }
     }
-
     if (sh->cfg.show_date) {
-        char date[32];
-        mos_shell_date_text(sh, date, sizeof(date));
-        text_center(fb, 130, date, pal->text_dim, 1);
+        char date[48];
+        date_vi(sh, date, sizeof(date));
+        mos_text_center(fb, cx, 130, date, pal->text_dim, MOS_FONT_M);
     }
 
-    mos_fb_fill(fb, 40, 154, fb->width - 80, 1, pal->panel_edge);
-
-    char line[32];
+    /* Games card. */
+    const int card_y = 212;
+    soft_card(fb, pal, 14, card_y, fb->width - 28, 62);
+    mos_ui_tile(fb, 26, card_y + 12, 38, MOS_ICON_GAMES, MOS_NULL, MOS_COL_APP0);
+    char line[40];
     if (sh->games.count > 0) {
-        mos_snprintf(line, sizeof(line), "%d %s INSTALLED", sh->games.count,
-                     sh->games.count == 1 ? "GAME" : "GAMES");
+        mos_snprintf(line, sizeof(line), "%d trò chơi", sh->games.count);
     } else {
-        mos_snprintf(line, sizeof(line), "NO GAMES INSTALLED");
+        mos_snprintf(line, sizeof(line), "Chưa có trò chơi");
     }
-    text_center(fb, 168, line, pal->text, 1);
-    text_center(fb, 196, "PRESS OK FOR THE MENU", pal->text_faint, 1);
+    mos_text_draw(fb, 76, card_y + 13, line, pal->text, MOS_FONT_M);
+    mos_text_draw(fb, 76, card_y + 33, "Nhấn OK để mở menu", pal->text_faint, MOS_FONT_S);
+    mos_icon_draw(fb, fb->width - 46, card_y + 21, MOS_ICON_CHEVRON, pal->text_faint);
 
-    draw_footer(fb, pal, "Menu", "Exit");
+    mos_ui_softkeys(fb, "Menu", "Mở", "Thoát");
 }
 
 /* The menu scrolls instead of paging, like the launcher grid. */
@@ -228,178 +240,337 @@ static void ensure_app_visible(mos_shell *sh)
     }
 }
 
+/* Thin scroll track on the right edge of a list. */
+static void list_scrollbar(const mos_fb *fb, const mos_palette *pal, int top, int visible,
+                           int count, int y, int h)
+{
+    if (count <= visible) {
+        return;
+    }
+    const int x = fb->width - 5;
+    int th = h * visible / count;
+    if (th < 14) {
+        th = 14;
+    }
+    const int ty = y + (h - th) * top / (count - visible);
+    mos_fb_round(fb, x, y, 3, h, 1, pal->panel_edge, 200);
+    mos_fb_round(fb, x, ty, 3, th, 1, pal->text_dim, 256);
+}
+
 static void draw_apps(const mos_shell *sh, const mos_fb *fb)
 {
     const mos_palette *pal = pal_of(sh);
-    const int scale = mos_settings_label_scale(&sh->cfg);
+    const mos_font *title_font = sh->cfg.font ? MOS_FONT_L : MOS_FONT_M;
 
-    draw_shell_bg(sh, fb);
-    mos_ui_header(fb, "MENU", "M", MOS_COL_APP0);
+    mos_ui_wallpaper(fb);
+    mos_ui_status_bar(fb);
+    mos_ui_header(fb, "Menu", MOS_NULL);
 
     const int last = sh->app_top + MOS_SHELL_APPS_ROWS;
     for (int i = sh->app_top; i < last && i < MOS_SHELL_APPS; i++) {
         const int y = LIST_TOP + (i - sh->app_top) * ROW_H;
         const int selected = i == sh->app;
-        /* S60 p.32, Figure 23a: the focused list row is a filled bar. */
         if (selected) {
-            mos_fb_fill(fb, 6, y, fb->width - 12, ROW_H - 6, pal->sel);
+            mos_ui_row_focus(fb, 8, y, fb->width - 16, ROW_H - 2);
         }
-        mos_ui_icon(fb, 14, y + 4, 28, k_app_glyphs[i], k_app_tints[i]);
-        const u16 fg = selected ? pal->status : pal->text;
-        const int ty = y + (ROW_H - 6 - scale * 7) / 2;
-        mos_fb_text(fb, 52, ty, k_app_names[i], fg, scale);
+        mos_ui_tile(fb, 16, y + 3, 30, k_app_icons[i], MOS_NULL, k_app_tints[i]);
+
+        char sub[32];
+        mos_snprintf(sub, sizeof(sub), "%s", k_app_subs[i]);
         if (i == 0) {
-            char sub[16];
-            mos_snprintf(sub, sizeof(sub), "%d ITEMS", sh->games.count);
-            mos_fb_text(fb, 52, y + ROW_H - 13, sub, selected ? pal->status : pal->text_faint,
-                        1);
+            mos_snprintf(sub, sizeof(sub), "%d trò chơi", sh->games.count);
+        }
+        const int two_lines = sub[0] != '\0' && title_font == MOS_FONT_M;
+        const int ty = two_lines ? y + 2 : y + (ROW_H - 2 - title_font->height) / 2;
+        mos_text_draw(fb, 56, ty, k_app_names[i], selected ? pal->title : pal->text, title_font);
+        if (two_lines) {
+            mos_text_draw(fb, 56, y + 19, sub, selected ? pal->text_dim : pal->text_faint,
+                          MOS_FONT_S);
+        }
+        if (selected) {
+            mos_icon_draw(fb, fb->width - 40, y + (ROW_H - 2 - MOS_ICON_SIZE) / 2,
+                          MOS_ICON_CHEVRON, pal->text_dim);
         }
     }
+    list_scrollbar(fb, pal, sh->app_top, MOS_SHELL_APPS_ROWS, MOS_SHELL_APPS, LIST_TOP + 2,
+                   MOS_SHELL_APPS_ROWS * ROW_H - 6);
 
-    /* Scroll indicators: an arrow on the side that still has rows. */
-    if (sh->app_top > 0) {
-        mos_fb_fill(fb, fb->width - 10, LIST_TOP - 4, 6, 2, pal->text_faint);
-    }
-    if (last < MOS_SHELL_APPS) {
-        mos_fb_fill(fb, fb->width - 10, LIST_TOP + MOS_SHELL_APPS_ROWS * ROW_H - 6, 6, 2,
-                    pal->text_faint);
-    }
-
-    draw_footer(fb, pal, "Open", "Back");
+    mos_ui_softkeys(fb, MOS_NULL, "Mở", "Quay lại");
 }
 
 static void draw_clock(const mos_shell *sh, const mos_fb *fb)
 {
     const mos_palette *pal = pal_of(sh);
-    draw_shell_bg(sh, fb);
-    mos_ui_header(fb, "CLOCK", "C", MOS_COL_APP2);
+    mos_ui_wallpaper(fb);
+    mos_ui_status_bar(fb);
+    mos_ui_header(fb, "Đồng hồ", MOS_NULL);
+
+    const int cx = fb->width / 2;
+    const int cy = 150;
+    const int r = 80;
+    mos_fb_disc(fb, cx, cy, r, pal->panel, 200);
+    mos_fb_round_ring(fb, cx - r, cy - r, 2 * r + 1, 2 * r + 1, r, 1, pal->panel_edge);
+
+    for (int i = 0; i < 60; i++) {
+        const int sx = sin60(i), cs = cos60(i);
+        if (i % 5 == 0) {
+            mos_fb_line(fb, cx + sx * (r - 8) / 1024, cy - cs * (r - 8) / 1024,
+                        cx + sx * (r - 15) / 1024, cy - cs * (r - 15) / 1024, 2, pal->text_dim);
+        } else {
+            mos_fb_blend(fb, cx + sx * (r - 9) / 1024, cy - cs * (r - 9) / 1024, 1, 1,
+                         pal->text_faint, 256);
+        }
+    }
+    static const char *const numbers[4] = {"12", "3", "6", "9"};
+    for (int q = 0; q < 4; q++) {
+        const int i = q * 15;
+        const int nx = cx + sin60(i) * (r - 28) / 1024;
+        const int ny = cy - cos60(i) * (r - 28) / 1024;
+        mos_text_center(fb, nx, ny - mos_font_s.height / 2, numbers[q], pal->text_dim, MOS_FONT_S);
+    }
+
+    const int h = sh->time_valid ? wrap(sh->hour, 24) : 10;
+    const int m = sh->time_valid ? wrap(sh->minute, 60) : 10;
+    const int s = sh->time_valid ? wrap(sh->second, 60) : 0;
+    const int hi = (h % 12) * 5 + m / 12;
+    mos_fb_line(fb, cx, cy, cx + sin60(hi) * 40 / 1024, cy - cos60(hi) * 40 / 1024, 5, pal->text);
+    mos_fb_line(fb, cx, cy, cx + sin60(m) * 60 / 1024, cy - cos60(m) * 60 / 1024, 3, pal->text);
+    if (sh->cfg.show_seconds) {
+        mos_fb_line(fb, cx - sin60(s) * 14 / 1024, cy + cos60(s) * 14 / 1024,
+                    cx + sin60(s) * 66 / 1024, cy - cos60(s) * 66 / 1024, 1, pal->accent);
+    }
+    mos_fb_disc(fb, cx, cy, 5, pal->accent, 256);
+    mos_fb_disc(fb, cx, cy, 2, pal->panel, 256);
 
     char clock[16];
     mos_shell_clock_text(sh, clock, sizeof(clock));
-    text_center(fb, 92, clock, pal->title, 4);
+    char date[48];
+    date_vi(sh, date, sizeof(date));
+    mos_text_center(fb, cx, 240, clock, pal->text, MOS_FONT_M);
+    mos_text_center(fb, cx, 260, date, pal->text_faint, MOS_FONT_S);
 
-    char date[32];
-    mos_shell_date_text(sh, date, sizeof(date));
-    text_center(fb, 142, date, pal->text_dim, 1);
+    mos_ui_softkeys(fb, MOS_NULL, MOS_NULL, "Quay lại");
+}
 
-    if (sh->cfg.show_seconds) {
-        char tick[16];
-        mos_snprintf(tick, sizeof(tick), "TICK %02d", wrap(sh->second, 60));
-        text_center(fb, 164, tick, pal->text_faint, 1);
+static char op_glyph_buf[4];
+
+static const char *op_glyph(char op)
+{
+    switch (op) {
+    case '-':
+        return "−";
+    case '*':
+        return "×";
+    case '/':
+        return "÷";
+    default:
+        op_glyph_buf[0] = op;
+        op_glyph_buf[1] = '\0';
+        return op_glyph_buf;
     }
+}
 
-    draw_footer(fb, pal, MOS_NULL, "Back");
+/* Big number that shrinks to a smaller font when it would not fit. */
+static void draw_number_right(const mos_fb *fb, int right, int bottom, int max_w,
+                              const char *text, u16 color)
+{
+    const mos_font *f = MOS_FONT_XL;
+    if (mos_text_width(f, text) > max_w) {
+        f = MOS_FONT_L;
+    }
+    mos_text_right(fb, right, bottom - f->height, text, color, f);
 }
 
 static void draw_calc(const mos_shell *sh, const mos_fb *fb)
 {
     const mos_palette *pal = pal_of(sh);
-    draw_shell_bg(sh, fb);
-    mos_ui_header(fb, "CALC", "M", MOS_COL_APP6);
+    mos_ui_wallpaper(fb);
+    mos_ui_status_bar(fb);
+    mos_ui_header(fb, "Máy tính", MOS_NULL);
 
-    mos_fb_fill(fb, 12, 62, fb->width - 24, 44, pal->panel);
-    mos_fb_frame(fb, 12, 62, fb->width - 24, 44, pal->panel_edge);
+    const int dx = 12, dy = 62, dw = fb->width - 24, dh = 88;
+    soft_card(fb, pal, dx, dy, dw, dh);
 
-    char text[16];
+    char text[24];
     mos_calc_text(&sh->calc, text, sizeof(text));
-    const int width = mos_fb_text_width(text, 3);
-    mos_fb_text(fb, fb->width - 24 - width, 62 + 12, text, pal->text, 3);
-
-    text_center(fb, 128, "UP +  DOWN -  LEFT *  RIGHT /", pal->text_dim, 1);
-    text_center(fb, 146, "OK OR # =   *  CLEARS", pal->text_faint, 1);
+    draw_number_right(fb, dx + dw - 16, dy + dh - 6, dw - 32, mos_tr(text), pal->title);
 
     if (sh->calc.op != 0) {
-        char pending[24];
-        mos_snprintf(pending, sizeof(pending), "%ld %c", sh->calc.acc, sh->calc.op);
-        text_center(fb, 176, pending, pal->text_dim, 1);
+        char pending[32];
+        mos_snprintf(pending, sizeof(pending), "%ld %s", sh->calc.acc, op_glyph(sh->calc.op));
+        mos_text_right(fb, dx + dw - 16, dy + 10, pending, pal->text_dim, MOS_FONT_M);
     }
 
-    draw_footer(fb, pal, "Clear", "Back");
+    /* Which arrow does what: four chips. */
+    static const char *const arrows[4] = {"▲", "▼", "◀", "▶"};
+    static const char *const ops[4] = {"+", "−", "×", "÷"};
+    for (int i = 0; i < 4; i++) {
+        const int x = 12 + (i % 2) * 112;
+        const int y = 162 + (i / 2) * 44;
+        const int on = sh->calc.op != 0 && mos_strcmp(op_glyph(sh->calc.op), ops[i]) == 0;
+        mos_fb_round(fb, x, y, 104, 38, 14, on ? pal->sel : pal->panel, on ? 256 : 180);
+        mos_text_draw(fb, x + 14, y + (38 - mos_font_s.height) / 2, arrows[i], pal->text_faint,
+                      MOS_FONT_S);
+        mos_text_center(fb, x + 62, y + (38 - mos_font_l.height) / 2, ops[i],
+                        on ? pal->sel_edge : pal->text, MOS_FONT_L);
+    }
+    mos_text_center(fb, fb->width / 2, 258, "OK hoặc # = bằng   ·   * xoá", pal->text_faint,
+                    MOS_FONT_S);
+
+    mos_ui_softkeys(fb, "Xoá", "=", "Quay lại");
 }
 
 static void draw_calendar(const mos_shell *sh, const mos_fb *fb)
 {
     const mos_palette *pal = pal_of(sh);
-    draw_shell_bg(sh, fb);
-    mos_ui_header(fb, "CALENDAR", "D", MOS_COL_APP4);
+    mos_ui_wallpaper(fb);
+    mos_ui_status_bar(fb);
+    mos_ui_header(fb, "Lịch", sh->cal_today ? "Hôm nay" : MOS_NULL);
 
-    char month[24];
-    mos_cal_month_text(&sh->cal, month, sizeof(month));
-    text_center(fb, 54, month, pal->text, 2);
+    char month[32];
+    mos_snprintf(month, sizeof(month), "Tháng %d, %d", sh->cal.month, sh->cal.year);
+    mos_text_draw(fb, 16, 60, month, pal->text, MOS_FONT_M);
 
     const int cell_w = 32;
     const int left = (fb->width - cell_w * 7) / 2;
     for (int i = 0; i < 7; i++) {
-        mos_fb_text(fb, left + i * cell_w + cell_w / 2 - mos_fb_text_width(k_day_initials[i], 1) / 2,
-                    78, k_day_initials[i], pal->text_faint, 1);
+        mos_text_center(fb, left + i * cell_w + cell_w / 2, 84, mos_tr_weekday_short(i),
+                        i == 0 ? mos_mix565(pal->text_faint, MOS_COL_WARN, 140) : pal->text_faint,
+                        MOS_FONT_S);
     }
 
     const int first = mos_app_weekday(sh->cal.year, sh->cal.month, 1);
     const int days = mos_app_days_in_month(sh->cal.year, sh->cal.month);
-    if (first < 0 || days <= 0) {
-        draw_footer(fb, pal, "Today", "Back");
-        return;
-    }
-    for (int d = 1; d <= days; d++) {
-        const int index = first + d - 1;
-        const int row = index / 7;
-        const int col = index % 7;
-        const int x = left + col * cell_w;
-        const int y = 90 + row * 28;
-        char label[4];
-        mos_snprintf(label, sizeof(label), "%d", d);
-        const int scale = 2;
-        const int w = mos_fb_text_width(label, scale);
-        if (d == sh->cal.day) {
-            mos_fb_fill(fb, x + 2, y - 2, cell_w - 4, 24, pal->sel);
-            mos_fb_text(fb, x + (cell_w - w) / 2, y + 2, label, pal->status, scale);
-        } else {
-            mos_fb_text(fb, x + (cell_w - w) / 2, y + 2, label, pal->text, scale);
+    if (first >= 0 && days > 0) {
+        const int is_this_month =
+            sh->time_valid && sh->year == sh->cal.year && sh->month == sh->cal.month;
+        for (int d = 1; d <= days; d++) {
+            const int index = first + d - 1;
+            const int col = index % 7;
+            const int cx = left + col * cell_w + cell_w / 2;
+            const int cy = 113 + (index / 7) * 29;
+            char label[4];
+            mos_snprintf(label, sizeof(label), "%d", d);
+            u16 fg = col == 0 ? mos_mix565(pal->text, MOS_COL_WARN, 150) : pal->text;
+            if (d == sh->cal.day) {
+                mos_fb_disc(fb, cx, cy, 13, pal->accent, 256);
+                fg = pal->status;
+            } else if (is_this_month && d == sh->day) {
+                mos_fb_round_ring(fb, cx - 13, cy - 13, 27, 27, 13, 1, pal->accent);
+            }
+            mos_text_center(fb, cx + 1, cy - mos_font_m.height / 2, label, fg, MOS_FONT_M);
         }
     }
 
-    draw_footer(fb, pal, "Today", "Back");
+    mos_ui_softkeys(fb, "Hôm nay", MOS_NULL, "Quay lại");
 }
 
 static void draw_stopwatch(const mos_shell *sh, const mos_fb *fb)
 {
     const mos_palette *pal = pal_of(sh);
-    draw_shell_bg(sh, fb);
-    mos_ui_header(fb, "TIMER", "T", MOS_COL_APP5);
+    mos_ui_wallpaper(fb);
+    mos_ui_status_bar(fb);
+    mos_ui_header(fb, "Bấm giờ", MOS_NULL);
+
+    const u32 ms = mos_stopwatch_elapsed(&sh->stopwatch, now_ms());
+    const int cx = fb->width / 2;
+    const int cy = 148;
+    const int r = 76;
+    const int lit = (int)((ms / 1000u) % 60u);
+    mos_fb_disc(fb, cx, cy, r - 12, pal->panel, 150);
+    for (int i = 0; i < 60; i++) {
+        const int x = cx + sin60(i) * r / 1024;
+        const int y = cy - cos60(i) * r / 1024;
+        if (ms > 0 && i <= lit) {
+            mos_fb_disc(fb, x, y, i == lit ? 3 : 2, pal->accent, 256);
+        } else {
+            mos_fb_disc(fb, x, y, 1, pal->text_faint, 200);
+        }
+    }
 
     char text[16];
-    mos_stopwatch_text(mos_stopwatch_elapsed(&sh->stopwatch, now_ms()), text, sizeof(text));
-    text_center(fb, 96, text, pal->title, 4);
+    mos_stopwatch_text(ms, text, sizeof(text));
+    const mos_font *f = mos_text_width(MOS_FONT_XL, text) <= 2 * (r - 18) ? MOS_FONT_XL : MOS_FONT_L;
+    mos_text_center(fb, cx, cy - f->height / 2, text, pal->title, f);
 
-    text_center(fb, 140, sh->stopwatch.running ? "RUNNING" : "STOPPED",
-                sh->stopwatch.running ? MOS_COL_OK : pal->text_dim, 1);
-    text_center(fb, 176, "OK = START / STOP", pal->text_faint, 1);
+    const char *state = sh->stopwatch.running ? "Đang chạy" : "Đã dừng";
+    const int pw = mos_text_width(MOS_FONT_S, state) + 26;
+    const u16 dot = sh->stopwatch.running ? MOS_COL_OK : pal->text_faint;
+    mos_fb_round(fb, cx - pw / 2, 240, pw, 22, 11, pal->panel, 220);
+    mos_fb_disc(fb, cx - pw / 2 + 11, 250, 3, dot, 256);
+    mos_text_draw(fb, cx - pw / 2 + 19, 240 + (22 - mos_font_s.height) / 2, state, pal->text,
+                  MOS_FONT_S);
 
-    draw_footer(fb, pal, "Reset", "Back");
+    mos_ui_softkeys(fb, "Đặt lại", sh->stopwatch.running ? "Dừng" : "Bắt đầu", "Quay lại");
+}
+
+/* "25 CM" -> number "25" and unit "cm". */
+static void split_value(const char *text, char *num, int num_cap, const char **unit)
+{
+    int last_space = -1;
+    for (int i = 0; text[i] != '\0'; i++) {
+        if (text[i] == ' ') {
+            last_space = i;
+        }
+    }
+    *unit = "";
+    if (last_space < 0) {
+        mos_snprintf(num, (size_t)num_cap, "%s", text);
+        return;
+    }
+    int n = last_space < num_cap - 1 ? last_space : num_cap - 1;
+    for (int i = 0; i < n; i++) {
+        num[i] = text[i];
+    }
+    num[n] = '\0';
+    *unit = mos_tr(text + last_space + 1);
+}
+
+static void draw_value_card(const mos_fb *fb, const mos_palette *pal, int y, const char *label,
+                            const char *value, u16 color)
+{
+    soft_card(fb, pal, 12, y, fb->width - 24, 70);
+    mos_text_draw(fb, 28, y + 9, label, pal->text_faint, MOS_FONT_S);
+    char num[24];
+    const char *unit;
+    split_value(value, num, sizeof(num), &unit);
+    const mos_font *f = mos_text_width(MOS_FONT_XL, num) > 150 ? MOS_FONT_L : MOS_FONT_XL;
+    const int base = y + 62;
+    const int w = mos_text_draw(fb, 28, base - f->ascent, num, color, f);
+    mos_text_draw(fb, 28 + w + 6, base - mos_font_m.ascent, unit, pal->text_dim, MOS_FONT_M);
 }
 
 static void draw_converter(const mos_shell *sh, const mos_fb *fb)
 {
     const mos_palette *pal = pal_of(sh);
-    draw_shell_bg(sh, fb);
-    mos_ui_header(fb, "UNITS", "U", MOS_COL_APP8);
+    mos_ui_wallpaper(fb);
+    mos_ui_status_bar(fb);
+    mos_ui_header(fb, "Đổi đơn vị", MOS_NULL);
 
-    static const char *const titles[MOS_CONV_MODES] = {"CM TO IN", "KG TO LB", "C TO F"};
+    static const char *const modes[MOS_CONV_MODES] = {"cm → in", "kg → lb", "°C → °F"};
     const int mode = sh->conv.mode % MOS_CONV_MODES;
-    text_center(fb, 60, titles[mode], pal->text_dim, 1);
+    for (int i = 0; i < MOS_CONV_MODES; i++) {
+        const int x = 12 + i * 74;
+        const int on = i == mode;
+        mos_fb_round(fb, x, 60, 68, 24, 12, on ? pal->accent : pal->panel, on ? 256 : 200);
+        mos_text_center(fb, x + 34, 60 + (24 - mos_font_s.height) / 2, modes[i],
+                        on ? pal->status : pal->text_dim, MOS_FONT_S);
+    }
 
     char from[24];
     char to[24];
     mos_conv_text(&sh->conv, from, sizeof(from), to, sizeof(to));
-    text_center(fb, 88, from, pal->text, 3);
+    draw_value_card(fb, pal, 96, "Nhập", from, pal->title);
+    draw_value_card(fb, pal, 176, "Kết quả", to, pal->accent);
 
-    mos_fb_fill(fb, 40, 130, fb->width - 80, 1, pal->panel_edge);
+    /* Arrow badge between the cards. */
+    mos_fb_disc(fb, fb->width / 2, 171, 11, pal->panel_edge, 256);
+    mos_text_center(fb, fb->width / 2, 171 - mos_font_s.height / 2, "↓", pal->text, MOS_FONT_S);
 
-    text_center(fb, 146, to, pal->accent, 3);
+    mos_text_center(fb, fb->width / 2, 256, "◀ ▶ đổi loại   ·   phím số để nhập", pal->text_faint,
+                    MOS_FONT_S);
 
-    text_center(fb, 200, "LEFT / RIGHT CHANGES PAIR", pal->text_faint, 1);
-
-    draw_footer(fb, pal, "Clear", "Back");
+    mos_ui_softkeys(fb, "Xoá", MOS_NULL, "Quay lại");
 }
 
 /* ---------------------------------------------------------------- input -- */
@@ -410,8 +581,8 @@ void mos_shell_init(mos_shell *sh)
     mos_ui_init(&sh->games);
     /* Inside the shell the grid is a sub-screen, so its right soft key goes
      * back to the menu instead of leaving the OS. */
-    sh->games.soft_left = "Options";
-    sh->games.soft_right = "Back";
+    sh->games.soft_left = "Tuỳ chọn";
+    sh->games.soft_right = "Quay lại";
 
     sh->screen = MOS_SCREEN_HOME;
     /* The platform's saved values (or the defaults when it has no store). */
@@ -458,8 +629,19 @@ int mos_shell_selected_index(const mos_shell *sh)
 
 void mos_shell_draw(const mos_shell *sh, const mos_fb *fb)
 {
-    /* One palette for the whole frame, the launcher grid included. */
+    /* One palette and wallpaper for the whole frame, the launcher grid
+     * included. The status bar shows the time everywhere but home, where the
+     * big clock already does. */
     mos_ui_set_palette(mos_settings_palette(sh->cfg.theme));
+    mos_ui_set_wallpaper(sh->cfg.wallpaper);
+    if (sh->screen == MOS_SCREEN_HOME || !sh->time_valid) {
+        mos_ui_set_status_time(MOS_NULL);
+    } else {
+        char big[16];
+        char tail[16];
+        clock_parts(sh, big, sizeof(big), tail, sizeof(tail));
+        mos_ui_set_status_time(big);
+    }
 
     switch (sh->screen) {
     case MOS_SCREEN_APPS:

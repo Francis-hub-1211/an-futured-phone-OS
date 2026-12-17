@@ -16,6 +16,8 @@
 #include "mos_image.h"
 #include "mos_launcher.h"
 #include "mos_shell.h"
+#include "mos_i18n.h"
+#include "mos_text.h"
 #include "mos_platform.h"
 #include "mos_printf.h"
 #include "mos_string.h"
@@ -1368,6 +1370,160 @@ static void hw_test_observer(int id, int old_state, void *ctx)
     g_hw_last_id = id;
 }
 
+/* Anti-aliased UI text (src/ui/text.c, font_data.c) and the Vietnamese
+ * display table (src/ui/i18n.c). */
+static void test_ui_text(void)
+{
+    /* UTF-8 decoding: 1-, 2- and 3-byte sequences, and a bad byte. */
+    const char *p = "A\xC3\xA0\xE1\xBB\x87\xFFz";
+    CHECK_EQ(mos_utf8_next(&p), 'A');
+    CHECK_EQ(mos_utf8_next(&p), 0x00E0);  /* à */
+    CHECK_EQ(mos_utf8_next(&p), 0x1EC7);  /* ệ */
+    CHECK_EQ(mos_utf8_next(&p), 0xFFFD);  /* stray 0xFF */
+    CHECK_EQ(mos_utf8_next(&p), 'z');
+    CHECK_EQ(*p, '\0');
+    /* A truncated sequence at the end stops on the NUL instead of reading on. */
+    const char *cut = "\xE1\xBB";
+    CHECK_EQ(mos_utf8_next(&cut), 0xFFFD);
+    CHECK_EQ(mos_utf8_next(&cut), 0xFFFD);
+    CHECK_EQ(*cut, '\0');
+
+    /* Every Vietnamese letter is in the three text sizes. */
+    static const char viet[] =
+        "àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ"
+        "ÀÁẢÃẠĂẰẮẲẴẶÂẦẤẨẪẬÈÉẺẼẸÊỀẾỂỄỆÌÍỈĨỊÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢÙÚỦŨỤƯỪỨỬỮỰỲÝỶỸỴĐ";
+    const mos_font *sizes[3] = {MOS_FONT_S, MOS_FONT_M, MOS_FONT_L};
+    for (int f = 0; f < 3; f++) {
+        int missing = 0;
+        int letters = 0;
+        const char *q = viet;
+        while (*q != '\0') {
+            const u32 cp = mos_utf8_next(&q);
+            letters++;
+            const mos_glyph *g = mos_font_glyph(sizes[f], cp);
+            if (g == NULL || g->w == 0 || g->adv == 0) {
+                missing++;
+            }
+        }
+        CHECK_EQ(letters, 134);
+        CHECK_EQ(missing, 0);
+    }
+    /* Printable ASCII is in every size but the clock digits font. */
+    for (u32 c = 0x20; c < 0x7F; c++) {
+        CHECK(mos_font_glyph(MOS_FONT_XL, c) != NULL);
+    }
+    CHECK(mos_font_glyph(MOS_FONT_XXL, '7') != NULL);
+    CHECK(mos_font_glyph(MOS_FONT_XXL, ':') != NULL);
+    CHECK(mos_font_glyph(MOS_FONT_XXL, 'A') == NULL);
+    /* Glyph tables are sorted, so the binary search can find both ends. */
+    CHECK(mos_font_glyph(MOS_FONT_M, ' ') != NULL);
+    CHECK(mos_font_glyph(MOS_FONT_M, 0x25B6) != NULL); /* ▶ */
+
+    /* Width is the sum of advances; a missing code point measures as '?'. */
+    const int w_ab = mos_text_width(MOS_FONT_M, "AB");
+    CHECK_EQ(w_ab, mos_font_glyph(MOS_FONT_M, 'A')->adv + mos_font_glyph(MOS_FONT_M, 'B')->adv);
+    CHECK_EQ(mos_text_width(MOS_FONT_M, "\xE4\xB8\xAD"), /* 中 */
+             mos_font_glyph(MOS_FONT_M, '?')->adv);
+    CHECK_EQ(mos_text_width(MOS_FONT_M, ""), 0);
+    CHECK_EQ(mos_text_width(MOS_FONT_M, NULL), 0);
+
+    /* Fitting cuts whole code points and ends with an ellipsis. */
+    char fit[32];
+    CHECK_EQ(mos_text_fit(MOS_FONT_S, "Trò chơi", 200, fit, sizeof(fit)), 0);
+    CHECK_STR(fit, "Trò chơi");
+    CHECK_EQ(mos_text_fit(MOS_FONT_S, "Âm lượng thông báo", 50, fit, sizeof(fit)), 1);
+    CHECK(mos_text_width(MOS_FONT_S, fit) <= 50);
+    const size_t n = strlen(fit);
+    CHECK(n >= 3 && strcmp(fit + n - 3, "\xE2\x80\xA6") == 0);
+    const char *walk = fit;
+    while (*walk != '\0') {
+        CHECK(mos_utf8_next(&walk) != 0xFFFD); /* never a broken sequence */
+    }
+
+    /* Drawing: white text on black leaves fully lit pixels, clips at edges. */
+    mos_fb fb;
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+    mos_fb_clear(&fb, 0x0000);
+    const int adv = mos_text_draw(&fb, 4, 4, "Đ", 0xFFFF, MOS_FONT_L);
+    CHECK_EQ(adv, mos_font_glyph(MOS_FONT_L, 0x0110)->adv);
+    int lit = 0;
+    int partial = 0;
+    for (int i = 0; i < FB_W * FB_H; i++) {
+        if (g_fb_pixels[i] == 0xFFFF) {
+            lit++;
+        } else if (g_fb_pixels[i] != 0) {
+            partial++;
+        }
+    }
+    CHECK(lit > 20);
+    CHECK(partial > 0); /* anti-aliased edges */
+    mos_text_draw(&fb, FB_W - 3, FB_H - 3, "WWW", 0xFFFF, MOS_FONT_XL);
+    mos_text_draw(&fb, -20, -20, "Xin chào", 0xFFFF, MOS_FONT_L);
+
+    /* Rounded rect: solid middle, corner pixel left alone, AA in between. */
+    mos_fb_clear(&fb, 0x0000);
+    mos_fb_round(&fb, 10, 10, 40, 30, 10, 0xFFFF, 256);
+    CHECK_EQ(g_fb_pixels[25 * FB_W + 30], 0xFFFF);
+    CHECK_EQ(g_fb_pixels[10 * FB_W + 10], 0x0000);
+    CHECK_EQ(g_fb_pixels[10 * FB_W + 30], 0xFFFF);
+    CHECK_EQ(g_fb_pixels[9 * FB_W + 30], 0x0000);
+    int corner_partial = 0;
+    for (int y = 10; y < 20; y++) {
+        for (int x = 10; x < 20; x++) {
+            const u16 c = g_fb_pixels[y * FB_W + x];
+            corner_partial += c != 0x0000 && c != 0xFFFF;
+        }
+    }
+    CHECK(corner_partial >= 8); /* the arc is anti-aliased, not stepped */
+    /* Ring leaves its middle untouched. */
+    mos_fb_clear(&fb, 0x0000);
+    mos_fb_round_ring(&fb, 10, 10, 40, 30, 10, 2, 0xFFFF);
+    CHECK_EQ(g_fb_pixels[25 * FB_W + 30], 0x0000);
+    CHECK_EQ(g_fb_pixels[25 * FB_W + 10], 0xFFFF);
+    /* Mixing: endpoints exact, middle in between. */
+    CHECK_EQ(mos_mix565(0x0000, 0xFFFF, 0), 0x0000);
+    CHECK_EQ(mos_mix565(0x0000, 0xFFFF, 256), 0xFFFF);
+    const u16 mid = mos_mix565(0x0000, 0xF800, 128);
+    CHECK(((mid >> 11) & 0x1F) >= 15 && ((mid >> 11) & 0x1F) <= 16);
+
+    /* Display strings: model keys map to Vietnamese, unknown keys pass. */
+    CHECK_STR(mos_tr("WALLPAPER"), "Hình nền");
+    CHECK_STR(mos_tr("ON"), "Bật");
+    CHECK_STR(mos_tr("S60 BLUE"), "Xanh dương");
+    CHECK_STR(mos_tr("MASSTEL 215"), "MASSTEL 215");
+    CHECK_STR(mos_tr(NULL), "");
+    CHECK_STR(mos_tr_weekday(4), "Thứ Năm");
+    CHECK_STR(mos_tr_weekday_short(0), "CN");
+    CHECK_STR(mos_tr_weekday(7), "");
+    /* Every settings key the screens show has a translation. */
+    for (int g = 0; g < MOS_SET_GROUPS; g++) {
+        for (int i = 0; i < mos_settings_item_count(g); i++) {
+            const char *key = mos_settings_item_name(g, i);
+            CHECK(strcmp(mos_tr(key), key) != 0);
+            const char *hint = mos_settings_item_hint(g, i);
+            if (hint[0] != '\0') {
+                CHECK(strcmp(mos_tr(hint), hint) != 0);
+            }
+        }
+    }
+    for (int i = 0; i < MOS_SET_WALLPAPERS; i++) {
+        CHECK(strcmp(mos_tr(mos_settings_wallpaper_name(i)), mos_settings_wallpaper_name(i)) != 0);
+    }
+    for (int i = 0; i < MOS_SET_THEMES; i++) {
+        CHECK(strcmp(mos_tr(mos_settings_theme_name(i)), mos_settings_theme_name(i)) != 0);
+    }
+
+    /* Icons: every one has ink and a fully lit pixel. */
+    for (int i = 0; i < MOS_ICON_COUNT; i++) {
+        int full = 0;
+        for (int b = 0; b < MOS_ICON_SIZE * MOS_ICON_SIZE / 2; b++) {
+            const u8 v = mos_icon_bits[i][b];
+            full += ((v >> 4) == 15) + ((v & 15) == 15);
+        }
+        CHECK(full > 10);
+    }
+}
+
 static void test_hw_detect(void)
 {
     /* The display needs a flush hook before it may ever be AVAILABLE. */
@@ -1510,6 +1666,7 @@ int main(void)
     test_shell();
     test_apps();
     test_settings();
+    test_ui_text();
     test_panel_be565();
     test_hw_detect();
 

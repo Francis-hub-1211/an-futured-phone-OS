@@ -22,7 +22,7 @@ Toàn bộ nhánh J2ME (Flint JVM, MIDP, `play.sh`, `j2me/`) đã bị xoá.
 | Hạng mục | Trạng thái |
 | --- | --- |
 | Build host + ARM (`./build.sh`) | ✅ chạy được, không cần admin |
-| Test host (`./build/mostest`) | ✅ **576 checks, 0 failure** (MCR: 505 + 45) |
+| Test host (`./build/mostest`) | ✅ **793 checks, 0 failure** (MCR: 1804 + 46) — số mới nhất xem `HANDOFF_2026-12-17.md` |
 | Settings app (`src/ui/settings.c`) | ✅ 5 nhóm, 27 mục; DISPLAY + SYSTEM chạy thật, SOUND/STORAGE/SECURITY báo N/A |
 | Lưu cài đặt | ✅ blob 29 byte qua `settings_read/write` (host+emulator = file, ARM = RAM) |
 | Launcher 240×320 | ✅ render ra `build/frame.png` |

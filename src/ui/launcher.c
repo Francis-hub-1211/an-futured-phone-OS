@@ -3,14 +3,16 @@
 #include "mos_platform.h"
 #include "mos_printf.h"
 #include "mos_string.h"
+#include "mos_text.h"
 #include "mos_theme.h"
 
-/* Symbian S60 styled main menu for a 240x320 panel.
+/* Game launcher for a 240x320 panel, plus the drawing pieces every screen
+ * shares (wallpaper, status bar, title, soft keys, tiles, cards).
  *
- *   0    status bar: signal bars, battery
- *   16   title: application icon + "GAMES", white with a drop shadow
- *   50   a 3x3 icon grid, label under each icon, scrollbar when it overflows
- *   ...  soft keys "Options" / "Exit", the Options pop-up list and the info panel
+ *   0    status bar: clock, signal bars, battery (22px, over the wallpaper)
+ *   22   title "Trò chơi" in Inter Bold, position note on the right
+ *   62   a 3x3 grid of rounded gradient tiles, label under each, scrollbar
+ *   290  soft keys; the Options sheet and the info card draw over a dimmed grid
  *
  * Layout follows the Nokia S60 UI Style Guide v1.2 (see docs/S60_UI_CHECKLIST.md):
  * a grid item in focus is drawn as a FRAME over the item (p.32, Figure 23b), a
@@ -18,18 +20,16 @@
  * and wraps to the next column (p.35); empty cells are never focused (p.34).
  * No Nokia image or font is bundled - icons are drawn from primitives.
  */
-#define STATUS_H 16
 #define HEADER_H MOS_UI_HEADER_H
 #define CELL_H 76
 #define GRID_TOP (HEADER_H + 4)
-#define ICON_SIZE 44
-#define FOOTER_H 24
-#define LABEL_MAX 12
+#define TILE_SIZE 48
 
 /* Options pop-up list (S60 p.37). */
 #define MENU_ITEMS 3
 
-static const char *const k_menu_items[MENU_ITEMS] = {"Play", "Game info", "Back"};
+static const char *const k_menu_items[MENU_ITEMS] = {"Chơi", "Thông tin", "Quay lại"};
+static const int k_menu_icons[MENU_ITEMS] = {MOS_ICON_PLAY, MOS_ICON_INFO, MOS_ICON_CHEVRON};
 
 /* Live palette. The shell sets the theme palette once per frame; without one
  * the launcher falls back to the built-in S60 navy (theme 0), so a standalone
@@ -192,133 +192,200 @@ static u16 tint_for(int index)
     return k_app_tints[index % APP_TINT_COUNT];
 }
 
-/* Linear mix of two RGB565 colours; t is 0..256 (0 = a, 256 = b). Channels are
- * interpolated in their native width so the result stays a valid 565 value. */
-static u16 mix565(u16 a, u16 b, int t)
+const mos_palette *mos_ui_palette(void)
 {
-    const int ar = (a >> 11) & 0x1F, ag = (a >> 5) & 0x3F, ab = a & 0x1F;
-    const int br = (b >> 11) & 0x1F, bg = (b >> 5) & 0x3F, bb = b & 0x1F;
-    const int r = ar + (br - ar) * t / 256;
-    const int g = ag + (bg - ag) * t / 256;
-    const int bl = ab + (bb - ab) * t / 256;
-    return (u16)((r << 11) | (g << 5) | bl);
+    return pal();
 }
 
-static void text_shadow(const mos_fb *fb, int x, int y, const char *text, u16 color, int scale)
+static int g_wallpaper;
+static char g_status_time[16];
+
+void mos_ui_set_wallpaper(int style)
 {
-    mos_fb_text(fb, x + 1, y + 1, text, MOS_COL_TEXT_SHADOW, scale);
-    mos_fb_text(fb, x, y, text, color, scale);
+    g_wallpaper = style;
 }
 
-static void text_centered(const mos_fb *fb, int cx, int y, const char *text, u16 color,
-                          int scale)
+void mos_ui_set_status_time(const char *text)
 {
-    text_shadow(fb, cx - mos_fb_text_width(text, scale) / 2, y, text, color, scale);
+    mos_strlcpy(g_status_time, text != MOS_NULL ? text : "", sizeof(g_status_time));
 }
 
-/* Application icon: a glossy coloured S60-style tile with the first letter of
- * the name. `accent` is the slot tint; `size` lets the same routine draw the 44px
- * grid icon and the 24px title icon. The gloss is a vertical ramp from a light
- * wash of the tint at the top to the tint itself, with a darker bevel and a
- * white glyph so every tint stays readable. */
-static void draw_icon(const mos_fb *fb, int x, int y, int size, const char *name, u16 accent)
+/* Wallpapers are drawn from primitives, so there is no image to load or store:
+ * a vertical gradient plus soft glows in the theme's accent and two icon tints. */
+void mos_ui_wallpaper(const mos_fb *fb)
 {
-    const u16 light = mix565(accent, pal()->title, 168);
-    const u16 deep = mix565(accent, pal()->status, 56);
-    const u16 edge = mix565(accent, pal()->status, 150);
-
-    mos_fb_gradient(fb, x, y, size, size, light, deep);
-    /* Gloss: a bright band across the top third, like the S60 icon highlight. */
-    const int gloss_h = size / 3;
-    mos_fb_gradient(fb, x + 1, y + 1, size - 2, gloss_h, mix565(accent, pal()->title, 214),
-                    mix565(accent, pal()->title, 150));
-    mos_fb_frame(fb, x, y, size, size, edge);
-    /* Bottom-right corner mark, the way S60 icons carry a small shadow tab. */
-    const int tab = size / 4;
-    mos_fb_fill(fb, x + size - tab, y + size - tab, tab - 1, tab - 1, edge);
-
-    char glyph[2];
-    glyph[0] = (name != MOS_NULL && name[0] != '\0') ? name[0] : '?';
-    glyph[1] = '\0';
-    const int scale = size >= 40 ? 3 : 2;
-    const int w = mos_fb_text_width(glyph, scale);
-    const int gx = x + (size - w) / 2;
-    const int gy = y + (size - scale * 7) / 2 - 1;
-    mos_fb_text(fb, gx + 1, gy + 1, glyph, mix565(accent, pal()->status, 170), scale);
-    mos_fb_text(fb, gx, gy, glyph, pal()->title, scale);
-}
-
-void mos_ui_icon(const mos_fb *fb, int x, int y, int size, const char *name, u16 accent)
-{
-    draw_icon(fb, x, y, size, name, accent);
+    const mos_palette *p = pal();
+    const int w = fb->width;
+    const int h = fb->height;
+    switch (g_wallpaper) {
+    case 1: /* dots on the gradient */
+        mos_fb_gradient_dither(fb, 0, 0, w, h, p->bg, p->bg_bottom);
+        mos_fb_glow(fb, w / 2, 0, 200, p->accent, 40);
+        for (int y = 6; y < h; y += 12) {
+            for (int x = 6; x < w; x += 12) {
+                mos_fb_blend(fb, x, y, 1, 1, p->text_faint, 110);
+            }
+        }
+        break;
+    case 2: /* aurora: three colour glows */
+        mos_fb_gradient_dither(fb, 0, 0, w, h, p->bg, p->bg_bottom);
+        mos_fb_glow(fb, 30, 70, 190, p->accent, 96);
+        mos_fb_glow(fb, 230, 190, 170, MOS_COL_APP5, 70);
+        mos_fb_glow(fb, 110, 340, 160, MOS_COL_APP3, 70);
+        break;
+    case 3: /* plain: one flat colour */
+        mos_fb_fill(fb, 0, 0, w, h, p->bg);
+        break;
+    default: /* light: gradient with one accent glow from the top right */
+        mos_fb_gradient_dither(fb, 0, 0, w, h, p->bg, p->bg_bottom);
+        mos_fb_glow(fb, 200, 20, 220, p->accent, 72);
+        mos_fb_glow(fb, 0, 330, 170, MOS_COL_APP3, 36);
+        break;
+    }
 }
 
 void mos_ui_status_bar(const mos_fb *fb)
 {
-    mos_fb_fill(fb, 0, 0, fb->width, STATUS_H, pal()->status);
+    const mos_palette *p = pal();
+    if (g_status_time[0] != '\0') {
+        mos_text_draw(fb, 14, 5, g_status_time, p->text, MOS_FONT_S);
+    }
 
-    const int baseline = STATUS_H - 3;
+    /* Signal: four rounded bars, the last one dimmed. */
+    const int base = 16;
+    const int sx = fb->width - 58;
     for (int i = 0; i < 4; i++) {
-        const int h = 3 + i * 2;
-        mos_fb_fill(fb, 6 + i * 5, baseline - h, 3, h, pal()->text_dim);
+        const int bh = 4 + i * 2;
+        mos_fb_round(fb, sx + i * 5, base - bh, 3, bh, 1, i < 3 ? p->text : p->text_faint, 256);
     }
 
-    const int bx = fb->width - 26;
-    mos_fb_frame(fb, bx, 4, 16, 9, pal()->text_dim);
-    mos_fb_fill(fb, bx + 3, 6, 8, 5, MOS_COL_OK);
-    mos_fb_fill(fb, bx + 16, 6, 2, 3, pal()->text_dim);
+    /* Battery: outlined pill with a green fill and a nub. */
+    const int bx = fb->width - 33;
+    mos_fb_round_ring(fb, bx, 6, 20, 11, 3, 1, p->text_dim);
+    mos_fb_round(fb, bx + 2, 8, 12, 7, 1, MOS_COL_OK, 256);
+    mos_fb_round(fb, bx + 21, 9, 2, 5, 1, p->text_dim, 256);
 }
 
-void mos_ui_header(const mos_fb *fb, const char *title, const char *glyph, u16 tint)
+void mos_ui_header(const mos_fb *fb, const char *title, const char *note)
 {
-    draw_icon(fb, 8, STATUS_H + 3, 24, glyph, tint);
-    text_shadow(fb, 40, STATUS_H + 8, title, pal()->title, 2);
-    /* Thin accent rule under the header, tinted by the screen's icon. */
-    for (int x = 0; x < fb->width; x += 4) {
-        const u16 c = mix565(tint, pal()->bg, (x * 160) / fb->width);
-        mos_fb_fill(fb, x, HEADER_H - 2, 4, 2, c);
+    const mos_palette *p = pal();
+    const int y = MOS_UI_STATUS_H + 6;
+    mos_text_draw(fb, 16, y, title, p->title, MOS_FONT_L);
+    if (note != MOS_NULL && note[0] != '\0') {
+        const int ny = y + mos_font_l.ascent - mos_font_s.ascent;
+        mos_text_right(fb, fb->width - 16, ny, note, p->text_faint, MOS_FONT_S);
     }
 }
 
-static void draw_title(const mos_fb *fb, const mos_launcher *ui)
+void mos_ui_softkeys(const mos_fb *fb, const char *left, const char *center, const char *right)
 {
-    const u16 accent = ui->count > 0 ? tint_for(ui->selected) : MOS_COL_APP0;
-    mos_ui_header(fb, "GAMES", "G", accent);
+    const mos_palette *p = pal();
+    const int top = fb->height - MOS_UI_FOOTER_H;
+    mos_fb_blend(fb, 0, top, fb->width, MOS_UI_FOOTER_H, p->status, 200);
+    mos_fb_blend(fb, 0, top, fb->width, 1, p->panel_edge, 200);
+    const int y = top + (MOS_UI_FOOTER_H - mos_font_s.height) / 2;
+    if (left != MOS_NULL && left[0] != '\0') {
+        mos_text_draw(fb, 14, y, left, p->text, MOS_FONT_S);
+    }
+    if (right != MOS_NULL && right[0] != '\0') {
+        mos_text_right(fb, fb->width - 14, y, right, p->text, MOS_FONT_S);
+    }
+    if (center != MOS_NULL && center[0] != '\0') {
+        const int cw = mos_text_width(MOS_FONT_S, center) + 20;
+        const int cx = (fb->width - cw) / 2;
+        mos_fb_round(fb, cx, top + 6, cw, MOS_UI_FOOTER_H - 12, 9, p->accent, 56);
+        mos_text_center(fb, fb->width / 2, y, center, p->sel_edge, MOS_FONT_S);
+    }
 }
 
-static void truncate_label(char *out, const char *name)
+/* First code point of a name as an upper-case letter, for a letter tile. */
+static void tile_letter(const char *name, char *out)
 {
-    int i = 0;
-    for (; i < LABEL_MAX && name[i] != '\0'; i++) {
-        out[i] = name[i];
+    out[0] = '?';
+    out[1] = '\0';
+    if (name == MOS_NULL || name[0] == '\0') {
+        return;
     }
-    if (name[i] != '\0' && i >= 3) {
-        out[i - 1] = '.';
-        out[i - 2] = '.';
+    const char *p = name;
+    const char *start = p;
+    const u32 cp = mos_utf8_next(&p);
+    int n = (int)(p - start);
+    if (n > 4) {
+        n = 4;
     }
-    out[i] = '\0';
+    for (int i = 0; i < n; i++) {
+        out[i] = start[i];
+    }
+    out[n] = '\0';
+    if (cp >= 'a' && cp <= 'z') {
+        out[0] = (char)(cp - 32);
+    }
+}
+
+void mos_ui_tile(const mos_fb *fb, int x, int y, int size, int icon, const char *letter, u16 tint)
+{
+    const int r = size * 3 / 10;
+    const u16 top = mos_mix565(tint, MOS_COL_TITLE, 70);
+    const u16 bottom = mos_mix565(tint, MOS_COL_STATUS, 60);
+    mos_fb_round_grad(fb, x, y, size, size, r, top, bottom);
+    if (icon >= 0) {
+        mos_icon_draw(fb, x + (size - MOS_ICON_SIZE) / 2, y + (size - MOS_ICON_SIZE) / 2, icon,
+                      MOS_COL_TITLE);
+        return;
+    }
+    char glyph[8];
+    tile_letter(letter, glyph);
+    const mos_font *f = size >= 40 ? MOS_FONT_L : MOS_FONT_M;
+    mos_text_center(fb, x + size / 2, y + (size - f->height) / 2, glyph, MOS_COL_TITLE, f);
+}
+
+void mos_ui_row_focus(const mos_fb *fb, int x, int y, int w, int h)
+{
+    mos_fb_round(fb, x, y, w, h, 12, pal()->sel, 256);
+}
+
+void mos_ui_dim(const mos_fb *fb)
+{
+    mos_fb_blend(fb, 0, 0, fb->width, fb->height, MOS_COL_STATUS, 150);
+}
+
+void mos_ui_card(const mos_fb *fb, int x, int y, int w, int h)
+{
+    const mos_palette *p = pal();
+    mos_fb_round(fb, x, y, w, h, 18, p->panel, 256);
+    mos_fb_round_ring(fb, x, y, w, h, 18, 1, p->panel_edge);
+}
+
+void mos_ui_switch(const mos_fb *fb, int x, int y, int on)
+{
+    const mos_palette *p = pal();
+    /* A light accent (MONO theme) gets a dark knob so the knob stays visible. */
+    const int a = p->accent;
+    const int luma = ((a >> 11) & 0x1F) * 2 + ((a >> 5) & 0x3F) * 2 + (a & 0x1F);
+    const u16 knob_on = luma > 200 ? p->status : MOS_COL_TITLE;
+    mos_fb_round(fb, x, y, 30, 16, 8, on ? p->accent : p->panel_edge, 256);
+    mos_fb_disc(fb, on ? x + 22 : x + 7, y + 7, 6, on ? knob_on : p->text_dim, 256);
 }
 
 static void draw_cell(const mos_fb *fb, const mos_launcher *ui, int cell_x, int cell_y, int index)
 {
     const int is_sel = index == ui->selected;
     const int cell_w = fb->width / MOS_LAUNCHER_COLS;
+    const int tile_x = cell_x + (cell_w - TILE_SIZE) / 2;
+    const int tile_y = cell_y + 6;
 
     if (is_sel) {
-        /* S60 p.32, Figure 23b: a grid item in focus gets a frame over it, not a
-         * filled bar - the bar is the list highlight. Two rings keep the frame
-         * readable on both the wallpaper and the bright icon. */
-        mos_fb_frame(fb, cell_x + 3, cell_y + 2, cell_w - 6, CELL_H - 6, pal()->sel_edge);
-        mos_fb_frame(fb, cell_x + 4, cell_y + 3, cell_w - 8, CELL_H - 8, pal()->sel_edge);
+        /* S60 p.32, Figure 23b: a grid item in focus gets a frame, not a filled
+         * bar - the bar is the list highlight. Here: a rounded accent ring. */
+        mos_fb_round_ring(fb, tile_x - 4, tile_y - 4, TILE_SIZE + 8, TILE_SIZE + 8, 18, 2,
+                          pal()->sel_edge);
     }
+    mos_ui_tile(fb, tile_x, tile_y, TILE_SIZE, -1, ui->names[index], tint_for(index));
 
-    const int icon_x = cell_x + (cell_w - ICON_SIZE) / 2;
-    const int icon_y = cell_y + 8;
-    draw_icon(fb, icon_x, icon_y, ICON_SIZE, ui->names[index], tint_for(index));
-
-    char label[LABEL_MAX + 1];
-    truncate_label(label, ui->names[index]);
-    text_centered(fb, cell_x + cell_w / 2, icon_y + ICON_SIZE + 5, label, pal()->text, 1);
+    char label[MOS_IMAGE_NAME_LEN + 4];
+    mos_text_fit(MOS_FONT_S, ui->names[index], cell_w - 6, label, sizeof(label));
+    mos_text_center(fb, cell_x + cell_w / 2, tile_y + TILE_SIZE + 5, label,
+                    is_sel ? pal()->title : pal()->text_dim, MOS_FONT_S);
 }
 
 /* S60 scrolls a grid vertically instead of paging it (p.34) and shows a
@@ -328,13 +395,13 @@ static void draw_scrollbar(const mos_fb *fb, const mos_launcher *ui)
     if (ui->count <= MOS_LAUNCHER_PAGE) {
         return;
     }
-    const int track_x = fb->width - 4;
-    const int track_y = GRID_TOP;
-    const int track_h = MOS_LAUNCHER_ROWS * CELL_H;
+    const int track_x = fb->width - 5;
+    const int track_y = GRID_TOP + 4;
+    const int track_h = MOS_LAUNCHER_ROWS * CELL_H - 8;
     const int rows = rows_total(ui);
     int thumb_h = track_h * MOS_LAUNCHER_ROWS / rows;
-    if (thumb_h < 12) {
-        thumb_h = 12;
+    if (thumb_h < 16) {
+        thumb_h = 16;
     }
     if (thumb_h > track_h) {
         thumb_h = track_h;
@@ -344,89 +411,80 @@ static void draw_scrollbar(const mos_fb *fb, const mos_launcher *ui)
     if (max_row > 0) {
         thumb_y += (track_h - thumb_h) * (ui->top / MOS_LAUNCHER_COLS) / max_row;
     }
-    mos_fb_fill(fb, track_x, track_y, 2, track_h, pal()->text_faint);
-    mos_fb_fill(fb, track_x - 1, thumb_y, 4, thumb_h, pal()->sel_edge);
-}
-
-static void draw_softkeys(const mos_fb *fb, const mos_launcher *ui)
-{
-    const int y = fb->height - FOOTER_H + 7;
-    const int half = fb->width / 2;
-    /* S60 application shell: the left soft key opens Options, the right one
-     * exits (p.82, Figure 91). */
-    const char *left = ui->soft_left != MOS_NULL ? ui->soft_left : "Options";
-    const char *right = ui->soft_right != MOS_NULL ? ui->soft_right : "Exit";
-    text_shadow(fb, (half - mos_fb_text_width(left, 1)) / 2, y, left, pal()->text, 1);
-    text_shadow(fb, half + (half - mos_fb_text_width(right, 1)) / 2, y, right, pal()->text, 1);
+    mos_fb_round(fb, track_x, track_y, 3, track_h, 1, pal()->panel_edge, 256);
+    mos_fb_round(fb, track_x, thumb_y, 3, thumb_h, 1, pal()->text_dim, 256);
 }
 
 static void draw_empty_state(const mos_fb *fb)
 {
+    const mos_palette *p = pal();
     const int cx = fb->width / 2;
-    const int card_w = 168;
-    const int card_h = 150;
-    const int card_x = cx - card_w / 2;
-    const int card_y = 84;
-
-    mos_fb_fill(fb, card_x, card_y, card_w, card_h, pal()->panel);
-    mos_fb_frame(fb, card_x, card_y, card_w, card_h, pal()->panel_edge);
-    draw_icon(fb, cx - ICON_SIZE / 2, card_y + 14, ICON_SIZE, "?", MOS_COL_ICON_EDGE);
-
-    text_centered(fb, cx, card_y + 70, "NO GAMES", pal()->text, 2);
-    text_centered(fb, cx, card_y + 92, "LOADED", pal()->text_dim, 2);
-    text_centered(fb, cx, card_y + 124, "PUSH GAMES.IMG OVER USB", pal()->text_faint, 1);
+    mos_ui_tile(fb, cx - 32, 104, 64, MOS_ICON_GAMES, MOS_NULL, MOS_COL_APP0);
+    mos_text_center(fb, cx, 184, "Chưa có trò chơi", p->text, MOS_FONT_M);
+    mos_text_center(fb, cx, 206, "Chép games.img vào máy qua USB", p->text_faint, MOS_FONT_S);
 }
 
-/* Options pop-up list. The focused row is a filled bar, which is exactly the
- * list highlight from S60 p.32, Figure 23a. */
+/* Options list as a bottom sheet over the dimmed grid. The focused row is a
+ * filled bar, which is exactly the list highlight from S60 p.32, Figure 23a. */
 static void draw_options_menu(const mos_fb *fb, const mos_launcher *ui)
 {
-    const int w = 136;
-    const int row_h = 17;
-    const int h = MENU_ITEMS * row_h + 4;
-    const int x = 4;
-    const int y = fb->height - FOOTER_H - h - 2;
+    const mos_palette *p = pal();
+    const int row_h = 34;
+    const int h = MENU_ITEMS * row_h + 46;
+    const int x = 8;
+    const int w = fb->width - 16;
+    const int y = fb->height - MOS_UI_FOOTER_H - h - 6;
 
-    mos_fb_fill(fb, x, y, w, h, pal()->panel);
-    mos_fb_frame(fb, x, y, w, h, pal()->panel_edge);
+    mos_ui_dim(fb);
+    mos_ui_card(fb, x, y, w, h);
+    mos_text_draw(fb, x + 16, y + 12, "Tuỳ chọn", p->text_faint, MOS_FONT_S);
     for (int i = 0; i < MENU_ITEMS; i++) {
-        const int ry = y + 2 + i * row_h;
+        const int ry = y + 34 + i * row_h;
         if (i == ui->menu_index) {
-            mos_fb_fill(fb, x + 2, ry, w - 4, row_h - 1, pal()->sel);
-            mos_fb_text(fb, x + 7, ry + 5, k_menu_items[i], pal()->status, 1);
-        } else {
-            mos_fb_text(fb, x + 7, ry + 5, k_menu_items[i], pal()->text, 1);
+            mos_ui_row_focus(fb, x + 6, ry, w - 12, row_h - 4);
         }
+        mos_icon_draw(fb, x + 16, ry + (row_h - 4 - MOS_ICON_SIZE) / 2, k_menu_icons[i],
+                      i == ui->menu_index ? p->sel_edge : p->text_dim);
+        mos_text_draw(fb, x + 46, ry + (row_h - 4 - mos_font_m.height) / 2, k_menu_items[i],
+                      i == ui->menu_index ? p->title : p->text, MOS_FONT_M);
     }
 }
 
-/* Modal panel with the focused entry's name and blob size. */
+/* Modal card with the focused entry's name and blob size. */
 static void draw_info_panel(const mos_fb *fb, const mos_launcher *ui)
 {
-    const int w = 190;
-    const int h = 96;
+    const mos_palette *p = pal();
+    const int w = 200;
+    const int h = 172;
     const int x = (fb->width - w) / 2;
-    const int y = 96;
+    const int y = 74;
+    const int cx = fb->width / 2;
 
-    mos_fb_fill(fb, x, y, w, h, pal()->panel);
-    mos_fb_frame(fb, x, y, w, h, pal()->sel_edge);
-    text_centered(fb, fb->width / 2, y + 10, "GAME INFO", pal()->text_dim, 1);
+    mos_ui_dim(fb);
+    mos_ui_card(fb, x, y, w, h);
+    mos_ui_tile(fb, cx - 26, y + 18, 52, -1, ui->names[ui->selected], tint_for(ui->selected));
 
-    char name[LABEL_MAX + 1];
-    truncate_label(name, ui->names[ui->selected]);
-    text_centered(fb, fb->width / 2, y + 30, name, pal()->text, 2);
+    char name[MOS_IMAGE_NAME_LEN + 4];
+    mos_text_fit(MOS_FONT_L, ui->names[ui->selected], w - 24, name, sizeof(name));
+    mos_text_center(fb, cx, y + 80, name, p->title, MOS_FONT_L);
 
-    char size[32];
-    mos_snprintf(size, sizeof(size), "%u BYTES", (unsigned)ui->blob_size[ui->selected]);
-    text_centered(fb, fb->width / 2, y + 60, size, pal()->text_dim, 1);
-    text_centered(fb, fb->width / 2, y + 78, "PRESS ANY KEY", pal()->text_faint, 1);
+    char size[40];
+    mos_snprintf(size, sizeof(size), "%u byte", (unsigned)ui->blob_size[ui->selected]);
+    mos_text_center(fb, cx, y + 108, size, p->text_dim, MOS_FONT_S);
+    mos_text_center(fb, cx, y + h - 28, "Nhấn phím bất kỳ", p->text_faint, MOS_FONT_S);
 }
 
 void mos_ui_draw(const mos_launcher *ui, const mos_fb *fb)
 {
-    mos_fb_gradient(fb, 0, 0, fb->width, fb->height, pal()->bg, pal()->bg_bottom);
+    mos_ui_wallpaper(fb);
     mos_ui_status_bar(fb);
-    draw_title(fb, ui);
+
+    char note[24];
+    note[0] = '\0';
+    if (ui->count > 0) {
+        mos_snprintf(note, sizeof(note), "%d / %d", ui->selected + 1, ui->count);
+    }
+    mos_ui_header(fb, "Trò chơi", note);
 
     if (ui->count == 0) {
         draw_empty_state(fb);
@@ -443,7 +501,11 @@ void mos_ui_draw(const mos_launcher *ui, const mos_fb *fb)
         }
     }
     draw_scrollbar(fb, ui);
-    draw_softkeys(fb, ui);
+    /* S60 application shell: the left soft key opens Options, the right one
+     * exits (p.82, Figure 91). */
+    mos_ui_softkeys(fb, ui->soft_left != MOS_NULL ? ui->soft_left : "Tuỳ chọn",
+                    ui->count > 0 ? "Chơi" : MOS_NULL,
+                    ui->soft_right != MOS_NULL ? ui->soft_right : "Thoát");
     if (ui->menu_open) {
         draw_options_menu(fb, ui);
     }
@@ -454,30 +516,32 @@ void mos_ui_draw(const mos_launcher *ui, const mos_fb *fb)
 
 void mos_ui_draw_splash(const mos_fb *fb, int progress_percent)
 {
-    mos_fb_gradient(fb, 0, 0, fb->width, fb->height, pal()->bg, pal()->bg_bottom);
-
+    const mos_palette *p = pal();
     const int cx = fb->width / 2;
-    text_centered(fb, cx, 104, "MASSTELOS", pal()->title, 2);
-    text_centered(fb, cx, 128, "GAMES EDITION", pal()->text_dim, 1);
+    mos_fb_gradient_dither(fb, 0, 0, fb->width, fb->height, p->bg, p->bg_bottom);
+    mos_fb_glow(fb, cx, 130, 150, p->accent, 70);
 
-    /* S60 progress bar: a thin outline with a chunky solid fill. */
-    const int bar_w = 150;
-    const int bar_x = cx - bar_w / 2;
-    mos_fb_frame(fb, bar_x, 214, bar_w, 10, pal()->text_dim);
+    /* Logo: an accent tile with an "F". */
+    mos_fb_round_grad(fb, cx - 34, 92, 68, 68, 22, mos_mix565(p->accent, MOS_COL_TITLE, 70),
+                      mos_mix565(p->accent, MOS_COL_STATUS, 70));
+    mos_text_center(fb, cx, 92 + (68 - mos_font_xl.height) / 2, "F", MOS_COL_TITLE, MOS_FONT_XL);
+
+    mos_text_center(fb, cx, 176, "Francis's OS", p->title, MOS_FONT_L);
+    mos_text_center(fb, cx, 202, "Phiên bản " MOS_OS_VERSION, p->text_dim, MOS_FONT_S);
+
     if (progress_percent < 0) {
         progress_percent = 0;
     }
     if (progress_percent > 100) {
         progress_percent = 100;
     }
-    const int filled = (bar_w - 4) * progress_percent / 100;
-    for (int x = 0; x + 6 <= filled; x += 9) {
-        mos_fb_fill(fb, bar_x + 2 + x, 216, 6, 6, pal()->sel);
+    const int bar_w = 120;
+    const int bar_x = cx - bar_w / 2;
+    mos_fb_round(fb, bar_x, 262, bar_w, 4, 2, p->panel_edge, 256);
+    const int filled = bar_w * progress_percent / 100;
+    if (filled > 0) {
+        mos_fb_round(fb, bar_x, 262, filled < 4 ? 4 : filled, 4, 2, p->accent, 256);
     }
-    if (filled > 0 && filled < 6) {
-        mos_fb_fill(fb, bar_x + 2, 216, filled, 6, pal()->sel);
-    }
-    text_centered(fb, cx, 290, "V0.2 PAYLOAD", pal()->text_faint, 1);
 }
 
 int mos_ui_selected_index(const mos_launcher *ui)
