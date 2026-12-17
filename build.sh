@@ -25,13 +25,21 @@ if [ -z "$PY" ]; then
     exit 1
 fi
 
-if ! $PY -m ziglang version >/dev/null 2>&1; then
-    echo "error: zig toolchain missing." >&2
+# Compiler: Zig (pip package) first; otherwise a system clang with lld, which is
+# what Linux/cloud machines usually have and where pip may be blocked.
+# ARM_TARGET holds the flags that differ between the two for the payload.
+if $PY -m ziglang version >/dev/null 2>&1; then
+    ZIG="$PY -m ziglang cc"
+    ARM_TARGET="-target arm-freestanding-eabi -mcpu=cortex_a7"
+elif command -v clang >/dev/null 2>&1 && command -v ld.lld >/dev/null 2>&1; then
+    echo "note: zig not found, using system clang + lld"
+    ZIG="clang"
+    ARM_TARGET="--target=arm-none-eabi -mcpu=cortex-a7 -fuse-ld=lld"
+else
+    echo "error: no compiler. Install zig or clang+lld:" >&2
     echo "  $PY -m pip install --target .tools/py ziglang" >&2
     exit 1
 fi
-
-ZIG="$PY -m ziglang cc"
 mkdir -p build tests/data
 
 echo "== class fixtures =="
@@ -116,7 +124,7 @@ $ZIG $CFLAGS -o build/mcrprobe tools/mcr_probe.c \
     src/core/mos_string.c
 
 echo "== ARM payload =="
-ARMFLAGS="-target arm-freestanding-eabi -mcpu=cortex_a7 -marm -mfloat-abi=soft \
+ARMFLAGS="$ARM_TARGET -marm -mfloat-abi=soft \
           -ffreestanding -fno-builtin -fno-pic -fno-stack-protector \
           -nostdlib -DMOS_FREESTANDING -O2 -Isrc/include"
 $ZIG $ARMFLAGS -Wl,-T,src/boot/link.ld -Wl,--gc-sections \
