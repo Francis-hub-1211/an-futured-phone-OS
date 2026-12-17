@@ -98,6 +98,9 @@ void mos_fb_line(const mos_fb *fb, int x0, int y0, int x1, int y1, int width, u1
 
 /* 4-bit coverage mask of w*h pixels drawn in one colour. */
 void mos_fb_mask4(const mos_fb *fb, int x, int y, int w, int h, const u8 *bits, u16 color);
+/* Same, scaled by alpha 0..256 (shadows, faded marks). */
+void mos_fb_mask4_alpha(const mos_fb *fb, int x, int y, int w, int h, const u8 *bits, u16 color,
+                        int alpha);
 
 /* ---- icons --------------------------------------------------------------- */
 

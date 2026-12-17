@@ -11,10 +11,11 @@ docs/licenses/Inter-OFL.txt), rasterised with FreeType through Pillow and stored
 as 4-bit coverage (16 levels), cropped to each glyph's ink. The bitmaps are a
 derivative of Inter and stay under the OFL.
 
-Icons: drawn here from circles, lines and polygons at 4x size and box-filtered
-down, so they are original to this project.
+Icons: drawn here from circles, lines and polygons on a 24-unit grid, rendered
+16x supersampled once per size, so they are original to this project.
 """
 import argparse
+import math
 import os
 import sys
 
@@ -133,163 +134,225 @@ def write_fonts(out_path, fonts):
 
 
 # ------------------------------------------------------------------ icons --
+#
+# Icons are designed on a 24-unit grid and rendered separately for each size
+# (not scaled from one bitmap), 16x supersampled, so every size gets its own
+# stroke width. Each icon has two layers:
+#   solid - outlines and key marks, full white
+#   tone  - inner surfaces, white at TONE_ALPHA, which gives depth on a tile
+# Both end up in one 4-bit mask, drawn in one colour by the OS.
 
-ICON = 20  # final size in pixels
-S = 8      # supersampling factor
-
-
-def icon_canvas():
-    img = Image.new("L", (ICON * S, ICON * S), 0)
-    return img, ImageDraw.Draw(img)
-
-
-def P(v):
-    """Icon units (0..20) to supersampled pixels."""
-    return v * S
-
-
-def line(d, pts, w):
-    d.line([(P(x), P(y)) for x, y in pts], fill=255, width=int(P(w)), joint="curve")
-    for x, y in (pts[0], pts[-1]):
-        r = P(w) / 2
-        d.ellipse([P(x) - r, P(y) - r, P(x) + r, P(y) + r], fill=255)
+ICON = 20    # list rows, sheets
+ICON_L = 32  # menu buttons
+SS = 16      # supersampling factor
+TONE_ALPHA = 0.40
+STROKE_PX = {ICON: 1.55, ICON_L: 2.15}
 
 
-def rrect(d, x0, y0, x1, y1, r, w=None, fill=False):
-    if fill:
-        d.rounded_rectangle([P(x0), P(y0), P(x1), P(y1)], radius=P(r), fill=255)
-    else:
-        d.rounded_rectangle([P(x0), P(y0), P(x1), P(y1)], radius=P(r), outline=255, width=int(P(w)))
+class Pen:
+    def __init__(self, size):
+        self.size = size
+        self.k = size * SS / 24.0
+        self.sw = STROKE_PX[size] * 24.0 / size  # stroke width in grid units
+        self.solid = Image.new("L", (size * SS, size * SS), 0)
+        self.tone = Image.new("L", (size * SS, size * SS), 0)
+        self.ds = ImageDraw.Draw(self.solid)
+        self.dt = ImageDraw.Draw(self.tone)
+
+    def P(self, v):
+        return v * self.k
+
+    def box(self, x0, y0, x1, y1):
+        return [self.P(x0), self.P(y0), self.P(x1), self.P(y1)]
+
+    def W(self, w=None):
+        return max(1, int(round(self.P(self.sw if w is None else w))))
+
+    def _d(self, layer):
+        return self.dt if layer == "tone" else self.ds
+
+    # -- filled shapes
+    def rrect(self, x0, y0, x1, y1, r, layer="solid"):
+        self._d(layer).rounded_rectangle(self.box(x0, y0, x1, y1), radius=self.P(r), fill=255)
+
+    def disc(self, cx, cy, r, layer="solid"):
+        self._d(layer).ellipse(self.box(cx - r, cy - r, cx + r, cy + r), fill=255)
+
+    def poly(self, pts, layer="solid"):
+        self._d(layer).polygon([(self.P(x), self.P(y)) for x, y in pts], fill=255)
+
+    # -- strokes (solid layer)
+    def rrect_line(self, x0, y0, x1, y1, r, w=None):
+        h = (self.sw if w is None else w) / 2
+        self.ds.rounded_rectangle(self.box(x0 - h, y0 - h, x1 + h, y1 + h), radius=self.P(r + h),
+                                  outline=255, width=self.W(w))
+
+    def ring(self, cx, cy, r, w=None):
+        h = (self.sw if w is None else w) / 2
+        self.ds.ellipse(self.box(cx - r - h, cy - r - h, cx + r + h, cy + r + h), outline=255,
+                        width=self.W(w))
+
+    def line(self, pts, w=None):
+        ww = self.sw if w is None else w
+        self.ds.line([(self.P(x), self.P(y)) for x, y in pts], fill=255, width=self.W(ww),
+                      joint="curve")
+        for x, y in pts:
+            r = self.P(ww) / 2
+            self.ds.ellipse([self.P(x) - r, self.P(y) - r, self.P(x) + r, self.P(y) + r], fill=255)
+
+    def arc(self, cx, cy, r, a0, a1, w=None):
+        h = (self.sw if w is None else w) / 2
+        self.ds.arc(self.box(cx - r - h, cy - r - h, cx + r + h, cy + r + h), a0, a1, fill=255,
+                    width=self.W(w))
+
+    # -- cut-outs (both layers)
+    def cut_disc(self, cx, cy, r):
+        for d in (self.ds, self.dt):
+            d.ellipse(self.box(cx - r, cy - r, cx + r, cy + r), fill=0)
+
+    def cut_rrect(self, x0, y0, x1, y1, r):
+        for d in (self.ds, self.dt):
+            d.rounded_rectangle(self.box(x0, y0, x1, y1), radius=self.P(r), fill=0)
+
+    def mask(self):
+        s = self.solid.resize((self.size, self.size), Image.BOX)
+        t = self.tone.resize((self.size, self.size), Image.BOX)
+        out = Image.new("L", (self.size, self.size))
+        out.putdata([max(a, int(b * TONE_ALPHA + 0.5)) for a, b in zip(s.tobytes(), t.tobytes())])
+        return out
 
 
-def circle(d, cx, cy, r, w=None, fill=False):
-    box = [P(cx - r), P(cy - r), P(cx + r), P(cy + r)]
-    if fill:
-        d.ellipse(box, fill=255)
-    else:
-        d.ellipse(box, outline=255, width=int(P(w)))
+def ic_games(p):
+    body = [(4.2, 7.2), (19.8, 7.2), (22.2, 15.8), (20.6, 18.6), (17.6, 18.2), (15.4, 15.6),
+            (8.6, 15.6), (6.4, 18.2), (3.4, 18.6), (1.8, 15.8)]
+    p.poly(body, "tone")
+    p.line(body + [body[0]])
+    p.line([(5.6, 11.6), (9.6, 11.6)])
+    p.line([(7.6, 9.6), (7.6, 13.6)])
+    p.disc(15.6, 10.4, 1.25)
+    p.disc(18.0, 12.8, 1.25)
 
 
-def erase_circle(d, cx, cy, r):
-    d.ellipse([P(cx - r), P(cy - r), P(cx + r), P(cy + r)], fill=0)
+def ic_calc(p):
+    p.rrect(5, 2.5, 19, 21.5, 3, "tone")
+    p.rrect_line(5, 2.5, 19, 21.5, 3)
+    p.rrect(8, 5.5, 16, 9.2, 1)
+    for row, yy in enumerate((12.6, 16.6)):
+        for xx in (8.8, 12, 15.2):
+            p.disc(xx, yy + 0.1, 1.15)
 
 
-W = 1.7  # stroke width in icon units
+def ic_calendar(p):
+    p.rrect(3, 4.5, 21, 21, 3.5, "tone")
+    p.rrect_line(3, 4.5, 21, 21, 3.5)
+    p.rrect(3, 4.5, 21, 9.5, 3.5)  # header band
+    p.cut_rrect(3.0 + p.sw, 8.2, 21 - p.sw, 9.6, 0)
+    p.line([(8, 2.2), (8, 6.2)])
+    p.line([(16, 2.2), (16, 6.2)])
+    p.rrect(6.6, 12.4, 10.6, 16.4, 1)
+    for xx, yy in ((14.4, 14.4), (17.6, 14.4), (8.6, 18.6), (11.8, 18.6), (15, 18.6)):
+        p.disc(xx, yy, 0.95)
 
 
-def ic_games(d):
-    rrect(d, 1.5, 5, 18.5, 15.5, 5, W)
-    line(d, [(5.5, 10.2), (8.5, 10.2)], W)
-    line(d, [(7, 8.7), (7, 11.7)], W)
-    circle(d, 13, 9, 1.2, fill=True)
-    circle(d, 15, 11.6, 1.2, fill=True)
+def ic_timer(p):
+    p.disc(12, 13.5, 8, "tone")
+    p.ring(12, 13.5, 8)
+    # elapsed sector, solid
+    p.ds.pieslice(p.box(12 - 5.6, 13.5 - 5.6, 12 + 5.6, 13.5 + 5.6), -90, 30, fill=255)
+    p.line([(9.4, 2.2), (14.6, 2.2)])
+    p.line([(12, 2.4), (12, 5.0)])
+    p.line([(18.6, 5.8), (20.2, 4.2)])
 
 
-def ic_calc(d):
-    rrect(d, 4, 1.5, 16, 18.5, 2.5, W)
-    rrect(d, 6.6, 4.3, 13.4, 7.4, 0.8, fill=True)
-    for yy in (10.4, 14.2):
-        for xx in (7.3, 10, 12.7):
-            circle(d, xx, yy, 1.05, fill=True)
+def ic_units(p):
+    body = [(2.6, 16.4), (16.4, 2.6), (21.4, 7.6), (7.6, 21.4)]
+    p.poly(body, "tone")
+    p.line(body + [body[0]])
+    for t in range(5):
+        x = 6.0 + t * 2.75
+        y = 13.0 - t * 2.75
+        L = 3.0 if t % 2 == 0 else 1.8
+        p.line([(x, y), (x + L * 0.707, y + L * 0.707)], p.sw * 0.85)
 
 
-def ic_calendar(d):
-    rrect(d, 2, 3.5, 18, 18, 3, W)
-    line(d, [(2.5, 8), (17.5, 8)], W)
-    line(d, [(6.5, 1.5), (6.5, 5)], W)
-    line(d, [(13.5, 1.5), (13.5, 5)], W)
-    for xx, yy in ((6.5, 11.6), (10, 11.6), (13.5, 11.6), (6.5, 14.8), (10, 14.8)):
-        circle(d, xx, yy, 1.0, fill=True)
+def ic_clock(p):
+    p.disc(12, 12, 9.5, "tone")
+    p.ring(12, 12, 9.5)
+    for i in range(12):
+        if i % 3 == 0:
+            a = math.radians(i * 30)
+            p.disc(12 + 7.3 * math.sin(a), 12 - 7.3 * math.cos(a), 0.75)
+    p.line([(12, 12), (12, 6.8)])
+    p.line([(12, 12), (15.8, 14.2)])
+    p.disc(12, 12, 1.4)
 
 
-def ic_timer(d):
-    circle(d, 10, 11.3, 7, W)
-    line(d, [(10, 11.3), (10, 7.3)], W)
-    line(d, [(7.8, 1.6), (12.2, 1.6)], W)
-    line(d, [(15.4, 4.9), (16.6, 3.7)], W)
-
-
-def ic_units(d):
-    # A ruler at 45 degrees with tick marks.
-    d.polygon(
-        [(P(2.2), P(13.6)), (P(13.6), P(2.2)), (P(17.8), P(6.4)), (P(6.4), P(17.8))],
-        outline=255,
-        width=int(P(W)),
-    )
-    for t in range(4):
-        x = 5.6 + t * 2.6
-        y = 10.2 - t * 2.6
-        L = 2.4 if t % 2 == 0 else 1.5
-        line(d, [(x, y), (x + L * 0.7, y + L * 0.7)], 1.2)
-
-
-def ic_clock(d):
-    circle(d, 10, 10, 8, W)
-    line(d, [(10, 10), (10, 5.2)], W)
-    line(d, [(10, 10), (13.4, 12)], W)
-
-
-def ic_gear(d):
-    import math
-
+def ic_gear(p):
     pts = []
     teeth = 8
-    for i in range(teeth * 4):
-        a = i * 2 * math.pi / (teeth * 4)
-        r = 8.6 if (i % 4) in (0, 1) else 6.6
-        pts.append((P(10 + r * math.cos(a + 0.2)), P(10 + r * math.sin(a + 0.2))))
-    d.polygon(pts, fill=255)
-    erase_circle(d, 10, 10, 3.1)
+    n = teeth * 8
+    for i in range(n):
+        a = i * 2 * math.pi / n
+        ph = (i % 8)
+        r = 10.4 if ph in (0, 1, 2) else (9.2 if ph in (3, 7) else 7.6)
+        pts.append((12 + r * math.cos(a), 12 + r * math.sin(a)))
+    p.poly(pts)
+    p.cut_disc(12, 12, 4.6)
+    p.disc(12, 12, 4.6, "tone")
+    p.cut_disc(12, 12, 2.3)
 
 
-def ic_display(d):
-    import math
-
-    circle(d, 10, 10, 3.6, W)
+def ic_display(p):
+    p.disc(12, 12, 4.6)
+    p.disc(12, 12, 6.8, "tone")
     for i in range(8):
         a = i * math.pi / 4
-        line(d, [(10 + 6.2 * math.cos(a), 10 + 6.2 * math.sin(a)),
-                 (10 + 8.3 * math.cos(a), 10 + 8.3 * math.sin(a))], W)
+        p.line([(12 + 8.4 * math.cos(a), 12 + 8.4 * math.sin(a)),
+                (12 + 10.4 * math.cos(a), 12 + 10.4 * math.sin(a))])
 
 
-def ic_sound(d):
-    d.polygon([(P(2.5), P(7.5)), (P(6), P(7.5)), (P(10.5), P(3.5)), (P(10.5), P(16.5)),
-               (P(6), P(12.5)), (P(2.5), P(12.5))], fill=255)
-    d.arc([P(9), P(6), P(15), P(14)], -55, 55, fill=255, width=int(P(W)))
-    d.arc([P(9), P(2.6), P(18.4), P(17.4)], -55, 55, fill=255, width=int(P(W)))
+def ic_sound(p):
+    p.poly([(3, 9), (7.2, 9), (12.6, 4.2), (12.6, 19.8), (7.2, 15), (3, 15)])
+    p.arc(12.6, 12, 4.4, -50, 50)
+    p.arc(12.6, 12, 8.2, -50, 50)
+    p.dt.pieslice(p.box(12.6 - 8.2, 12 - 8.2, 12.6 + 8.2, 12 + 8.2), -50, 50, fill=255)
 
 
-def ic_storage(d):
-    d.polygon([(P(6), P(1.8)), (P(15.5), P(1.8)), (P(15.5), P(18.2)), (P(4.5), P(18.2)),
-               (P(4.5), P(5.5))], outline=255, width=int(P(W)))
-    for xx in (8.2, 10.6, 13):
-        line(d, [(xx, 4.6), (xx, 7.2)], 1.2)
+def ic_storage(p):
+    card = [(7.4, 2.4), (18.6, 2.4), (18.6, 21.6), (5.4, 21.6), (5.4, 6.4)]
+    p.poly(card, "tone")
+    p.line(card + [card[0]])
+    for xx in (10.0, 12.8, 15.6):
+        p.rrect(xx - 0.8, 5.0, xx + 0.8, 9.0, 0.5)
+    p.rrect(8.2, 14.4, 15.8, 18.2, 1.2)
 
 
-def ic_lock(d):
-    rrect(d, 3.5, 8.6, 16.5, 18.3, 2.4, W)
-    d.arc([P(6.4), P(2), P(13.6), P(11.5)], 180, 360, fill=255, width=int(P(W)))
-    line(d, [(6.4 + W / 2 - 0.85, 6.8), (6.4 + W / 2 - 0.85, 9)], W)
-    line(d, [(13.6 - W / 2 + 0.85, 6.8), (13.6 - W / 2 + 0.85, 9)], W)
-    circle(d, 10, 13.4, 1.4, fill=True)
+def ic_lock(p):
+    p.arc(12, 9.6, 4.6, 180, 360)
+    p.line([(7.4, 9.6), (7.4, 11.4)])
+    p.line([(16.6, 9.6), (16.6, 11.4)])
+    p.rrect(4.6, 10.8, 19.4, 21.4, 3)
+    p.cut_disc(12, 15.0, 1.7)
+    p.cut_rrect(11.2, 15.4, 12.8, 18.4, 0.6)
 
 
-def ic_info(d):
-    circle(d, 10, 10, 8, W)
-    circle(d, 10, 6.2, 1.15, fill=True)
-    line(d, [(10, 9.2), (10, 14.2)], W)
+def ic_info(p):
+    p.disc(12, 12, 9.5, "tone")
+    p.ring(12, 12, 9.5)
+    p.disc(12, 7.6, 1.35)
+    p.line([(12, 11.0), (12, 16.8)])
 
 
-def ic_play(d):
-    d.polygon([(P(6), P(3.5)), (P(16.5), P(10)), (P(6), P(16.5))], fill=255)
+def ic_play(p):
+    p.poly([(7.4, 4.6), (19.4, 12), (7.4, 19.4)])
 
 
-def ic_chevron(d):
-    line(d, [(7.5, 4.5), (13, 10), (7.5, 15.5)], 1.9)
+def ic_chevron(p):
+    p.line([(9, 5.5), (15.5, 12), (9, 18.5)], p.sw * 1.1)
 
 
-def ic_check(d):
-    line(d, [(4, 10.5), (8.2, 14.5), (16, 5.8)], 2.1)
+def ic_check(p):
+    p.line([(4.8, 12.6), (9.8, 17.4), (19.2, 6.8)], p.sw * 1.2)
 
 
 ICONS = [
@@ -311,28 +374,34 @@ ICONS = [
 ]
 
 
-ICON_L = 32  # large set for the menu grid, drawn from the same shapes
+def render_icon(fn, size):
+    pen = Pen(size)
+    fn(pen)
+    return pen.mask()
 
 
 def write_icons(out_path, preview_path=None):
     o = ["/* GENERATED by tools/mkfont.py - do not edit by hand.",
-         " * %dpx and %dpx icons, 4-bit coverage, two pixels per byte, drawn from primitives. */"
+         " * %dpx and %dpx icons, 4-bit coverage, two pixels per byte. Drawn here from"
          % (ICON, ICON_L),
+         " * primitives (solid strokes + a %d%% tone layer), one render per size. */"
+         % int(TONE_ALPHA * 100),
          '#include "mos_text.h"', ""]
     small_rows, large_rows = [], []
-    sheet = Image.new("L", (len(ICONS) * (ICON_L * 2 + 6), ICON_L * 2), 30)
+    cell = ICON_L * 3 + 8
+    sheet = Image.new("RGB", (len(ICONS) * cell, ICON_L * 3 + ICON * 3 + 12), (60, 90, 200))
     for i, (name, fn) in enumerate(ICONS):
-        img, d = icon_canvas()
-        fn(d)
-        small = img.resize((ICON, ICON), Image.BOX)
-        large = img.resize((ICON_L, ICON_L), Image.BOX)
-        for rows, im in ((small_rows, small), (large_rows, large)):
+        for rows, size in ((small_rows, ICON), (large_rows, ICON_L)):
+            im = render_icon(fn, size)
             levels = [quant4(v, 1.0) for v in im.tobytes()]
             rows.append("    /* %s */" % name)
             rows.append("    {")
             rows.append(c_bytes(pack4(levels), "        "))
             rows.append("    },")
-        sheet.paste(large.resize((ICON_L * 2, ICON_L * 2), Image.NEAREST), (i * (ICON_L * 2 + 6), 0))
+            big = im.resize((size * 3, size * 3), Image.NEAREST)
+            white = Image.new("RGB", big.size, (255, 255, 255))
+            y = 0 if size == ICON_L else ICON_L * 3 + 8
+            sheet.paste(white, (i * cell, y), big)
     o.append("const u8 mos_icon_bits[MOS_ICON_COUNT][%d] = {" % (ICON * ICON // 2))
     o += small_rows
     o.append("};")

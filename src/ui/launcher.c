@@ -322,26 +322,43 @@ static void tile_letter(const char *name, char *out)
     }
 }
 
+/* App tile: a soft drop shadow, a vertical gradient of the tint, a glassy
+ * sheen over the top half, a 1px light rim along the top edge, and the white
+ * icon (or letter) with its own faint shadow so it lifts off the tile. */
 void mos_ui_tile(const mos_fb *fb, int x, int y, int size, int icon, const char *letter, u16 tint)
 {
     const int r = size * 3 / 10;
-    const u16 top = mos_mix565(tint, MOS_COL_TITLE, 70);
-    const u16 bottom = mos_mix565(tint, MOS_COL_STATUS, 60);
+    const u16 shade = mos_mix565(tint, MOS_COL_STATUS, 200);
+    /* Shadow: two offset layers fake a small blur. */
+    mos_fb_round(fb, x - 1, y + 1, size + 2, size + 3, r + 1, MOS_COL_STATUS, 46);
+    mos_fb_round(fb, x, y + 2, size, size + 1, r, MOS_COL_STATUS, 70);
+
+    const u16 top = mos_mix565(tint, MOS_COL_TITLE, 64);
+    const u16 bottom = mos_mix565(tint, MOS_COL_STATUS, 72);
     mos_fb_round_grad(fb, x, y, size, size, r, top, bottom);
-    if (icon >= 0) {
-        if (size >= 52) {
-            mos_icon_draw_l(fb, x + (size - MOS_ICON_SIZE_L) / 2, y + (size - MOS_ICON_SIZE_L) / 2,
-                            icon, MOS_COL_TITLE);
-        } else {
-            mos_icon_draw(fb, x + (size - MOS_ICON_SIZE) / 2, y + (size - MOS_ICON_SIZE) / 2, icon,
-                          MOS_COL_TITLE);
-        }
+    /* Sheen: a faint white cap over the upper half. */
+    mos_fb_round(fb, x + 1, y + 1, size - 2, size / 2, r - 1, MOS_COL_TITLE, 26);
+    /* Rim light on the top edge, fading at the corners. */
+    mos_fb_blend(fb, x + r, y, size - 2 * r, 1, MOS_COL_TITLE, 90);
+    mos_fb_blend(fb, x + r / 2, y + 1, r / 2, 1, MOS_COL_TITLE, 36);
+    mos_fb_blend(fb, x + size - r, y + 1, r / 2, 1, MOS_COL_TITLE, 36);
+
+    if (icon >= 0 && icon < MOS_ICON_COUNT) {
+        const int large = size >= 52;
+        const int is = large ? MOS_ICON_SIZE_L : MOS_ICON_SIZE;
+        const u8 *bits = large ? mos_icon_bits_l[icon] : mos_icon_bits[icon];
+        const int ix = x + (size - is) / 2;
+        const int iy = y + (size - is) / 2;
+        mos_fb_mask4_alpha(fb, ix, iy + (large ? 2 : 1), is, is, bits, shade, 110);
+        mos_fb_mask4(fb, ix, iy, is, is, bits, MOS_COL_TITLE);
         return;
     }
     char glyph[8];
     tile_letter(letter, glyph);
     const mos_font *f = size >= 40 ? MOS_FONT_L : MOS_FONT_M;
-    mos_text_center(fb, x + size / 2, y + (size - f->height) / 2, glyph, MOS_COL_TITLE, f);
+    const int ty = y + (size - f->height) / 2;
+    mos_text_center(fb, x + size / 2, ty + 1, glyph, shade, f);
+    mos_text_center(fb, x + size / 2, ty, glyph, MOS_COL_TITLE, f);
 }
 
 void mos_ui_row_focus(const mos_fb *fb, int x, int y, int w, int h)

@@ -336,7 +336,13 @@ void mos_fb_line(const mos_fb *fb, int x0, int y0, int x1, int y1, int width, u1
 
 void mos_fb_mask4(const mos_fb *fb, int x, int y, int w, int h, const u8 *bits, u16 color)
 {
-    if (bits == MOS_NULL || fb->pixels == MOS_NULL) {
+    mos_fb_mask4_alpha(fb, x, y, w, h, bits, color, 256);
+}
+
+void mos_fb_mask4_alpha(const mos_fb *fb, int x, int y, int w, int h, const u8 *bits, u16 color,
+                        int alpha)
+{
+    if (bits == MOS_NULL || fb->pixels == MOS_NULL || alpha <= 0) {
         return;
     }
     int i = 0;
@@ -348,7 +354,8 @@ void mos_fb_mask4(const mos_fb *fb, int x, int y, int w, int h, const u8 *bits, 
             if (level == 0 || py < 0 || py >= fb->height) {
                 continue;
             }
-            blend_px(fb, x + col, py, color, level == 15 ? 256 : level * 17);
+            const int a = level == 15 ? 256 : level * 17;
+            blend_px(fb, x + col, py, color, alpha >= 256 ? a : a * alpha >> 8);
         }
     }
 }
