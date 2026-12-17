@@ -18,6 +18,9 @@
 #include "mos_shell.h"
 #include "mos_i18n.h"
 #include "mos_text.h"
+#include "mos_kpd.h"
+#include "mos_lcd.h"
+#include "mos_ta1272.h"
 #include "mos_platform.h"
 #include "mos_printf.h"
 #include "mos_string.h"
@@ -1661,10 +1664,21 @@ static void test_hw_detect(void)
     mos_hw_log_summary();
     mos_hw_unobserve(0);
 
-    /* The real TA-1272 table: honest UNKNOWN everywhere, no AVAILABLE at all. */
+    /* The real TA-1272 table with no bus backend attached (the phone today):
+     * LCD and KEYPAD are present and have drivers, but their init finds no
+     * channel, so they end INITIALIZATION_FAILED / NO_CHANNEL. Everything
+     * else stays UNKNOWN; nothing is AVAILABLE. */
+    ta1272_attach_lcd_bus(MOS_NULL);
+    ta1272_attach_kpd_backend(MOS_NULL);
     CHECK_EQ(mos_hw_init(&mos_board_ta1272), 0);
     CHECK_EQ(mos_hw_count(), MOS_DEV_COUNT);
-    CHECK_EQ(mos_cap_get(MOS_CAP_DISPLAY), MOS_HW_UNKNOWN);
+    CHECK_EQ(mos_hw_get_status(MOS_DEV_LCD), MOS_HW_INITIALIZATION_FAILED);
+    CHECK_EQ(mos_hw_get_reason(MOS_DEV_LCD), MOS_HW_WHY_NO_CHANNEL);
+    CHECK_EQ(mos_hw_get_status(MOS_DEV_KEYPAD), MOS_HW_INITIALIZATION_FAILED);
+    CHECK_EQ(mos_hw_get_reason(MOS_DEV_KEYPAD), MOS_HW_WHY_NO_CHANNEL);
+    CHECK_EQ(mos_cap_get(MOS_CAP_DISPLAY), MOS_HW_INITIALIZATION_FAILED);
+    CHECK_EQ(mos_cap_get(MOS_CAP_KEYPAD), MOS_HW_INITIALIZATION_FAILED);
+    CHECK_EQ(mos_hw_get_status(MOS_DEV_BACKLIGHT), MOS_HW_UNKNOWN);
     CHECK_EQ(mos_cap_get(MOS_CAP_BATTERY), MOS_HW_UNKNOWN);
     CHECK_EQ(mos_cap_get(MOS_CAP_STORAGE_INTERNAL), MOS_HW_UNKNOWN);
     CHECK_EQ(mos_hw_get_status(MOS_DEV_CAMERA), MOS_HW_UNAVAILABLE);
@@ -1676,6 +1690,450 @@ static void test_hw_detect(void)
     CHECK_EQ(mos_hw_init(MOS_NULL), 0);
     CHECK_EQ(mos_hw_count(), 0);
     CHECK_EQ(mos_cap_get(MOS_CAP_DISPLAY), MOS_HW_UNKNOWN);
+}
+
+/* ------------------------------------------------------------------ */
+/* drivers: matrix keypad, MIPI-DCS LCD, TA-1272 glue (mock backends)  */
+/* ------------------------------------------------------------------ */
+
+/* Mock keypad matrix: tests set rows[] directly; `fail` makes reads error. */
+static u8 g_mock_rows[MOS_KPD_MAX_ROWS];
+static int g_mock_kpd_fail;
+
+static int mock_kpd_read(void *ctx, u8 *rows, int count)
+{
+    (void)ctx;
+    if (g_mock_kpd_fail) {
+        return 1;
+    }
+    for (int i = 0; i < count; i++) {
+        rows[i] = g_mock_rows[i];
+    }
+    return 0;
+}
+
+static const mos_kpd_backend k_mock_kpd = {mock_kpd_read, NULL};
+
+static void test_kpd_driver(void)
+{
+    /* Mapping of every TA-1272 key code. */
+    CHECK_EQ(mos_kpd_unisoc_to_mos(0x04), MOS_KEY_UP);
+    CHECK_EQ(mos_kpd_unisoc_to_mos(0x05), MOS_KEY_DOWN);
+    CHECK_EQ(mos_kpd_unisoc_to_mos(0x06), MOS_KEY_LEFT);
+    CHECK_EQ(mos_kpd_unisoc_to_mos(0x07), MOS_KEY_RIGHT);
+    CHECK_EQ(mos_kpd_unisoc_to_mos(0x08), MOS_KEY_SOFT_LEFT);
+    CHECK_EQ(mos_kpd_unisoc_to_mos(0x09), MOS_KEY_SOFT_RIGHT);
+    CHECK_EQ(mos_kpd_unisoc_to_mos(0x01), MOS_KEY_OK);
+    CHECK_EQ(mos_kpd_unisoc_to_mos(0x23), MOS_KEY_HASH);
+    CHECK_EQ(mos_kpd_unisoc_to_mos(0x2A), MOS_KEY_STAR);
+    CHECK_EQ(mos_kpd_unisoc_to_mos(0x30), MOS_KEY_0);
+    CHECK_EQ(mos_kpd_unisoc_to_mos(0x39), MOS_KEY_9);
+    CHECK_EQ(mos_kpd_unisoc_to_mos(0x02), MOS_KEY_NONE);
+    CHECK_EQ(mos_kpd_unisoc_to_mos(MOS_KPD_NO_KEY), MOS_KEY_NONE);
+
+    /* The TA-1272 layout: 19 wired keys, every one maps to a distinct key. */
+    const mos_kpd_layout *L = ta1272_kpd_layout();
+    CHECK_EQ(L->rows, 4);
+    CHECK_EQ(L->cols, 5);
+    int wired = 0;
+    u32 seen = 0;
+    for (int r = 0; r < L->rows; r++) {
+        for (int c = 0; c < L->cols; c++) {
+            const u16 code = L->codes[r * L->stride + c];
+            if (code == MOS_KPD_NO_KEY) {
+                continue;
+            }
+            wired++;
+            const int key = mos_kpd_unisoc_to_mos(code);
+            CHECK(key != MOS_KEY_NONE);
+            CHECK((seen & (1u << key)) == 0);
+            seen |= 1u << key;
+        }
+    }
+    CHECK_EQ(wired, 19);
+    CHECK_EQ(L->codes[0], 0x08); /* boot key LSOFT at row 0, col 0 */
+
+    /* Bad layouts are refused. */
+    mos_kpd k;
+    mos_kpd_layout bad = *L;
+    bad.rows = 9;
+    CHECK_EQ(mos_kpd_init(&k, &bad, &k_mock_kpd, 3, 0, 0), MOS_KPD_ERR_ARG);
+    bad = *L;
+    bad.stride = 2;
+    CHECK_EQ(mos_kpd_init(&k, &bad, &k_mock_kpd, 3, 0, 0), MOS_KPD_ERR_ARG);
+    CHECK_EQ(mos_kpd_init(&k, NULL, &k_mock_kpd, 3, 0, 0), MOS_KPD_ERR_ARG);
+
+    /* Debounce: a press needs 3 equal scans; a 2-scan glitch is ignored. */
+    memset(g_mock_rows, 0, sizeof(g_mock_rows));
+    g_mock_kpd_fail = 0;
+    CHECK_EQ(mos_kpd_init(&k, L, &k_mock_kpd, 3, 500, 100), MOS_KPD_OK);
+    mos_kpd_event e;
+    g_mock_rows[0] = 1u << 2; /* UP */
+    CHECK_EQ(mos_kpd_scan(&k, 0), 0);
+    CHECK_EQ(mos_kpd_scan(&k, 10), 0);
+    g_mock_rows[0] = 0;        /* bounce back: count resets */
+    CHECK_EQ(mos_kpd_scan(&k, 20), 0);
+    g_mock_rows[0] = 1u << 2;
+    CHECK_EQ(mos_kpd_scan(&k, 30), 0);
+    CHECK_EQ(mos_kpd_scan(&k, 40), 0);
+    CHECK_EQ(mos_kpd_scan(&k, 50), 1);
+    CHECK_EQ(mos_kpd_is_down(&k, 0, 2), 1);
+    CHECK_EQ(mos_kpd_next(&k, &e), 1);
+    CHECK_EQ(e.action, MOS_KPD_DOWN);
+    CHECK_EQ(e.key, MOS_KEY_UP);
+    CHECK_EQ(e.code, 0x04);
+    CHECK_EQ(e.row, 0);
+    CHECK_EQ(e.col, 2);
+    CHECK_EQ(mos_kpd_next(&k, &e), 0);
+
+    /* Repeat after 500 ms held, then every 100 ms. */
+    CHECK_EQ(mos_kpd_scan(&k, 540), 0);
+    CHECK_EQ(mos_kpd_scan(&k, 550), 1);
+    CHECK_EQ(mos_kpd_next(&k, &e), 1);
+    CHECK_EQ(e.action, MOS_KPD_REPEAT);
+    CHECK_EQ(mos_kpd_scan(&k, 600), 0);
+    CHECK_EQ(mos_kpd_scan(&k, 650), 1);
+    CHECK_EQ(mos_kpd_next(&k, &e), 1);
+
+    /* Release, also debounced; two keys at once give two events. */
+    g_mock_rows[0] = 0;
+    mos_kpd_scan(&k, 700);
+    mos_kpd_scan(&k, 710);
+    CHECK_EQ(mos_kpd_scan(&k, 720), 1);
+    CHECK_EQ(mos_kpd_next(&k, &e), 1);
+    CHECK_EQ(e.action, MOS_KPD_UP);
+    CHECK_EQ(mos_kpd_is_down(&k, 0, 2), 0);
+    g_mock_rows[1] = 1u << 0;  /* # */
+    g_mock_rows[3] = 1u << 2;  /* DOWN */
+    mos_kpd_scan(&k, 800);
+    mos_kpd_scan(&k, 810);
+    CHECK_EQ(mos_kpd_scan(&k, 820), 2);
+    CHECK_EQ(mos_kpd_next(&k, &e), 1);
+    CHECK_EQ(e.key, MOS_KEY_HASH);
+    CHECK_EQ(mos_kpd_next(&k, &e), 1);
+    CHECK_EQ(e.key, MOS_KEY_DOWN);
+
+    /* Noise on the unwired cell (row 3, col 1) never makes an event. */
+    memset(g_mock_rows, 0, sizeof(g_mock_rows));
+    for (int i = 0; i < 4; i++) {
+        mos_kpd_scan(&k, 900 + (u32)i);
+    }
+    while (mos_kpd_next(&k, &e)) {
+    }
+    g_mock_rows[3] = 1u << 1;
+    for (int i = 0; i < 6; i++) {
+        CHECK_EQ(mos_kpd_scan(&k, 1000 + (u32)i), 0);
+    }
+
+    /* A bus error leaves the state alone and is counted. */
+    g_mock_kpd_fail = 1;
+    CHECK_EQ(mos_kpd_scan(&k, 2000), MOS_KPD_ERR_BUS);
+    CHECK_EQ(k.bus_errors, 1);
+    g_mock_kpd_fail = 0;
+
+    /* A full queue drops new events and counts them instead of overwriting. */
+    CHECK_EQ(mos_kpd_init(&k, L, &k_mock_kpd, 1, 0, 0), MOS_KPD_OK);
+    for (int i = 0; i < 20; i++) {
+        g_mock_rows[0] = (i & 1) ? 0 : (u8)(1u << 3);
+        mos_kpd_scan(&k, (u32)i);
+    }
+    CHECK_EQ(k.dropped, 20 - (MOS_KPD_QUEUE - 1));
+    memset(g_mock_rows, 0, sizeof(g_mock_rows));
+}
+
+/* Mock DCS panel: decodes the byte stream like a GC930x/ST7789 controller
+ * would - window registers, RAMWR into a 240x320 GRAM, power state, RDDID. */
+typedef struct {
+    u16 gram[240 * 320];
+    u8 cmd;
+    u8 params[8];
+    int nparams;
+    int x0, x1, y0, y1, cx, cy;
+    int writing;
+    int sleeping;
+    int display_on;
+    u8 colmod;
+    u8 madctl;
+    int resets;
+    u32 delay_total;
+    u32 id;
+    int fail_after;   /* fail the bus after this many calls, -1 = never */
+    int calls;
+    int pending_hi;   /* first byte of a pixel split across data calls */
+    int hi;
+    u8 log[64];
+    int log_len;
+} mock_panel;
+
+static mock_panel g_panel;
+
+static int panel_tick(void)
+{
+    g_panel.calls++;
+    return g_panel.fail_after >= 0 && g_panel.calls > g_panel.fail_after;
+}
+
+static int panel_cmd(void *ctx, u8 c)
+{
+    (void)ctx;
+    if (panel_tick()) {
+        return 1;
+    }
+    g_panel.cmd = c;
+    g_panel.nparams = 0;
+    g_panel.writing = 0;
+    g_panel.pending_hi = 0;
+    if (g_panel.log_len < (int)sizeof(g_panel.log)) {
+        g_panel.log[g_panel.log_len++] = c;
+    }
+    switch (c) {
+    case MOS_DCS_SLPOUT: g_panel.sleeping = 0; break;
+    case MOS_DCS_SLPIN: g_panel.sleeping = 1; break;
+    case MOS_DCS_DISPON: g_panel.display_on = 1; break;
+    case MOS_DCS_DISPOFF: g_panel.display_on = 0; break;
+    case MOS_DCS_RAMWR:
+        g_panel.writing = 1;
+        g_panel.cx = g_panel.x0;
+        g_panel.cy = g_panel.y0;
+        break;
+    default: break;
+    }
+    return 0;
+}
+
+static int panel_data(void *ctx, const u8 *p, u32 n)
+{
+    (void)ctx;
+    if (panel_tick()) {
+        return 1;
+    }
+    for (u32 i = 0; i < n; i++) {
+        if (g_panel.writing) {
+            if (!g_panel.pending_hi) {
+                g_panel.hi = p[i];
+                g_panel.pending_hi = 1;
+                continue;
+            }
+            g_panel.pending_hi = 0;
+            if (g_panel.cy <= g_panel.y1 && g_panel.cx < 240 && g_panel.cy < 320) {
+                g_panel.gram[g_panel.cy * 240 + g_panel.cx] = (u16)((g_panel.hi << 8) | p[i]);
+            }
+            if (++g_panel.cx > g_panel.x1) {
+                g_panel.cx = g_panel.x0;
+                g_panel.cy++;
+            }
+            continue;
+        }
+        if (g_panel.nparams < 8) {
+            g_panel.params[g_panel.nparams++] = p[i];
+        }
+        const u8 *q = g_panel.params;
+        if (g_panel.cmd == MOS_DCS_CASET && g_panel.nparams == 4) {
+            g_panel.x0 = (q[0] << 8) | q[1];
+            g_panel.x1 = (q[2] << 8) | q[3];
+        } else if (g_panel.cmd == MOS_DCS_RASET && g_panel.nparams == 4) {
+            g_panel.y0 = (q[0] << 8) | q[1];
+            g_panel.y1 = (q[2] << 8) | q[3];
+        } else if (g_panel.cmd == MOS_DCS_COLMOD && g_panel.nparams == 1) {
+            g_panel.colmod = q[0];
+        } else if (g_panel.cmd == MOS_DCS_MADCTL && g_panel.nparams == 1) {
+            g_panel.madctl = q[0];
+        }
+    }
+    return 0;
+}
+
+static int panel_read(void *ctx, u8 c, u8 *out, u32 n)
+{
+    (void)ctx;
+    if (panel_tick()) {
+        return 1;
+    }
+    for (u32 i = 0; i < n; i++) {
+        out[i] = 0;
+    }
+    if (c == MOS_DCS_RDDID && n >= 4) {
+        out[0] = 0xAA; /* dummy cycle: must be skipped */
+        out[1] = (u8)(g_panel.id >> 16);
+        out[2] = (u8)(g_panel.id >> 8);
+        out[3] = (u8)g_panel.id;
+    }
+    return 0;
+}
+
+static int panel_reset(void *ctx)
+{
+    (void)ctx;
+    g_panel.resets++;
+    g_panel.sleeping = 1;
+    g_panel.display_on = 0;
+    return 0;
+}
+
+static void panel_delay(void *ctx, u32 ms)
+{
+    (void)ctx;
+    g_panel.delay_total += ms;
+}
+
+static const mos_lcd_bus k_mock_bus = {panel_cmd, panel_data, panel_read, panel_reset,
+                                       panel_delay, NULL};
+
+static void panel_power_on(u32 id)
+{
+    memset(&g_panel, 0, sizeof(g_panel));
+    g_panel.id = id;
+    g_panel.fail_after = -1;
+    g_panel.sleeping = 1;
+}
+
+static void test_lcd_driver(void)
+{
+    static mos_lcd lcd;
+    mos_fb fb;
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+
+    /* Init order: reset, RDDID, SLPOUT (+120 ms), COLMOD 16 bit, MADCTL,
+     * NORON, DISPON. */
+    panel_power_on(0x009305);
+    CHECK_EQ(mos_lcd_init(&lcd, &k_mock_bus, 240, 320, 0x00), MOS_LCD_OK);
+    CHECK_EQ(lcd.ready, 1);
+    CHECK_EQ(lcd.id, 0x009305);
+    CHECK_EQ(g_panel.resets, 1);
+    CHECK_EQ(g_panel.sleeping, 0);
+    CHECK_EQ(g_panel.display_on, 1);
+    CHECK_EQ(g_panel.colmod, MOS_DCS_PIXFMT_16);
+    CHECK_EQ(g_panel.madctl, 0x00);
+    CHECK(g_panel.delay_total >= 240);
+    CHECK_EQ(g_panel.log_len, 5);
+    CHECK_EQ(g_panel.log[0], MOS_DCS_SLPOUT);
+    CHECK_EQ(g_panel.log[1], MOS_DCS_COLMOD);
+    CHECK_EQ(g_panel.log[2], MOS_DCS_MADCTL);
+    CHECK_EQ(g_panel.log[3], MOS_DCS_NORON);
+    CHECK_EQ(g_panel.log[4], MOS_DCS_DISPON);
+
+    /* Full flush: every GRAM pixel equals the framebuffer pixel. */
+    for (int i = 0; i < FB_W * FB_H; i++) {
+        g_fb_pixels[i] = (u16)(i * 2654435761u >> 16);
+    }
+    CHECK_EQ(mos_lcd_flush(&lcd, &fb, 0, 0, FB_W, FB_H), MOS_LCD_OK);
+    int mismatches = 0;
+    for (int i = 0; i < FB_W * FB_H; i++) {
+        mismatches += g_panel.gram[i] != g_fb_pixels[i];
+    }
+    CHECK_EQ(mismatches, 0);
+    CHECK_EQ(g_panel.x0, 0);
+    CHECK_EQ(g_panel.x1, 239);
+    CHECK_EQ(g_panel.y1, 319);
+    CHECK_EQ(lcd.frames, 1);
+
+    /* Partial flush writes only its rectangle, clipped at the edges. */
+    memset(g_panel.gram, 0, sizeof(g_panel.gram));
+    CHECK_EQ(mos_lcd_flush(&lcd, &fb, 230, 310, 40, 40), MOS_LCD_OK);
+    CHECK_EQ(g_panel.x0, 230);
+    CHECK_EQ(g_panel.x1, 239);
+    CHECK_EQ(g_panel.y0, 310);
+    CHECK_EQ(g_panel.y1, 319);
+    CHECK_EQ(g_panel.gram[315 * 240 + 235], g_fb_pixels[315 * 240 + 235]);
+    CHECK_EQ(g_panel.gram[300 * 240 + 235], 0);
+    CHECK_EQ(g_panel.gram[315 * 240 + 200], 0);
+    CHECK_EQ(mos_lcd_flush(&lcd, &fb, -50, -50, 60, 60), MOS_LCD_OK);
+    CHECK_EQ(g_panel.x0, 0);
+    CHECK_EQ(g_panel.x1, 9);
+    const u32 before = lcd.frames;
+    CHECK_EQ(mos_lcd_flush(&lcd, &fb, 300, 0, 10, 10), MOS_LCD_OK); /* off-panel */
+    CHECK_EQ(lcd.frames, before);
+
+    /* Sleep blocks flushes; wake allows them again. */
+    CHECK_EQ(mos_lcd_sleep(&lcd, 1), MOS_LCD_OK);
+    CHECK_EQ(g_panel.sleeping, 1);
+    CHECK_EQ(mos_lcd_flush(&lcd, &fb, 0, 0, 10, 10), MOS_LCD_ERR_NOT_READY);
+    CHECK_EQ(mos_lcd_sleep(&lcd, 0), MOS_LCD_OK);
+    CHECK_EQ(mos_lcd_flush(&lcd, &fb, 0, 0, 10, 10), MOS_LCD_OK);
+
+    /* Nothing on the bus (ID all 0 or all FF) is refused. */
+    panel_power_on(0x000000);
+    CHECK_EQ(mos_lcd_init(&lcd, &k_mock_bus, 240, 320, 0), MOS_LCD_ERR_NO_PANEL);
+    CHECK_EQ(lcd.ready, 0);
+    panel_power_on(0xFFFFFF);
+    CHECK_EQ(mos_lcd_init(&lcd, &k_mock_bus, 240, 320, 0), MOS_LCD_ERR_NO_PANEL);
+
+    /* Bus errors surface at init and during a flush. */
+    panel_power_on(0x009305);
+    g_panel.fail_after = 3;
+    CHECK_EQ(mos_lcd_init(&lcd, &k_mock_bus, 240, 320, 0), MOS_LCD_ERR_BUS);
+    panel_power_on(0x009305);
+    CHECK_EQ(mos_lcd_init(&lcd, &k_mock_bus, 240, 320, 0), MOS_LCD_OK);
+    g_panel.fail_after = g_panel.calls + 4;
+    CHECK_EQ(mos_lcd_flush(&lcd, &fb, 0, 0, FB_W, FB_H), MOS_LCD_ERR_BUS);
+    CHECK(lcd.bus_errors > 0);
+
+    /* A write-only bus (no read) still initialises; the ID stays unknown. */
+    mos_lcd_bus wo = k_mock_bus;
+    wo.read = NULL;
+    wo.reset = NULL;
+    panel_power_on(0x009305);
+    CHECK_EQ(mos_lcd_init(&lcd, &wo, 240, 320, 0), MOS_LCD_OK);
+    CHECK_EQ(lcd.id, 0);
+    u32 id = 1;
+    CHECK_EQ(mos_lcd_read_id(&lcd, &id), MOS_LCD_ERR_ARG);
+    CHECK_EQ(mos_lcd_init(&lcd, &wo, 321, 320, 0), MOS_LCD_ERR_ARG);
+    CHECK_EQ(mos_lcd_init(&lcd, NULL, 240, 320, 0), MOS_LCD_ERR_ARG);
+
+    /* TA-1272 glue with both mock backends: the board table brings LCD and
+     * KEYPAD to AVAILABLE, presenting a frame reaches the panel, and keypad
+     * presses come out as MOS keys. */
+    panel_power_on(0x009305);
+    memset(g_mock_rows, 0, sizeof(g_mock_rows));
+    g_mock_kpd_fail = 0;
+    ta1272_attach_lcd_bus(&k_mock_bus);
+    ta1272_attach_kpd_backend(&k_mock_kpd);
+    CHECK_EQ(mos_hw_note_platform(&fake_platform), 1);
+    mos_hw_init(&mos_board_ta1272);
+    CHECK_EQ(mos_hw_get_status(MOS_DEV_LCD), MOS_HW_AVAILABLE);
+    CHECK_EQ(mos_hw_get_status(MOS_DEV_KEYPAD), MOS_HW_AVAILABLE);
+    CHECK_EQ(mos_cap_get(MOS_CAP_DISPLAY), MOS_HW_AVAILABLE);
+    CHECK_EQ(ta1272_lcd()->id, 0x009305);
+    g_fb_pixels[0] = 0xF800;
+    g_fb_pixels[FB_W * FB_H - 1] = 0x07E0;
+    CHECK_EQ(ta1272_lcd_present(&fb), MOS_LCD_OK);
+    CHECK_EQ(g_panel.gram[0], 0xF800);
+    CHECK_EQ(g_panel.gram[240 * 320 - 1], 0x07E0);
+
+    CHECK_EQ(ta1272_key_poll(100), MOS_KEY_NONE);
+    g_mock_rows[2] = 1u << 2; /* RIGHT */
+    int got = MOS_KEY_NONE;
+    for (u32 t = 110; t < 200 && got == MOS_KEY_NONE; t += 10) {
+        got = ta1272_key_poll(t);
+    }
+    CHECK_EQ(got, MOS_KEY_RIGHT);
+    g_mock_rows[2] = 0;
+    for (u32 t = 200; t < 260; t += 10) {
+        CHECK_EQ(ta1272_key_poll(t), MOS_KEY_NONE); /* the release is not a press */
+    }
+
+    /* A bus failure at run time moves the device to ERROR. */
+    g_panel.fail_after = g_panel.calls;
+    CHECK_EQ(ta1272_lcd_present(&fb), MOS_LCD_ERR_BUS);
+    CHECK_EQ(mos_hw_get_status(MOS_DEV_LCD), MOS_HW_ERROR);
+    CHECK_EQ(mos_hw_get_reason(MOS_DEV_LCD), MOS_HW_WHY_BUS_ERROR);
+    g_mock_kpd_fail = 1;
+    CHECK_EQ(ta1272_key_poll(300), MOS_KEY_NONE);
+    CHECK_EQ(mos_hw_get_status(MOS_DEV_KEYPAD), MOS_HW_ERROR);
+    g_mock_kpd_fail = 0;
+
+    /* A panel that does not answer leaves LCD INITIALIZATION_FAILED. */
+    panel_power_on(0xFFFFFF);
+    mos_hw_init(&mos_board_ta1272);
+    CHECK_EQ(mos_hw_get_status(MOS_DEV_LCD), MOS_HW_INITIALIZATION_FAILED);
+    CHECK_EQ(mos_hw_get_reason(MOS_DEV_LCD), MOS_HW_WHY_SELF_TEST_FAILED);
+
+    /* Detach again so later code sees the phone's real (empty) setup. */
+    ta1272_attach_lcd_bus(NULL);
+    ta1272_attach_kpd_backend(NULL);
+    mos_hw_init(&mos_board_ta1272);
+    CHECK_EQ(ta1272_lcd_present(&fb), MOS_LCD_ERR_NOT_READY);
+    CHECK_EQ(ta1272_key_poll(400), MOS_KEY_NONE);
 }
 
 int main(void)
@@ -1695,6 +2153,8 @@ int main(void)
     test_ui_text();
     test_panel_be565();
     test_hw_detect();
+    test_kpd_driver();
+    test_lcd_driver();
 
     printf("%d checks, %d failure(s)\n", g_checks, g_failures);
     if (g_halted) {

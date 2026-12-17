@@ -1,0 +1,186 @@
+#include "mos_lcd.h"
+
+#include "mos_string.h"
+
+/* Timings from the MIPI DCS controllers' datasheets (SLPOUT needs 120 ms before
+ * the next SLPIN and 5 ms before other commands; HW reset needs 120 ms). The
+ * longer value is used everywhere: the cost is a one-off at boot. */
+#define LCD_RESET_MS 120u
+#define LCD_SLEEP_MS 120u
+
+static int bus_cmd(mos_lcd *lcd, u8 c)
+{
+    if (lcd->bus.cmd(lcd->bus.ctx, c) != 0) {
+        lcd->bus_errors++;
+        return MOS_LCD_ERR_BUS;
+    }
+    return MOS_LCD_OK;
+}
+
+static int bus_data(mos_lcd *lcd, const u8 *p, u32 n)
+{
+    if (n == 0) {
+        return MOS_LCD_OK;
+    }
+    if (lcd->bus.data(lcd->bus.ctx, p, n) != 0) {
+        lcd->bus_errors++;
+        return MOS_LCD_ERR_BUS;
+    }
+    return MOS_LCD_OK;
+}
+
+static int send(mos_lcd *lcd, u8 c, const u8 *p, u32 n)
+{
+    int rc = bus_cmd(lcd, c);
+    if (rc == MOS_LCD_OK) {
+        rc = bus_data(lcd, p, n);
+    }
+    return rc;
+}
+
+static void delay(mos_lcd *lcd, u32 ms)
+{
+    if (lcd->bus.delay_ms != MOS_NULL) {
+        lcd->bus.delay_ms(lcd->bus.ctx, ms);
+    }
+}
+
+int mos_lcd_read_id(mos_lcd *lcd, u32 *id)
+{
+    if (lcd == MOS_NULL || id == MOS_NULL || lcd->bus.read == MOS_NULL) {
+        return MOS_LCD_ERR_ARG;
+    }
+    u8 b[4];
+    mos_memset(b, 0, sizeof(b));
+    if (lcd->bus.read(lcd->bus.ctx, MOS_DCS_RDDID, b, 4) != 0) {
+        lcd->bus_errors++;
+        return MOS_LCD_ERR_BUS;
+    }
+    /* Byte 0 is the dummy read cycle; the ID is bytes 1..3. */
+    *id = ((u32)b[1] << 16) | ((u32)b[2] << 8) | b[3];
+    return MOS_LCD_OK;
+}
+
+int mos_lcd_init(mos_lcd *lcd, const mos_lcd_bus *bus, int width, int height, u8 madctl)
+{
+    if (lcd == MOS_NULL || bus == MOS_NULL || bus->cmd == MOS_NULL || bus->data == MOS_NULL ||
+        width < 1 || width > 320 || height < 1 || height > 320) {
+        return MOS_LCD_ERR_ARG;
+    }
+    mos_memset(lcd, 0, sizeof(*lcd));
+    lcd->bus = *bus;
+    lcd->width = width;
+    lcd->height = height;
+    lcd->madctl = madctl;
+
+    if (lcd->bus.reset != MOS_NULL) {
+        if (lcd->bus.reset(lcd->bus.ctx) != 0) {
+            lcd->bus_errors++;
+            return MOS_LCD_ERR_BUS;
+        }
+        delay(lcd, LCD_RESET_MS);
+    }
+
+    if (lcd->bus.read != MOS_NULL) {
+        u32 id = 0;
+        const int rc = mos_lcd_read_id(lcd, &id);
+        if (rc != MOS_LCD_OK) {
+            return rc;
+        }
+        if (id == 0 || id == 0xFFFFFFu) {
+            return MOS_LCD_ERR_NO_PANEL; /* floating or shorted bus */
+        }
+        lcd->id = id;
+    }
+
+    int rc = bus_cmd(lcd, MOS_DCS_SLPOUT);
+    if (rc != MOS_LCD_OK) {
+        return rc;
+    }
+    delay(lcd, LCD_SLEEP_MS);
+    const u8 pixfmt = MOS_DCS_PIXFMT_16;
+    if ((rc = send(lcd, MOS_DCS_COLMOD, &pixfmt, 1)) != MOS_LCD_OK ||
+        (rc = send(lcd, MOS_DCS_MADCTL, &lcd->madctl, 1)) != MOS_LCD_OK ||
+        (rc = bus_cmd(lcd, MOS_DCS_NORON)) != MOS_LCD_OK ||
+        (rc = bus_cmd(lcd, MOS_DCS_DISPON)) != MOS_LCD_OK) {
+        return rc;
+    }
+    lcd->ready = 1;
+    return MOS_LCD_OK;
+}
+
+static int set_window(mos_lcd *lcd, int x0, int y0, int x1, int y1)
+{
+    u8 p[4];
+    p[0] = (u8)(x0 >> 8);
+    p[1] = (u8)x0;
+    p[2] = (u8)(x1 >> 8);
+    p[3] = (u8)x1;
+    int rc = send(lcd, MOS_DCS_CASET, p, 4);
+    if (rc != MOS_LCD_OK) {
+        return rc;
+    }
+    p[0] = (u8)(y0 >> 8);
+    p[1] = (u8)y0;
+    p[2] = (u8)(y1 >> 8);
+    p[3] = (u8)y1;
+    return send(lcd, MOS_DCS_RASET, p, 4);
+}
+
+int mos_lcd_flush(mos_lcd *lcd, const mos_fb *fb, int x, int y, int w, int h)
+{
+    if (lcd == MOS_NULL || fb == MOS_NULL || fb->pixels == MOS_NULL) {
+        return MOS_LCD_ERR_ARG;
+    }
+    if (!lcd->ready || lcd->asleep) {
+        return MOS_LCD_ERR_NOT_READY;
+    }
+    /* Clip to the framebuffer and to the panel. */
+    int x0 = x < 0 ? 0 : x;
+    int y0 = y < 0 ? 0 : y;
+    int x1 = x + w;
+    int y1 = y + h;
+    const int max_w = fb->width < lcd->width ? fb->width : lcd->width;
+    const int max_h = fb->height < lcd->height ? fb->height : lcd->height;
+    if (x1 > max_w) {
+        x1 = max_w;
+    }
+    if (y1 > max_h) {
+        y1 = max_h;
+    }
+    if (x0 >= x1 || y0 >= y1) {
+        return MOS_LCD_OK; /* nothing visible */
+    }
+
+    int rc = set_window(lcd, x0, y0, x1 - 1, y1 - 1);
+    if (rc == MOS_LCD_OK) {
+        rc = bus_cmd(lcd, MOS_DCS_RAMWR);
+    }
+    for (int row = y0; rc == MOS_LCD_OK && row < y1; row++) {
+        const u16 *src = fb->pixels + row * fb->width + x0;
+        const int n = x1 - x0;
+        for (int i = 0; i < n; i++) {
+            lcd->line[2 * i] = (u8)(src[i] >> 8); /* panel wants big-endian */
+            lcd->line[2 * i + 1] = (u8)src[i];
+        }
+        rc = bus_data(lcd, lcd->line, (u32)(2 * n));
+    }
+    if (rc == MOS_LCD_OK) {
+        lcd->frames++;
+    }
+    return rc;
+}
+
+int mos_lcd_sleep(mos_lcd *lcd, int sleep)
+{
+    if (lcd == MOS_NULL || !lcd->ready) {
+        return MOS_LCD_ERR_NOT_READY;
+    }
+    const int rc = bus_cmd(lcd, sleep ? MOS_DCS_SLPIN : MOS_DCS_SLPOUT);
+    if (rc != MOS_LCD_OK) {
+        return rc;
+    }
+    delay(lcd, LCD_SLEEP_MS);
+    lcd->asleep = sleep != 0;
+    return MOS_LCD_OK;
+}

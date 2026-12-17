@@ -70,6 +70,7 @@ MCR_SRC="src/mcr/core/mcr_core.c src/mcr/core/mcr_time.c \
 COMMON="src/core/mos_string.c src/core/mos_printf.c src/core/mos_log.c \
         src/core/mos_settings.c \
         src/core/mos_hw.c src/core/mos_cap.c src/board/board_ta1272.c \
+        src/board/ta1272_drivers.c src/drivers/kpd_matrix.c src/drivers/lcd_dcs.c \
         src/ui/fb.c src/ui/font5x7.c src/ui/image.c src/ui/launcher.c src/ui/shell.c \
         src/ui/settings.c src/ui/apps.c \
         src/ui/text.c src/ui/font_data.c src/ui/icon_data.c src/ui/i18n.c \
@@ -130,6 +131,10 @@ $ZIG $CFLAGS -o build/mcrprobe tools/mcr_probe.c \
 # screenshots (build/mrerun game.vxp --ms 8000 --keys 3000:ok --shots 2000).
 $ZIG $CFLAGS -o build/mrerun $COMMON tools/mre_run.c
 
+# End-to-end driver simulation: runs the real LCD + keypad drivers with mock
+# bus backends and renders the OS into a panel GRAM. SIMULATED, not on-device.
+$ZIG $CFLAGS -o build/driver_sim $COMMON tools/driver_sim.c
+
 echo "== ARM payload =="
 ARMFLAGS="$ARM_TARGET -marm -mfloat-abi=soft \
           -ffreestanding -fno-builtin -fno-pic -fno-stack-protector \
@@ -157,4 +162,8 @@ echo "== ui frame =="
 ./build/moshost --image build/games.img --ppm build/frame.ppm >/dev/null
 $PY tools/fb2png.py build/frame.ppm build/frame.png
 
-echo "OK: build/masstelos.dhtb, build/games.img, build/frame.png"
+echo "== driver simulation (mock bus, real drivers) =="
+./build/driver_sim --image build/games.img --keys down,ok --ppm build/driver_sim.ppm
+$PY tools/fb2png.py build/driver_sim.ppm build/driver_sim.png
+
+echo "OK: build/masstelos.dhtb, build/games.img, build/frame.png, build/driver_sim.png"

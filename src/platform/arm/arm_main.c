@@ -1,10 +1,11 @@
 /* MasstelOS ARM platform: what runs on the phone today.
  *
- * Every hardware hook here is a deliberate stub. No peripheral register address
- * in this file is guessed: the UMS9117 UART/SPI/LCD/keypad bases still have to
- * come out of a firmware dump (Phase 3 of the plan). Until then the payload
- * boots, builds its UI in RAM, logs to an in-RAM ring buffer that a debugger can
- * read, and draws nothing on the panel.
+ * The panel and keypad hooks go through the real drivers (src/drivers via
+ * src/board/ta1272_drivers.c), but no bus backend is attached: the UMS9117
+ * SPI and KPD controller register layouts are still UNKNOWN, and no peripheral
+ * register address in this file is guessed. Until a backend exists the payload
+ * boots, builds its UI in RAM, logs to an in-RAM ring buffer that a debugger
+ * can read, and draws nothing on the panel.
  *
  * What this buys us: the launcher and the JVM are exercised on real ARM code
  * with the real memory layout, so the only missing pieces are the drivers.
@@ -17,6 +18,7 @@
 #include "mos_hw.h"
 #include "mos_platform.h"
 #include "mos_string.h"
+#include "mos_ta1272.h"
 
 #define MOS_PANEL_W 240
 #define MOS_PANEL_H 320
@@ -54,7 +56,9 @@ void arm_key_push(int key)
 static int arm_key_poll(void)
 {
     if (g_key_tail == g_key_head) {
-        return MOS_KEY_NONE;
+        /* Matrix keypad driver: returns MOS_KEY_NONE until a KPD backend is
+         * attached (none on the phone yet, see mos_ta1272.h). */
+        return ta1272_key_poll(g_ticks);
     }
     const int key = g_key_queue[g_key_tail];
     g_key_tail = (g_key_tail + 1u) % KEY_QUEUE_LEN;
@@ -73,10 +77,11 @@ static void arm_uart_write(const char *data, unsigned len)
 
 static void arm_panel_present(const u16 *pixels, int width, int height)
 {
-    (void)pixels;
-    (void)width;
-    (void)height;
-    /* TODO(phase-3): SPI panel flush (GC9305 on TA-1278; TA-1272 unknown). */
+    /* GC9305 driver (src/drivers/lcd_dcs.c). A no-op until an SPI backend is
+     * attached: the SPI controller register layout is still UNKNOWN. */
+    mos_fb fb;
+    mos_fb_attach(&fb, (u16 *)pixels, width, height);
+    ta1272_lcd_present(&fb);
 }
 
 static u32 arm_millis(void)
