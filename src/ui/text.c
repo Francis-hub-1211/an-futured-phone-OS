@@ -518,3 +518,11 @@ void mos_icon_draw(const mos_fb *fb, int x, int y, int icon, u16 color)
     }
     mos_fb_mask4(fb, x, y, MOS_ICON_SIZE, MOS_ICON_SIZE, mos_icon_bits[icon], color);
 }
+
+void mos_icon_draw_l(const mos_fb *fb, int x, int y, int icon, u16 color)
+{
+    if (icon < 0 || icon >= MOS_ICON_COUNT) {
+        return;
+    }
+    mos_fb_mask4(fb, x, y, MOS_ICON_SIZE_L, MOS_ICON_SIZE_L, mos_icon_bits_l[icon], color);
+}

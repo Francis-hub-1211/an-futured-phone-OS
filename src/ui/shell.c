@@ -16,8 +16,8 @@
  *   ...  screen body
  *   290  soft keys
  *
- * Screens: HOME (big clock, date, games card), MENU (list of the built-in apps,
- * scrolling), GAMES (the launcher grid), CLOCK (analog face), CALC, CALENDAR,
+ * Screens: HOME (big clock, date, games card), MENU (3x3 grid of icon buttons,
+ * the focused app named in the title), GAMES (the launcher grid), CLOCK (analog face), CALC, CALENDAR,
  * STOPWATCH, CONVERTER and SETTINGS. Navigation is one level at a time: Back
  * returns to the screen that opened the current one, and only the home
  * screen's Back leaves the OS.
@@ -28,14 +28,9 @@
  * Text on screen is Vietnamese; the *_text() helpers the tests call keep their
  * original English format.
  */
-#define ROW_H 38
-#define LIST_TOP (MOS_UI_HEADER_H + 2)
 
 static const char *const k_app_names[MOS_SHELL_APPS] = {
     "Trò chơi", "Máy tính", "Lịch", "Bấm giờ", "Đổi đơn vị", "Đồng hồ", "Cài đặt"};
-static const char *const k_app_subs[MOS_SHELL_APPS] = {
-    "", "Cộng, trừ, nhân, chia", "Xem ngày tháng", "Đo thời gian",
-    "cm, kg, nhiệt độ", "Mặt đồng hồ kim", "Giao diện, hệ thống"};
 static const int k_app_icons[MOS_SHELL_APPS] = {MOS_ICON_GAMES,    MOS_ICON_CALC,  MOS_ICON_CALENDAR,
                                                 MOS_ICON_TIMER,    MOS_ICON_UNITS, MOS_ICON_CLOCK,
                                                 MOS_ICON_SETTINGS};
@@ -224,78 +219,72 @@ static void draw_home(const mos_shell *sh, const mos_fb *fb)
     mos_ui_softkeys(fb, "Menu", "Mở", "Thoát");
 }
 
-/* The menu scrolls instead of paging, like the launcher grid. */
+/* The menu grid scrolls by whole rows; app_top is the first app of the top
+ * visible row, so it is always a multiple of MOS_SHELL_GRID_COLS. */
 static void ensure_app_visible(mos_shell *sh)
 {
-    if (sh->app < sh->app_top) {
-        sh->app_top = sh->app;
-    } else if (sh->app >= sh->app_top + MOS_SHELL_APPS_ROWS) {
-        sh->app_top = sh->app - MOS_SHELL_APPS_ROWS + 1;
+    const int row = sh->app / MOS_SHELL_GRID_COLS;
+    int top_row = sh->app_top / MOS_SHELL_GRID_COLS;
+    if (row < top_row) {
+        top_row = row;
+    } else if (row >= top_row + MOS_SHELL_GRID_ROWS) {
+        top_row = row - MOS_SHELL_GRID_ROWS + 1;
     }
-    if (sh->app_top > MOS_SHELL_APPS - MOS_SHELL_APPS_ROWS) {
-        sh->app_top = MOS_SHELL_APPS - MOS_SHELL_APPS_ROWS;
+    if (top_row < 0) {
+        top_row = 0;
     }
-    if (sh->app_top < 0) {
-        sh->app_top = 0;
-    }
+    sh->app_top = top_row * MOS_SHELL_GRID_COLS;
 }
 
-/* Thin scroll track on the right edge of a list. */
-static void list_scrollbar(const mos_fb *fb, const mos_palette *pal, int top, int visible,
-                           int count, int y, int h)
+/* Grid moves: Left/Right step through the apps in reading order (wrapping),
+ * Up/Down move a row and wrap within the column, like a Nokia S30+ menu. */
+static int grid_down(int app)
 {
-    if (count <= visible) {
-        return;
-    }
-    const int x = fb->width - 5;
-    int th = h * visible / count;
-    if (th < 14) {
-        th = 14;
-    }
-    const int ty = y + (h - th) * top / (count - visible);
-    mos_fb_round(fb, x, y, 3, h, 1, pal->panel_edge, 200);
-    mos_fb_round(fb, x, ty, 3, th, 1, pal->text_dim, 256);
+    const int next = app + MOS_SHELL_GRID_COLS;
+    return next < MOS_SHELL_APPS ? next : app % MOS_SHELL_GRID_COLS;
 }
 
+static int grid_up(int app)
+{
+    const int prev = app - MOS_SHELL_GRID_COLS;
+    if (prev >= 0) {
+        return prev;
+    }
+    int bottom = app % MOS_SHELL_GRID_COLS;
+    while (bottom + MOS_SHELL_GRID_COLS < MOS_SHELL_APPS) {
+        bottom += MOS_SHELL_GRID_COLS;
+    }
+    return bottom;
+}
+
+/* Nothing but the buttons: the focused app's name is the screen title. */
 static void draw_apps(const mos_shell *sh, const mos_fb *fb)
 {
     const mos_palette *pal = pal_of(sh);
-    const mos_font *title_font = sh->cfg.font ? MOS_FONT_L : MOS_FONT_M;
-
     mos_ui_wallpaper(fb);
     mos_ui_status_bar(fb);
-    mos_ui_header(fb, "Menu", MOS_NULL);
+    mos_ui_header(fb, k_app_names[sh->app], MOS_NULL);
 
-    const int last = sh->app_top + MOS_SHELL_APPS_ROWS;
-    for (int i = sh->app_top; i < last && i < MOS_SHELL_APPS; i++) {
-        const int y = LIST_TOP + (i - sh->app_top) * ROW_H;
-        const int selected = i == sh->app;
-        if (selected) {
-            mos_ui_row_focus(fb, 8, y, fb->width - 16, ROW_H - 2);
+    const int cell_w = fb->width / MOS_SHELL_GRID_COLS;
+    const int cell_h = 76;
+    const int top = MOS_UI_HEADER_H + 2;
+    const int tile = 56;
+    for (int k = 0; k < MOS_SHELL_GRID_COLS * MOS_SHELL_GRID_ROWS; k++) {
+        const int i = sh->app_top + k;
+        if (i >= MOS_SHELL_APPS) {
+            break;
         }
-        mos_ui_tile(fb, 16, y + 3, 30, k_app_icons[i], MOS_NULL, k_app_tints[i]);
-
-        char sub[32];
-        mos_snprintf(sub, sizeof(sub), "%s", k_app_subs[i]);
-        if (i == 0) {
-            mos_snprintf(sub, sizeof(sub), "%d trò chơi", sh->games.count);
+        const int cx = (k % MOS_SHELL_GRID_COLS) * cell_w;
+        const int cy = top + (k / MOS_SHELL_GRID_COLS) * cell_h;
+        if (i == sh->app) {
+            mos_fb_round(fb, cx + 4, cy + 2, cell_w - 8, cell_h - 4, 20, pal->sel, 256);
+            mos_fb_round_ring(fb, cx + 4, cy + 2, cell_w - 8, cell_h - 4, 20, 2, pal->sel_edge);
         }
-        const int two_lines = sub[0] != '\0' && title_font == MOS_FONT_M;
-        const int ty = two_lines ? y + 2 : y + (ROW_H - 2 - title_font->height) / 2;
-        mos_text_draw(fb, 56, ty, k_app_names[i], selected ? pal->title : pal->text, title_font);
-        if (two_lines) {
-            mos_text_draw(fb, 56, y + 19, sub, selected ? pal->text_dim : pal->text_faint,
-                          MOS_FONT_S);
-        }
-        if (selected) {
-            mos_icon_draw(fb, fb->width - 40, y + (ROW_H - 2 - MOS_ICON_SIZE) / 2,
-                          MOS_ICON_CHEVRON, pal->text_dim);
-        }
+        mos_ui_tile(fb, cx + (cell_w - tile) / 2, cy + (cell_h - tile) / 2, tile, k_app_icons[i],
+                    MOS_NULL, k_app_tints[i]);
     }
-    list_scrollbar(fb, pal, sh->app_top, MOS_SHELL_APPS_ROWS, MOS_SHELL_APPS, LIST_TOP + 2,
-                   MOS_SHELL_APPS_ROWS * ROW_H - 6);
 
-    mos_ui_softkeys(fb, MOS_NULL, "Mở", "Quay lại");
+    mos_ui_softkeys(fb, "Chọn", MOS_NULL, "Quay lại");
 }
 
 static void draw_clock(const mos_shell *sh, const mos_fb *fb)
@@ -723,11 +712,23 @@ int mos_shell_handle(mos_shell *sh, int key)
 
     case MOS_SCREEN_APPS:
         if (key == MOS_KEY_UP) {
-            sh->app = wrap(sh->app - 1, MOS_SHELL_APPS);
+            sh->app = grid_up(sh->app);
             ensure_app_visible(sh);
         } else if (key == MOS_KEY_DOWN) {
+            sh->app = grid_down(sh->app);
+            ensure_app_visible(sh);
+        } else if (key == MOS_KEY_LEFT) {
+            sh->app = wrap(sh->app - 1, MOS_SHELL_APPS);
+            ensure_app_visible(sh);
+        } else if (key == MOS_KEY_RIGHT) {
             sh->app = wrap(sh->app + 1, MOS_SHELL_APPS);
             ensure_app_visible(sh);
+        } else if (key >= MOS_KEY_1 && key <= MOS_KEY_9) {
+            /* Number keys pick the button at that place on screen. */
+            const int index = sh->app_top + (key - MOS_KEY_1);
+            if (index < MOS_SHELL_APPS) {
+                sh->app = index;
+            }
         } else if (key == MOS_KEY_BACK || key == MOS_KEY_SOFT_RIGHT) {
             sh->screen = MOS_SCREEN_HOME;
         } else if (key == MOS_KEY_OK || key == MOS_KEY_SOFT_LEFT) {

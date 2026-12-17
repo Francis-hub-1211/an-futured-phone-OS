@@ -121,10 +121,14 @@ enum {
     MOS_ICON_COUNT = 15
 };
 #define MOS_ICON_SIZE 20
+#define MOS_ICON_SIZE_L 32
 /* END ICONS */
 
 extern const u8 mos_icon_bits[MOS_ICON_COUNT][MOS_ICON_SIZE * MOS_ICON_SIZE / 2];
+extern const u8 mos_icon_bits_l[MOS_ICON_COUNT][MOS_ICON_SIZE_L * MOS_ICON_SIZE_L / 2];
 
 void mos_icon_draw(const mos_fb *fb, int x, int y, int icon, u16 color);
+/* The same icon at MOS_ICON_SIZE_L, for big buttons. */
+void mos_icon_draw_l(const mos_fb *fb, int x, int y, int icon, u16 color);
 
 #endif /* MOS_TEXT_H */

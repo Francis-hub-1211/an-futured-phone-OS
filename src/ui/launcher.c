@@ -329,8 +329,13 @@ void mos_ui_tile(const mos_fb *fb, int x, int y, int size, int icon, const char 
     const u16 bottom = mos_mix565(tint, MOS_COL_STATUS, 60);
     mos_fb_round_grad(fb, x, y, size, size, r, top, bottom);
     if (icon >= 0) {
-        mos_icon_draw(fb, x + (size - MOS_ICON_SIZE) / 2, y + (size - MOS_ICON_SIZE) / 2, icon,
-                      MOS_COL_TITLE);
+        if (size >= 52) {
+            mos_icon_draw_l(fb, x + (size - MOS_ICON_SIZE_L) / 2, y + (size - MOS_ICON_SIZE_L) / 2,
+                            icon, MOS_COL_TITLE);
+        } else {
+            mos_icon_draw(fb, x + (size - MOS_ICON_SIZE) / 2, y + (size - MOS_ICON_SIZE) / 2, icon,
+                          MOS_COL_TITLE);
+        }
         return;
     }
     char glyph[8];

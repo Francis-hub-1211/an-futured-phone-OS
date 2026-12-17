@@ -793,7 +793,7 @@ static void test_shell(void)
     CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
     CHECK_EQ(sh.app, 0);
     for (int i = 0; i < 5; i++) {
-        mos_shell_handle(&sh, MOS_KEY_DOWN);
+        mos_shell_handle(&sh, MOS_KEY_RIGHT);
     }
     CHECK_EQ(sh.app, 5); /* Clock */
     CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_OK), MOS_UI_NONE);
@@ -804,7 +804,7 @@ static void test_shell(void)
 
     /* Settings is its own app: group list -> items -> value change, and the
      * shell reads the same mos_settings the app writes. */
-    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_DOWN), MOS_UI_NONE);
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_RIGHT), MOS_UI_NONE);
     CHECK_EQ(sh.app, 6); /* Settings */
     CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_OK), MOS_UI_NONE);
     CHECK_EQ(sh.screen, MOS_SCREEN_SETTINGS);
@@ -965,7 +965,7 @@ static void test_apps(void)
     mos_shell sh;
     mos_shell_init(&sh);
     mos_shell_handle(&sh, MOS_KEY_OK); /* menu */
-    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_DOWN), MOS_UI_NONE);
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_RIGHT), MOS_UI_NONE);
     CHECK_EQ(sh.app, 1);
     CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_OK), MOS_UI_NONE);
     CHECK_EQ(sh.screen, MOS_SCREEN_CALC);
@@ -977,7 +977,7 @@ static void test_apps(void)
     CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_BACK), MOS_UI_NONE);
     CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
 
-    mos_shell_handle(&sh, MOS_KEY_DOWN); /* Calendar */
+    mos_shell_handle(&sh, MOS_KEY_RIGHT); /* Calendar */
     CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_OK), MOS_UI_NONE);
     CHECK_EQ(sh.screen, MOS_SCREEN_CALENDAR);
     const int day_before = sh.cal.day;
@@ -989,7 +989,7 @@ static void test_apps(void)
     CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_BACK), MOS_UI_NONE);
     CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
 
-    mos_shell_handle(&sh, MOS_KEY_DOWN); /* Timer */
+    mos_shell_handle(&sh, MOS_KEY_RIGHT); /* Timer */
     CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_OK), MOS_UI_NONE);
     CHECK_EQ(sh.screen, MOS_SCREEN_STOPWATCH);
     CHECK_EQ(sh.stopwatch.running, 0);
@@ -999,7 +999,7 @@ static void test_apps(void)
     CHECK_EQ(sh.stopwatch.running, 0);
     CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_BACK), MOS_UI_NONE);
 
-    mos_shell_handle(&sh, MOS_KEY_DOWN); /* Units */
+    mos_shell_handle(&sh, MOS_KEY_RIGHT); /* Units */
     CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_OK), MOS_UI_NONE);
     CHECK_EQ(sh.screen, MOS_SCREEN_CONVERTER);
     mos_shell_handle(&sh, MOS_KEY_4);
@@ -1008,17 +1008,43 @@ static void test_apps(void)
     mos_shell_handle(&sh, MOS_KEY_SOFT_RIGHT);
     CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
 
-    /* The menu scrolls: Up from the first row wraps to the last and moves
-     * the visible window with it. */
+    /* The menu is a 3x3 grid of buttons (Nokia S30+ style): Up/Down move a
+     * row and wrap inside the column, Left/Right step in reading order, and
+     * the seven apps fit on one screen so it never scrolls. */
     mos_shell_handle(&sh, MOS_KEY_BACK); /* home */
     mos_shell_handle(&sh, MOS_KEY_OK);   /* menu */
     CHECK_EQ(sh.app, 0);
     mos_shell_handle(&sh, MOS_KEY_UP);
-    CHECK_EQ(sh.app, 6);
-    CHECK_EQ(sh.app_top, 1);
-    mos_shell_handle(&sh, MOS_KEY_DOWN);
-    CHECK_EQ(sh.app, 0);
+    CHECK_EQ(sh.app, 6); /* bottom of column 0 */
     CHECK_EQ(sh.app_top, 0);
+    mos_shell_handle(&sh, MOS_KEY_DOWN);
+    CHECK_EQ(sh.app, 0); /* wraps to the top of the column */
+    CHECK_EQ(sh.app_top, 0);
+    mos_shell_handle(&sh, MOS_KEY_DOWN);
+    CHECK_EQ(sh.app, 3);
+    mos_shell_handle(&sh, MOS_KEY_RIGHT);
+    CHECK_EQ(sh.app, 4);
+    mos_shell_handle(&sh, MOS_KEY_DOWN);
+    CHECK_EQ(sh.app, 1); /* column 1 has no third row */
+    mos_shell_handle(&sh, MOS_KEY_UP);
+    CHECK_EQ(sh.app, 4);
+    mos_shell_handle(&sh, MOS_KEY_UP);
+    CHECK_EQ(sh.app, 1);
+    mos_shell_handle(&sh, MOS_KEY_UP);
+    CHECK_EQ(sh.app, 4); /* bottom of column 1 */
+    mos_shell_handle(&sh, MOS_KEY_RIGHT);
+    mos_shell_handle(&sh, MOS_KEY_RIGHT);
+    mos_shell_handle(&sh, MOS_KEY_RIGHT);
+    CHECK_EQ(sh.app, 0); /* Right wraps from the last app to the first */
+    mos_shell_handle(&sh, MOS_KEY_LEFT);
+    CHECK_EQ(sh.app, 6);
+    mos_shell_handle(&sh, MOS_KEY_3);
+    CHECK_EQ(sh.app, 2); /* number keys pick the button at that place */
+    CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
+    mos_shell_handle(&sh, MOS_KEY_9);
+    CHECK_EQ(sh.app, 2); /* no ninth button: nothing changes */
+    mos_shell_handle(&sh, MOS_KEY_1);
+    CHECK_EQ(sh.app, 0);
 
     /* Every app screen draws without touching out-of-range pixels. */
     mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);

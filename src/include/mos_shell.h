@@ -36,16 +36,18 @@ enum {
     MOS_SCREEN_CONVERTER
 };
 
-/* Rows of the menu and of the settings list. The menu scrolls when it has more
- * entries than fit on one screen. */
+/* Apps in the menu. */
 #define MOS_SHELL_APPS 7
-#define MOS_SHELL_APPS_ROWS 6
+/* The menu is a grid of icon buttons, Nokia S30+ style: 3 columns, 3 rows
+ * visible; it scrolls by whole rows when there are more apps than cells. */
+#define MOS_SHELL_GRID_COLS 3
+#define MOS_SHELL_GRID_ROWS 3
 
 typedef struct {
     mos_launcher games;
     int screen;
-    /* Focused row of the menu and of the settings list, and the first menu row
-     * on screen (the menu scrolls). */
+    /* Focused app in the menu grid, and the first app of its top visible row
+     * (the grid scrolls by rows when it has more apps than cells). */
     int app;
     int app_top;
     /* State of the built-in apps. */
