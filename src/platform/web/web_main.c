@@ -162,9 +162,15 @@ static char g_status[128];
  * With the limit on, a game gets what the phone could give it, so a game that
  * is smooth in the browser but too heavy for the phone shows it here:
  *
- *   RAM    2 MiB per app - the project's own budget for a 64 MB phone
- *          (docs/mcr/MCR_MEMORY_BUDGET.md, "RAM/app"). An app that does not
- *          fit fails to open or sees vm_malloc fail, as it would on the phone.
+ *   RAM    5 MiB per app, chosen by the author (2026-12-17). The phone has
+ *          64 MB LPDDR2 (CONFIRMED: firmware config "64MB", public specs). The
+ *          OS runs as a RAM payload loaded through FDL, without the stock
+ *          kernel or modem stack, and the payload window in src/boot/link.ld is
+ *          32 MiB, so 5 MiB for one game is well inside it (INFERRED; fpdoom
+ *          runs Doom, ~4 MB, the same way on UMS9117). Free RAM after the
+ *          bootloader is still UNMEASURED. docs/mcr/MCR_MEMORY_BUDGET.md keeps
+ *          its more cautious 2 MiB profile. An app that does not fit fails to
+ *          open or sees vm_malloc fail, as it would on the phone.
  *   CPU    the T117 is one Cortex-A7 at 1 GHz (CONFIRMED by public spec
  *          tables). On the phone our MCR interprets the game's ARM code, so the
  *          work of a callback is charged as phone time:
@@ -181,7 +187,7 @@ static char g_status[128];
  *
  * Nothing here is measured on the phone; the numbers are a test fixture for
  * "would this run", not a promise. Change them in one place. */
-#define LIM_BACKING_BYTES (2u * 1024u * 1024u)
+#define LIM_BACKING_BYTES (5u * 1024u * 1024u)
 #define LIM_NS_PER_INSN   40u
 #define LIM_NS_PER_PIXEL  4u
 #define LIM_NS_PER_CALL   300u
@@ -508,7 +514,7 @@ WEB_EXPORT("web_vxp_start") int web_vxp_start(u32 size, int year, int mon, int d
         st = mre_runtime_open(&g_mre, g_vxp_file, size, g_mre_backing, g_backing_used);
     }
     if (st != MCR_OK) {
-        set_status(g_limit ? "too big for a Nokia 215 (2 MiB per app): " : "cannot open: ",
+        set_status(g_limit ? "too big for the 5 MiB game limit: " : "cannot open: ",
                    mre_runtime_reason(&g_mre));
         return (int)st;
     }
