@@ -137,6 +137,22 @@ extern const mre_row mre_rows_gfx[];
 extern const u16 mre_rows_gfx_count;
 extern const mre_row mre_rows_sys[];
 extern const u16 mre_rows_sys_count;
+/* mre_api_dev.c: phone services the OS lacks, answered per the SDK headers. */
+u32 mre_h_get_filename(mre_runtime *rt, const u32 *a);
+u32 mre_h_layer_count(mre_runtime *rt, const u32 *a);
+u32 mre_h_selector_run(mre_runtime *rt, const u32 *a);
+u32 mre_h_input_text(mre_runtime *rt, const u32 *a);
+u32 mre_h_editor_title(mre_runtime *rt, const u32 *a);
+u32 mre_h_sim_count(mre_runtime *rt, const u32 *a);
+u32 mre_h_sms_box_size(mre_runtime *rt, const u32 *a);
+u32 mre_h_pmng_set_bg(mre_runtime *rt, const u32 *a);
+u32 mre_h_pmng_property(mre_runtime *rt, const u32 *a);
+u32 mre_h_start_app(mre_runtime *rt, const u32 *a);
+u32 mre_h_browser(mre_runtime *rt, const u32 *a);
+u32 mre_h_cam_create(mre_runtime *rt, const u32 *a);
+u32 mre_h_cam_other(mre_runtime *rt, const u32 *a);
+u32 mre_h_editor_create(mre_runtime *rt, const u32 *a);
+u32 mre_h_editor_void(mre_runtime *rt, const u32 *a);
 /* mre_fmt.c: vm_sprintf / vm_vsprintf / vm_mul_lang_* handlers. */
 u32 mre_h_sprintf(mre_runtime *rt, const u32 *a);
 u32 mre_h_vsprintf(mre_runtime *rt, const u32 *a);

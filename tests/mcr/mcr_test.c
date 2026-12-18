@@ -2011,6 +2011,48 @@ static void test_mre_fmt(void)
         }
     }
 
+    /* vm_get_filename: UCS-2 part after the last '\\' or '/' */
+    {
+        static const char *paths[][2] = {{"e:\\mre\\game.vxp", "game.vxp"},
+                                         {"c:/a/b/notes.txt", "notes.txt"},
+                                         {"plain.vxp", "plain.vxp"},
+                                         {"dir\\", ""}};
+        for (u32 k = 0; k < 4; k++) {
+            u8 wide[64];
+            char back[32];
+            u32 n = (u32)strlen(paths[k][0]), i;
+            u32 a[5] = {strb + 0, outb, 0, 0, 0};
+            const u32 src = vab; /* reuse: 64 bytes */
+            memset(wide, 0, sizeof(wide));
+            for (i = 0; i < n; i++) {
+                wide[i * 2] = (u8)paths[k][0][i];
+            }
+            mcr_arm_write_bytes(&rt.cpu, src, wide, (n + 1u) * 2u);
+            a[0] = src;
+            mre_h_get_filename(&rt, a);
+            memset(back, 0, sizeof(back));
+            for (i = 0; i < sizeof(back) - 1; i++) {
+                u8 ch[2];
+                mcr_arm_read_bytes(&rt.cpu, outb + i * 2u, ch, 2);
+                if (ch[0] == 0 && ch[1] == 0) {
+                    break;
+                }
+                back[i] = (char)ch[0];
+            }
+            CHECK(strcmp(back, paths[k][1]) == 0);
+        }
+    }
+    /* vm_graphic_get_layer_count follows the layer table */
+    {
+        u32 a[5] = {0, 0, 0, 0, 0};
+        const u32 before = mre_h_layer_count(&rt, a);
+        const s32 h = mre_gfx_create_layer(&rt, 0, 0, 16, 16, -1, 0u, 0u);
+        CHECK(h >= 0);
+        CHECK_EQ(mre_h_layer_count(&rt, a), before + 1u);
+        mre_gfx_delete_layer(&rt, h);
+        CHECK_EQ(mre_h_layer_count(&rt, a), before);
+    }
+
     /* language: ENG by default, 1..3 accepted, others refused */
     {
         u32 a[5] = {0, 0, 0, 0, 0};

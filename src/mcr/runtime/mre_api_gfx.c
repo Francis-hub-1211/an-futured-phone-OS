@@ -527,6 +527,7 @@ const mre_row mre_rows_gfx[] = {
     MRE_ROW("vm_graphic_create_layer_ex", G, C, h_create_layer_ex, "vmgraph.h: (x, y, w, h, trans, mode, buf); VM_BUF uses buf, VM_CREATE_CANVAS makes a canvas"),
     MRE_ROW("vm_graphic_delete_layer", G, C, h_delete_layer, "vmgraph.h: frees the layer; 0 / -1"),
     MRE_ROW("vm_graphic_active_layer", G, C, h_active_layer, "vmgraph.h: VM_GDI_SUCCEED 0 / FAILED -1; target of setpixel/drawtext"),
+    MRE_ROW("vm_graphic_get_layer_count", G, C, mre_h_layer_count, "vmgraph.h: layers in use"),
     MRE_ROW("vm_graphic_get_layer_buffer", G, C, h_get_layer_buffer, "vmgraph.h: guest pointer to the layer's RGB565 pixels"),
     MRE_ROW("vm_graphic_flush_layer", G, C, h_flush_layer, "vmgraph.h: (VMINT* handles, count); composites in order, skipping each layer's trans colour"),
     MRE_ROW("vm_graphic_clear_layer_bg", G, C, h_clear_layer_bg, "vmgraph.h: fills the layer with its transparent colour (black if none)"),

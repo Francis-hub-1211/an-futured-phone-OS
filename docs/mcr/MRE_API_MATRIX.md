@@ -10,7 +10,7 @@ Header tham chiếu: `gtrxAC/mre-makefile/sdk/include` (chỉ đọc chữ ký, 
 
 Import không có trong bảng: trả 0 và được đếm là *unanswered*.
 
-Tổng: 184 hàm.
+Tổng: 212 hàm.
 
 | Import | Nhóm | Bằng chứng | Ghi chú |
 |---|---|---|---|
@@ -26,6 +26,7 @@ Tổng: 184 hàm.
 | `vm_graphic_create_layer_ex` | graphics | CONFIRMED | vmgraph.h: (x, y, w, h, trans, mode, buf); VM_BUF uses buf, VM_CREATE_CANVAS makes a canvas |
 | `vm_graphic_delete_layer` | graphics | CONFIRMED | vmgraph.h: frees the layer; 0 / -1 |
 | `vm_graphic_active_layer` | graphics | CONFIRMED | vmgraph.h: VM_GDI_SUCCEED 0 / FAILED -1; target of setpixel/drawtext |
+| `vm_graphic_get_layer_count` | graphics | CONFIRMED | vmgraph.h: layers in use |
 | `vm_graphic_get_layer_buffer` | graphics | CONFIRMED | vmgraph.h: guest pointer to the layer's RGB565 pixels |
 | `vm_graphic_flush_layer` | graphics | CONFIRMED | vmgraph.h: (VMINT* handles, count); composites in order, skipping each layer's trans colour |
 | `vm_graphic_clear_layer_bg` | graphics | CONFIRMED | vmgraph.h: fills the layer with its transparent colour (black if none) |
@@ -176,6 +177,33 @@ Tổng: 184 hàm.
 | `vm_find_first_ext` | file | CONFIRMED | vmio.h: (pattern, vm_fileinfo_ext*) |
 | `vm_find_next_ext` | file | CONFIRMED | vmio.h |
 | `vm_find_close_ext` | file | CONFIRMED | vmio.h |
+| `vm_get_filename` | system | CONFIRMED | vmstdlib.h: (path, out) UCS-2, part after the last \ or / |
+| `vm_selector_run` | file | CONFIRMED | vmio.h: no system file selector yet: VM_SELECTOR_ERR_NOT_SUPPORT (-2) |
+| `vm_input_text` | system | CONFIRMED | vmio.h: no editor screen yet: <0 (failed to open) |
+| `vm_input_text2` | system | CONFIRMED | vmio.h: no editor screen yet: <0 |
+| `vm_input_text3` | system | CONFIRMED | vmio.h: no editor screen yet: <0 |
+| `vm_input_set_editor_title` | system | CONFIRMED | vmio.h: FALSE, no editor screen |
+| `vm_sim_card_count` | system | CONFIRMED | vmsim.h: VM_SIM_NO (0), no SIM stack |
+| `vm_sms_get_box_size` | system | CONFIRMED | vmsms.h: 0 messages, no SMS store |
+| `vm_pmng_set_bg` | system | CONFIRMED | vmpromng.h: one foreground app: VM_PMNG_NO_OP_IN_STATUS (-2) |
+| `vm_pmng_get_process_property` | system | CONFIRMED | vmpromng.h: VM_PMNG_PROCESS_NO_EXISTS (-1) |
+| `vm_start_app` | system | CONFIRMED | vmpromng.h: void; a second app is not started |
+| `vm_start_native_browser` | system | CONFIRMED | vmio.h: -2 not supported, no browser |
+| `vm_create_camera_instance` | system | CONFIRMED | vmcamera.h: no camera: VM_CAM_ERR_UNSUPPORT_OPERATION (-5) |
+| `vm_camera_register_notify` | system | CONFIRMED | vmcamera.h: VM_CAM_ERR_INVALID_CAM_HANDLE (-4) |
+| `vm_camera_get_support_preview_size` | system | CONFIRMED | vmcamera.h: -4, no handle |
+| `vm_camera_set_preview_size` | system | CONFIRMED | vmcamera.h: -4, no handle |
+| `vm_camera_preview_start` | system | CONFIRMED | vmcamera.h: -4, no handle |
+| `vm_camera_preview_stop` | system | CONFIRMED | vmcamera.h: -4, no handle |
+| `vm_release_camera_instance` | system | CONFIRMED | vmcamera.h: -4, no handle |
+| `vm_editor_create` | system | CONFIRMED | vmeditor.h: NULL, no native editor yet |
+| `vm_editor_activate` | system | CONFIRMED | vmeditor.h: void, NULL handle |
+| `vm_editor_set_IME` | system | CONFIRMED | vmeditor.h: void, NULL handle |
+| `vm_editor_set_margin` | system | CONFIRMED | vmeditor.h: void, NULL handle |
+| `vm_editor_set_softkey` | system | CONFIRMED | vmeditor.h: void, NULL handle |
+| `vm_editor_set_bg_border_style` | system | CONFIRMED | vmeditor.h: void, NULL handle |
+| `vm_editor_set_multiline_text_font` | system | CONFIRMED | vmeditor.h: void, NULL handle |
+| `vm_editor_get_softkey_height` | system | CONFIRMED | vmeditor.h: 0, no editor soft-key bar |
 | `vm_sprintf` | system | CONFIRMED | vmstdlib.h: (buf, fmt, ...) integer printf, %f from IEEE bits |
 | `vm_vsprintf` | system | CONFIRMED | vmstdlib.h: (buf, fmt, va_list) AAPCS va_list = arg pointer |
 | `vm_mul_lang_set_lang` | system | CONFIRMED | vmmullang.h: 1..3 accepted (ENG/CHS/CHT), else 0 |
