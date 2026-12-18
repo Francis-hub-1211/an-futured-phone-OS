@@ -1692,6 +1692,38 @@ static void test_fb_ops_cache(void)
     mos_ui_set_palette(mos_settings_palette(0)); /* restore for later tests */
 }
 
+/* Clock scene cache: the static dial is cached, dynamic hands redrawn (shell.c). */
+static void test_clock_scene_cache(void)
+{
+    mos_fb fb;
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+    mos_shell sh;
+    mos_shell_init(&sh);
+    mos_shell_set_time(&sh, 2026, 12, 18, 10, 8, 30);
+    sh.screen = MOS_SCREEN_CLOCK;
+
+    static u16 a[FB_W * FB_H];
+    mos_shell_draw(&sh, &fb);            /* renders + caches the dial */
+    memcpy(a, g_fb_pixels, sizeof(a));
+    mos_fb_clear(&fb, 0x4444);
+    mos_shell_draw(&sh, &fb);            /* dial served from cache */
+    CHECK_EQ(memcmp(a, g_fb_pixels, sizeof(a)), 0); /* same time+theme -> identical */
+
+    /* A different time moves the hands but keeps the cached dial: the frame
+     * differs, and it is a correct clock (not a leftover from the cache). */
+    mos_shell_set_time(&sh, 2026, 12, 18, 10, 8, 45);
+    mos_shell_draw(&sh, &fb);
+    CHECK(memcmp(a, g_fb_pixels, sizeof(a)) != 0);
+
+    /* Changing the theme invalidates the cached dial (different colours). */
+    mos_shell_set_time(&sh, 2026, 12, 18, 10, 8, 30);
+    mos_shell_draw(&sh, &fb);
+    memcpy(a, g_fb_pixels, sizeof(a));
+    sh.cfg.theme = 3; /* MONO */
+    mos_shell_draw(&sh, &fb);
+    CHECK(memcmp(a, g_fb_pixels, sizeof(a)) != 0);
+}
+
 static void test_hw_detect(void)
 {
     /* The display needs a flush hook before it may ever be AVAILABLE. */
@@ -2296,6 +2328,7 @@ int main(void)
     test_lcd_driver();
     test_shell_anim();
     test_fb_ops_cache();
+    test_clock_scene_cache();
 
     printf("%d checks, %d failure(s)\n", g_checks, g_failures);
     if (g_halted) {

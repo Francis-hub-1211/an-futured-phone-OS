@@ -126,6 +126,48 @@ static const mos_palette *pal_of(const mos_shell *sh)
     return mos_settings_palette(sh->cfg.theme);
 }
 
+/* Scene cache: the static layer of a screen that redraws continuously (the
+ * clock face and the stopwatch ring are drawn ~every frame, but their dial,
+ * ticks and labels never change). It is rendered once, keyed by what affects
+ * it, then memcpy'd on later frames; the caller draws only the moving parts
+ * (hands, elapsed arc, time text) over it. Separate from the wallpaper cache,
+ * which this layer already contains. 150 KB in .bss. */
+#define SCENE_CAP (240 * 320)
+static u16 g_scene[SCENE_CAP];
+static u32 g_scene_key;
+static int g_scene_valid;
+
+/* Try to serve fb from the cache. Returns 1 on a hit (fb filled), 0 on a miss
+ * (the caller renders the static layer, then calls scene_save with the same
+ * key). key must be nonzero and encode everything the static layer depends on. */
+static int scene_load(const mos_fb *fb, u32 key)
+{
+    const int n = fb->width * fb->height;
+    if (!g_scene_valid || g_scene_key != key || n > SCENE_CAP) {
+        return 0;
+    }
+    mos_memcpy(fb->pixels, g_scene, (u32)n * 2u);
+    return 1;
+}
+
+static void scene_save(const mos_fb *fb, u32 key)
+{
+    const int n = fb->width * fb->height;
+    if (n > SCENE_CAP) {
+        return;
+    }
+    mos_memcpy(g_scene, fb->pixels, (u32)n * 2u);
+    g_scene_key = key;
+    g_scene_valid = 1;
+}
+
+/* Key for a screen's static layer: screen id, theme and wallpaper style, which
+ * are the only things that change the dial/ticks/labels. */
+static u32 scene_key(int screen, const mos_shell *sh)
+{
+    return (u32)(screen + 1) | ((u32)sh->cfg.theme << 8) | ((u32)sh->cfg.wallpaper << 16);
+}
+
 /* Clock split for display: the big "18:57" and a small tail (":20", "SA"). */
 static void clock_parts(const mos_shell *sh, char *big, int big_cap, char *tail, int tail_cap)
 {
@@ -290,33 +332,40 @@ static void draw_apps(const mos_shell *sh, const mos_fb *fb)
 static void draw_clock(const mos_shell *sh, const mos_fb *fb)
 {
     const mos_palette *pal = pal_of(sh);
-    mos_ui_wallpaper(fb);
-    mos_ui_status_bar(fb);
-    mos_ui_header(fb, "Đồng hồ", MOS_NULL);
-
     const int cx = fb->width / 2;
     const int cy = 150;
     const int r = 80;
-    mos_fb_disc(fb, cx, cy, r, pal->panel, 200);
-    mos_fb_round_ring(fb, cx - r, cy - r, 2 * r + 1, 2 * r + 1, r, 1, pal->panel_edge);
 
-    for (int i = 0; i < 60; i++) {
-        const int sx = sin60(i), cs = cos60(i);
-        if (i % 5 == 0) {
-            mos_fb_line(fb, cx + sx * (r - 8) / 1024, cy - cs * (r - 8) / 1024,
-                        cx + sx * (r - 15) / 1024, cy - cs * (r - 15) / 1024, 2, pal->text_dim);
-        } else {
-            mos_fb_blend(fb, cx + sx * (r - 9) / 1024, cy - cs * (r - 9) / 1024, 1, 1,
-                         pal->text_faint, 256);
+    /* The dial, ticks, numbers, header and soft keys never move: cache them. */
+    if (!scene_load(fb, scene_key(MOS_SCREEN_CLOCK, sh))) {
+        mos_ui_wallpaper(fb);
+        mos_ui_header(fb, "Đồng hồ", MOS_NULL);
+        mos_fb_disc(fb, cx, cy, r, pal->panel, 200);
+        mos_fb_round_ring(fb, cx - r, cy - r, 2 * r + 1, 2 * r + 1, r, 1, pal->panel_edge);
+        for (int i = 0; i < 60; i++) {
+            const int sx = sin60(i), cs = cos60(i);
+            if (i % 5 == 0) {
+                mos_fb_line(fb, cx + sx * (r - 8) / 1024, cy - cs * (r - 8) / 1024,
+                            cx + sx * (r - 15) / 1024, cy - cs * (r - 15) / 1024, 2, pal->text_dim);
+            } else {
+                mos_fb_blend(fb, cx + sx * (r - 9) / 1024, cy - cs * (r - 9) / 1024, 1, 1,
+                             pal->text_faint, 256);
+            }
         }
+        static const char *const numbers[4] = {"12", "3", "6", "9"};
+        for (int q = 0; q < 4; q++) {
+            const int i = q * 15;
+            const int nx = cx + sin60(i) * (r - 28) / 1024;
+            const int ny = cy - cos60(i) * (r - 28) / 1024;
+            mos_text_center(fb, nx, ny - mos_font_s.height / 2, numbers[q], pal->text_dim,
+                            MOS_FONT_S);
+        }
+        mos_ui_softkeys(fb, MOS_NULL, MOS_NULL, "Quay lại");
+        scene_save(fb, scene_key(MOS_SCREEN_CLOCK, sh));
     }
-    static const char *const numbers[4] = {"12", "3", "6", "9"};
-    for (int q = 0; q < 4; q++) {
-        const int i = q * 15;
-        const int nx = cx + sin60(i) * (r - 28) / 1024;
-        const int ny = cy - cos60(i) * (r - 28) / 1024;
-        mos_text_center(fb, nx, ny - mos_font_s.height / 2, numbers[q], pal->text_dim, MOS_FONT_S);
-    }
+    /* Moving parts, over the cached dial. The status bar clock updates each
+     * minute, so it is drawn fresh too. */
+    mos_ui_status_bar(fb);
 
     const int h = sh->time_valid ? wrap(sh->hour, 24) : 10;
     const int m = sh->time_valid ? wrap(sh->minute, 60) : 10;
