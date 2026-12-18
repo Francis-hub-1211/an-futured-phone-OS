@@ -303,30 +303,44 @@ static int grid_up(int app)
 static void draw_apps(const mos_shell *sh, const mos_fb *fb)
 {
     const mos_palette *pal = pal_of(sh);
-    mos_ui_wallpaper(fb);
-    mos_ui_status_bar(fb);
-    mos_ui_header(fb, k_app_names[sh->app], MOS_NULL);
-
     const int cell_w = fb->width / MOS_SHELL_GRID_COLS;
     const int cell_h = 76;
     const int top = MOS_UI_HEADER_H + 2;
     const int tile = 56;
-    for (int k = 0; k < MOS_SHELL_GRID_COLS * MOS_SHELL_GRID_ROWS; k++) {
-        const int i = sh->app_top + k;
-        if (i >= MOS_SHELL_APPS) {
-            break;
+
+    /* The grid of tiles never changes while navigating (only the selection
+     * highlight and the title move), so cache the unselected tiles + wallpaper
+     * + soft keys. Keyed by theme, style and the first visible row. */
+    const u32 key = scene_key(MOS_SCREEN_APPS, sh) | ((u32)sh->app_top << 24);
+    if (!scene_load(fb, key)) {
+        mos_ui_wallpaper(fb);
+        for (int k = 0; k < MOS_SHELL_GRID_COLS * MOS_SHELL_GRID_ROWS; k++) {
+            const int i = sh->app_top + k;
+            if (i >= MOS_SHELL_APPS) {
+                break;
+            }
+            const int cx = (k % MOS_SHELL_GRID_COLS) * cell_w;
+            const int cy = top + (k / MOS_SHELL_GRID_COLS) * cell_h;
+            mos_ui_tile(fb, cx + (cell_w - tile) / 2, cy + (cell_h - tile) / 2, tile,
+                        k_app_icons[i], MOS_NULL, k_app_tints[i]);
         }
+        mos_ui_softkeys(fb, "Chọn", MOS_NULL, "Quay lại");
+        scene_save(fb, key);
+    }
+    /* Dynamic over the cached grid: status bar, the focused app's name as the
+     * title, and the selection highlight with the focused tile redrawn on top
+     * (so the highlight sits behind it, exactly as a full redraw would). */
+    mos_ui_status_bar(fb);
+    mos_ui_header(fb, k_app_names[sh->app], MOS_NULL);
+    const int k = sh->app - sh->app_top;
+    if (sh->app < MOS_SHELL_APPS && k >= 0 && k < MOS_SHELL_GRID_COLS * MOS_SHELL_GRID_ROWS) {
         const int cx = (k % MOS_SHELL_GRID_COLS) * cell_w;
         const int cy = top + (k / MOS_SHELL_GRID_COLS) * cell_h;
-        if (i == sh->app) {
-            mos_fb_round(fb, cx + 4, cy + 2, cell_w - 8, cell_h - 4, 20, pal->sel, 256);
-            mos_fb_round_ring(fb, cx + 4, cy + 2, cell_w - 8, cell_h - 4, 20, 2, pal->sel_edge);
-        }
-        mos_ui_tile(fb, cx + (cell_w - tile) / 2, cy + (cell_h - tile) / 2, tile, k_app_icons[i],
-                    MOS_NULL, k_app_tints[i]);
+        mos_fb_round(fb, cx + 4, cy + 2, cell_w - 8, cell_h - 4, 20, pal->sel, 256);
+        mos_fb_round_ring(fb, cx + 4, cy + 2, cell_w - 8, cell_h - 4, 20, 2, pal->sel_edge);
+        mos_ui_tile(fb, cx + (cell_w - tile) / 2, cy + (cell_h - tile) / 2, tile,
+                    k_app_icons[sh->app], MOS_NULL, k_app_tints[sh->app]);
     }
-
-    mos_ui_softkeys(fb, "Chọn", MOS_NULL, "Quay lại");
 }
 
 static void draw_clock(const mos_shell *sh, const mos_fb *fb)

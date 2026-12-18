@@ -1724,6 +1724,36 @@ static void test_clock_scene_cache(void)
     CHECK(memcmp(a, g_fb_pixels, sizeof(a)) != 0);
 }
 
+/* Menu tile cache: unselected tiles cached, selection + title drawn each frame. */
+static void test_apps_scene_cache(void)
+{
+    mos_fb fb;
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+    mos_shell sh;
+    mos_shell_init(&sh);
+    sh.screen = MOS_SCREEN_APPS;
+    sh.app = 2;
+    sh.app_top = 0;
+
+    static u16 a[FB_W * FB_H];
+    mos_shell_draw(&sh, &fb);               /* cache miss: full render */
+    memcpy(a, g_fb_pixels, sizeof(a));
+    mos_fb_clear(&fb, 0x4444);
+    mos_shell_draw(&sh, &fb);               /* cache hit: must match the full render */
+    CHECK_EQ(memcmp(a, g_fb_pixels, sizeof(a)), 0);
+
+    /* Moving the selection changes the frame (highlight + title move) but still
+     * hits the cache for the unselected tiles. */
+    sh.app = 4;
+    mos_shell_draw(&sh, &fb);
+    CHECK(memcmp(a, g_fb_pixels, sizeof(a)) != 0);
+
+    /* Back to app 2 reproduces the original frame exactly. */
+    sh.app = 2;
+    mos_shell_draw(&sh, &fb);
+    CHECK_EQ(memcmp(a, g_fb_pixels, sizeof(a)), 0);
+}
+
 static void test_hw_detect(void)
 {
     /* The display needs a flush hook before it may ever be AVAILABLE. */
@@ -2329,6 +2359,7 @@ int main(void)
     test_shell_anim();
     test_fb_ops_cache();
     test_clock_scene_cache();
+    test_apps_scene_cache();
 
     printf("%d checks, %d failure(s)\n", g_checks, g_failures);
     if (g_halted) {
