@@ -1634,6 +1634,40 @@ static void test_shell_anim(void)
     CHECK_EQ(mos_shell_draw_anim(&sh, &fb, 5000), 1);
     CHECK_EQ(mos_shell_draw_anim(&sh, &fb, 5000 + MOS_SHELL_ANIM_MS + 1), 0);
     CHECK_EQ(sh.anim_phase, 0);
+
+    /* The transition's scratch frame shares memory with the scene cache. After
+     * it, the menu must still match a menu drawn with no transition before it,
+     * both as it settles and after the selection moves. Calculator (tile 1)
+     * keeps no scene of its own, so a stale frame left under the menu's
+     * scene key would show here. */
+    static u16 ref1[FB_W * FB_H];
+    static u16 ref2[FB_W * FB_H];
+    mos_shell ref;
+    mos_shell_init(&ref);
+    mos_shell_handle(&ref, MOS_KEY_OK);         /* HOME -> APPS */
+    ref.app = 1;
+    mos_shell_draw(&ref, &fb);
+    memcpy(ref1, g_fb_pixels, sizeof(ref1));
+    ref.app = 2;
+    mos_shell_draw(&ref, &fb);
+    memcpy(ref2, g_fb_pixels, sizeof(ref2));
+
+    sh.app = 1;
+    mos_shell_draw(&sh, &fb);
+    mos_shell_handle(&sh, MOS_KEY_OK);          /* APPS -> CALC, animated */
+    CHECK_EQ(sh.screen, MOS_SCREEN_CALC);
+    mos_shell_draw_anim(&sh, &fb, 9000);
+    mos_shell_draw_anim(&sh, &fb, 9000 + MOS_SHELL_ANIM_MS + 1);
+    mos_shell_handle(&sh, MOS_KEY_BACK);        /* CALC -> APPS, animated */
+    CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
+    mos_shell_draw_anim(&sh, &fb, 12000);
+    CHECK_EQ(mos_shell_draw_anim(&sh, &fb, 12000 + MOS_SHELL_ANIM_MS + 1), 0);
+    CHECK_EQ(sh.app, 1);
+    CHECK(memcmp(g_fb_pixels, ref1, sizeof(ref1)) == 0);
+    mos_shell_handle(&sh, MOS_KEY_RIGHT);
+    CHECK_EQ(sh.app, 2);
+    mos_shell_draw(&sh, &fb);
+    CHECK(memcmp(g_fb_pixels, ref2, sizeof(ref2)) == 0);
 }
 
 

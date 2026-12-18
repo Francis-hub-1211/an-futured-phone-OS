@@ -795,9 +795,13 @@ static void open_app(mos_shell *sh)
 /* ------------------------------------------------------- open/close anim -- */
 
 /* Two scratch frames: the menu and the app, each rendered once when a
- * transition starts, then composited cheaply every frame. 240x320 RGB565. */
-#define ANIM_CAP (240 * 320)
-static u16 g_anim_from[ANIM_CAP];
+ * transition starts, then composited cheaply every frame. 240x320 RGB565.
+ * The "from" frame shares its 150 KB with the scene cache: a transition draws
+ * nothing else until it ends, and the scene cache is marked empty once the
+ * frame is taken, so the next clock/stopwatch frame re-renders its static
+ * layer once. */
+#define ANIM_CAP SCENE_CAP
+#define g_anim_from g_scene
 static u16 g_anim_to[ANIM_CAP];
 
 /* An app screen (not HOME, not the menu). */
@@ -886,6 +890,7 @@ int mos_shell_draw_anim(mos_shell *sh, const mos_fb *fb, u32 now_ms)
         sh->screen = sh->anim_from_screen;
         mos_shell_draw(sh, fb);
         mos_memcpy(g_anim_from, fb->pixels, (u32)n * 2u);
+        g_scene_valid = 0;                  /* g_anim_from is g_scene */
         sh->screen = sh->anim_to_screen;
         sh->anim_start_ms = now_ms;
         sh->anim_phase = 2;
