@@ -36,6 +36,12 @@ typedef struct {
     /* Creates or replaces a whole file. Returns 0 on success, -1 on failure
      * (card read-only, full, or absent). May be NULL for a read-only card. */
     int (*write)(void *ctx, const char *name, const u8 *src, u32 len);
+    /* Deletes a file. Returns 0, or -1 (no such file, read-only card). May be
+     * NULL: the File manager then does not offer Delete. */
+    int (*remove)(void *ctx, const char *name);
+    /* Renames a file; `to` does not exist yet (mos_sd_rename checks). Returns 0
+     * or -1. May be NULL: no Rename / Change type. */
+    int (*rename)(void *ctx, const char *from, const char *to);
 } mos_sd_ops;
 
 /* ops == NULL means no card reader. The ops and ctx must outlive their use. */
@@ -48,6 +54,16 @@ int mos_sd_entry(int index, char *name, int cap, u32 *size);
 int mos_sd_find(const char *name, u32 *size);
 int mos_sd_read(const char *name, u32 off, u8 *dst, u32 len);
 int mos_sd_write(const char *name, const u8 *src, u32 len);
+/* 1 when the card can delete / rename files. */
+int mos_sd_can_remove(void);
+int mos_sd_can_rename(void);
+int mos_sd_remove(const char *name);
+/* Fails (-1) when `to` already exists, is not a valid name, or from == to. */
+int mos_sd_rename(const char *from, const char *to);
+/* 1 if name can be a user file on the card: 1..MOS_SD_NAME_LEN-1 bytes, does
+ * not start with '.' (OS files) or a space, and has none of / \ : * ? " < > |
+ * or control characters. */
+int mos_sd_name_ok(const char *name);
 
 /* 1 if name ends in ".vxp" (any case). */
 int mos_sd_is_vxp(const char *name);

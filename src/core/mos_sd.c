@@ -99,3 +99,49 @@ int mos_sd_is_vxp(const char *name)
     const char *e = name + n - 4;
     return e[0] == '.' && (e[1] | 0x20) == 'v' && (e[2] | 0x20) == 'x' && (e[3] | 0x20) == 'p';
 }
+
+int mos_sd_can_remove(void)
+{
+    return mos_sd_present() && g_ops->remove != MOS_NULL;
+}
+
+int mos_sd_can_rename(void)
+{
+    return mos_sd_present() && g_ops->rename != MOS_NULL;
+}
+
+int mos_sd_remove(const char *name)
+{
+    if (!mos_sd_can_remove() || name == MOS_NULL || name[0] == '\0') {
+        return -1;
+    }
+    return g_ops->remove(g_ctx, name);
+}
+
+int mos_sd_name_ok(const char *name)
+{
+    if (name == MOS_NULL || name[0] == '\0' || name[0] == '.' || name[0] == ' ') {
+        return 0;
+    }
+    const size_t n = mos_strlen(name);
+    if (n >= MOS_SD_NAME_LEN) {
+        return 0;
+    }
+    for (size_t i = 0; i < n; i++) {
+        const unsigned char c = (unsigned char)name[i];
+        if (c < 0x20 || c == 0x7F || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' ||
+            c == '"' || c == '<' || c == '>' || c == '|') {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int mos_sd_rename(const char *from, const char *to)
+{
+    if (!mos_sd_can_rename() || from == MOS_NULL || !mos_sd_name_ok(to) ||
+        mos_strcmp(from, to) == 0 || !mos_sd_find(from, MOS_NULL) || mos_sd_find(to, MOS_NULL)) {
+        return -1;
+    }
+    return g_ops->rename(g_ctx, from, to);
+}

@@ -371,6 +371,35 @@ def ic_file(p):
     p.line([(8.8, 16.4), (15.4, 16.4)])
 
 
+def ic_edit(p):
+    # pencil at 45 degrees, tip at the bottom left
+    body = [(15.6, 3.6), (20.4, 8.4), (8.6, 20.2), (3.0, 21.0), (3.8, 15.4)]
+    p.poly(body, "tone")
+    p.line(body + [body[0]])
+    p.line([(13.0, 6.2), (17.8, 11.0)])
+    p.line([(3.8, 15.4), (8.6, 20.2)])
+
+
+def ic_trash(p):
+    can = [(5.8, 7.4), (18.2, 7.4), (16.8, 21.2), (7.2, 21.2)]
+    p.poly(can, "tone")
+    p.line(can + [can[0]])
+    p.line([(3.2, 6.0), (20.8, 6.0)])
+    p.line([(9.6, 6.0), (9.6, 3.0), (14.4, 3.0), (14.4, 6.0)])
+    p.line([(10.2, 10.6), (10.6, 18.0)])
+    p.line([(13.8, 10.6), (13.4, 18.0)])
+
+
+def ic_format(p):
+    # a page with a tag: the file's type
+    page = [(4.6, 2.6), (13.2, 2.6), (17.6, 7.0), (17.6, 21.4), (4.6, 21.4)]
+    p.poly(page, "tone")
+    p.line(page + [page[0]])
+    p.line([(13.2, 2.6), (13.2, 7.0), (17.6, 7.0)])
+    p.rrect(9.0, 12.6, 21.6, 19.2, 1.6)
+    p.cut_disc(11.4, 15.9, 1.0)
+
+
 ICONS = [
     ("MOS_ICON_GAMES", ic_games),
     ("MOS_ICON_CALC", ic_calc),
@@ -389,6 +418,9 @@ ICONS = [
     ("MOS_ICON_CHECK", ic_check),
     ("MOS_ICON_FOLDER", ic_folder),
     ("MOS_ICON_FILE", ic_file),
+    ("MOS_ICON_EDIT", ic_edit),
+    ("MOS_ICON_TRASH", ic_trash),
+    ("MOS_ICON_FORMAT", ic_format),
 ]
 
 

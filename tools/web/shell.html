@@ -474,6 +474,26 @@ Object.assign(env, {
     new Uint8Array(mem.buffer, dst, part.length).set(part);
     return part.length;
   },
+  js_sd_remove: np => {
+    const n = cname(np);
+    if (!cardIn || !card.has(n)) return -1;
+    card.delete(n);
+    dbDo('readwrite', st => st.delete(n));
+    cardNames = [...card.keys()].sort((a, b) => a.localeCompare(b));
+    renderCard();
+    return 0;
+  },
+  js_sd_rename: (fp, tp) => {
+    const from = cname(fp), to = cname(tp);
+    if (!cardIn || !card.has(from) || card.has(to)) return -1;
+    const d = card.get(from);
+    card.delete(from);
+    card.set(to, d);
+    dbDo('readwrite', st => { st.delete(from); return st.put(d.buffer.slice(0), to); });
+    cardNames = [...card.keys()].sort((a, b) => a.localeCompare(b));
+    renderCard();
+    return 0;
+  },
   js_sd_write: (np, src, len) => {
     if (!cardIn) return -1;
     const n = cname(np), d = new Uint8Array(mem.buffer, src, len).slice();

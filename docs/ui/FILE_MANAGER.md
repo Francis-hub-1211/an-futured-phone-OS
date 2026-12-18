@@ -1,6 +1,7 @@
 # File manager (Quản lý tệp)
 
-Status: CODE IMPLEMENTED, HOST TESTED (mostest `test_file_manager`), OS INTEGRATED
+Status: CODE IMPLEMENTED, HOST TESTED (mostest `test_file_manager`,
+`test_file_options`), OS INTEGRATED
 on the web emulator. Not on the TA-1272: there is no verified SD/SDIO driver, so
 no card ops are registered there and the app stays hidden (see below).
 
@@ -31,6 +32,52 @@ no card ops are registered there and the app stays hidden (see below).
   - They come back after a reboot.
   - They leave with the card.
   - A shortcut whose file was deleted is dropped at the next card scan.
+
+## Options (left soft key "Tuỳ chọn")
+
+The left soft key opens the Options list for the focused file. Pick an entry
+with Up/Down and OK, or press its number key (1-4).
+
+- **Mở**: same as OK on the list.
+- **Đổi tên**: the name editor opens with the name without its extension.
+  The extension stays as it was and is shown greyed after the text.
+- **Đổi định dạng**: picks the extension.
+  - The list offers .vxp, .txt, .jar, .mid, .mp3, .png and .jpg; a tick marks
+    the current one.
+  - "Khác…" opens the editor on the extension itself. Saving it empty removes
+    the extension.
+- **Xoá**: asks "Xoá tệp này?" with Không / Có. "Không" is focused first, so
+  pressing OK twice by accident deletes nothing.
+
+Shortcuts follow these changes:
+
+- A renamed .vxp keeps its shortcut and its label, and `.shortcuts` is
+  rewritten.
+- A deleted game, or one whose extension is no longer .vxp, loses its
+  shortcut.
+
+Name editor, Nokia multi-tap:
+
+- **Number keys** type letters. Each key cycles through its letters, then its
+  digit ("abc2"); 1 is ". - _ 1" and 0 is "space 0".
+- **Same key again within 1 s** (`MOS_SHELL_TAP_MS`) changes the last letter.
+  After that time, or after Right, the next tap adds a new letter.
+- **#** switches abc / ABC / 123.
+- **\*, Left, "Xoá" or Back** removes one character. Back on an empty field
+  cancels.
+- **OK "Lưu"** saves.
+- **"Huỷ"** cancels.
+
+A name is refused, with a note, when:
+
+- it is empty;
+- it is already on the card;
+- it starts with "." or a space;
+- it has one of `/ \ : * ? " < > |`;
+- it is longer than 63 bytes.
+
+A card whose ops have no `remove` / `rename` is read-only. Those options then
+show "Thẻ nhớ chỉ đọc" and change nothing.
 
 ## Code
 

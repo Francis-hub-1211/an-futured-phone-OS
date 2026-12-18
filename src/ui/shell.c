@@ -781,7 +781,9 @@ static void draw_files(const mos_shell *sh, const mos_fb *fb)
         mos_text_right(fb, fb->width - 14, y + (FILES_ROW_H - 4 - mos_font_s.height) / 2, sz,
                        pal->text_faint, MOS_FONT_S);
     }
-    mos_ui_softkeys(fb, "Mở", MOS_NULL, "Quay lại");
+    if (sh->files_mode == MOS_FILES_LIST) {   /* a layer draws its own keys */
+        mos_ui_softkeys(fb, "Tuỳ chọn", "Mở", "Quay lại");
+    }
 }
 
 /* ------------------------------------------------- game shortcuts (card) -- */
@@ -976,6 +978,7 @@ void mos_shell_sd_changed(mos_shell *sh)
         if (sh->screen == MOS_SCREEN_FILES) {
             sh->screen = MOS_SCREEN_APPS;
         }
+        sh->files_mode = MOS_FILES_LIST;
         /* With no File manager the menu shows Settings where it stood. */
         if (sh->screen == MOS_SCREEN_APPS) {
             ensure_app_visible(sh);
@@ -1154,6 +1157,569 @@ static void draw_toast(const mos_shell *sh, const mos_fb *fb)
                     MOS_FONT_S);
 }
 
+/* --------------------------------------------- File manager: options -- */
+
+static const char *const k_file_actions[MOS_SHELL_FILE_ACTIONS] = {"Mở", "Đổi tên",
+                                                                   "Đổi định dạng", "Xoá"};
+static const int k_file_action_icons[MOS_SHELL_FILE_ACTIONS] = {MOS_ICON_PLAY, MOS_ICON_EDIT,
+                                                                MOS_ICON_FORMAT, MOS_ICON_TRASH};
+/* Extensions "Đổi định dạng" offers; the row after them is "Khác..." (type one). */
+static const char *const k_file_types[MOS_SHELL_FILE_TYPES] = {"vxp", "txt", "jar", "mid",
+                                                               "mp3", "png", "jpg"};
+
+/* Multi-tap letters per number key; the digit comes last, as on Nokia phones. */
+static const char *const k_tap_letters[10] = {" 0",   ".-_1", "abc2", "def3", "ghi4",
+                                              "jkl5", "mno6", "pqrs7", "tuv8", "wxyz9"};
+
+/* Index of the extension dot ("game.vxp" -> 4), or the length when there is
+ * none. A leading dot is not an extension. */
+static int ext_dot(const char *name)
+{
+    const int n = (int)mos_strlen(name);
+    for (int i = n - 1; i > 0; i--) {
+        if (name[i] == '.') {
+            return i;
+        }
+    }
+    return n;
+}
+
+static int files_find_visible(const char *name)
+{
+    const int total = files_visible_count();
+    char got[MOS_SD_NAME_LEN];
+    for (int k = 0; k < total; k++) {
+        if (files_visible(k, got, sizeof(got), MOS_NULL) && mos_strcmp(got, name) == 0) {
+            return k;
+        }
+    }
+    return -1;
+}
+
+static void files_focus(mos_shell *sh, int k)
+{
+    const int total = files_visible_count();
+    if (k < 0) {
+        k = 0;
+    }
+    if (k >= total) {
+        k = total > 0 ? total - 1 : 0;
+    }
+    sh->files_sel = k;
+    if (sh->files_top > k) {
+        sh->files_top = k;
+    } else if (k >= sh->files_top + FILES_ROWS) {
+        sh->files_top = k - FILES_ROWS + 1;
+    }
+    if (sh->files_top < 0) {
+        sh->files_top = 0;
+    }
+}
+
+/* A card file was renamed (to != NULL) or deleted: its shortcut follows it,
+ * and is dropped when it is no longer a .vxp. */
+static void shortcut_file_changed(mos_shell *sh, const char *from, const char *to)
+{
+    for (int i = 0; i < sh->shortcuts; i++) {
+        if (mos_strcmp(sh->shortcut_file[i], from) != 0) {
+            continue;
+        }
+        if (to != MOS_NULL && mos_sd_is_vxp(to)) {
+            mos_strlcpy(sh->shortcut_file[i], to, MOS_SD_NAME_LEN);
+        } else {
+            for (int j = i; j + 1 < sh->shortcuts; j++) {
+                mos_strlcpy(sh->shortcut_file[j], sh->shortcut_file[j + 1], MOS_SD_NAME_LEN);
+                mos_strlcpy(sh->shortcut_label[j], sh->shortcut_label[j + 1], MOS_IMAGE_NAME_LEN);
+            }
+            sh->shortcuts--;
+        }
+        shortcuts_save(sh);
+        rebuild_games(sh);
+        return;
+    }
+}
+
+static void edit_start(mos_shell *sh, const char *text, int ext)
+{
+    mos_strlcpy(sh->edit, text, sizeof(sh->edit));
+    sh->edit_len = (int)mos_strlen(sh->edit);
+    sh->edit_key = -1;
+    sh->edit_case = 0;
+    sh->edit_ext = ext;
+    sh->files_mode = MOS_FILES_EDIT;
+}
+
+/* Renames files_target to `to`, with the notes the user sees. */
+static void files_rename_to(mos_shell *sh, const char *to)
+{
+    if (!mos_sd_name_ok(to)) {
+        toast(sh, "Tên không hợp lệ");
+        return;
+    }
+    if (mos_strcmp(to, sh->files_target) == 0) {
+        sh->files_mode = MOS_FILES_LIST;    /* nothing changed */
+        return;
+    }
+    if (mos_sd_find(to, MOS_NULL)) {
+        toast(sh, "Tên này đã có trên thẻ");
+        return;
+    }
+    if (mos_sd_rename(sh->files_target, to) != 0) {
+        toast(sh, "Không đổi được tên");
+        return;
+    }
+    shortcut_file_changed(sh, sh->files_target, to);
+    mos_strlcpy(sh->files_target, to, sizeof(sh->files_target));
+    sh->files_mode = MOS_FILES_LIST;
+    files_focus(sh, files_find_visible(to));
+    toast(sh, "Đã đổi tên");
+}
+
+/* The name the editor would save: base + the kept extension, or the kept
+ * base + "." + the typed extension. */
+static void edit_result(const mos_shell *sh, char *out, int cap)
+{
+    const int dot = ext_dot(sh->files_target);
+    out[0] = '\0';
+    if (sh->edit_ext) {
+        if (dot >= cap) {
+            return;
+        }
+        mos_memcpy(out, sh->files_target, (size_t)dot);
+        out[dot] = '\0';
+        if (sh->edit_len > 0) {
+            mos_strlcat(out, ".", (size_t)cap);
+            mos_strlcat(out, sh->edit, (size_t)cap);
+        }
+    } else {
+        mos_strlcpy(out, sh->edit, (size_t)cap);
+        mos_strlcat(out, sh->files_target + dot, (size_t)cap);
+    }
+}
+
+static void edit_key(mos_shell *sh, int key)
+{
+    const u32 now = now_ms();
+    if (key == MOS_KEY_OK) {
+        char to[MOS_SD_NAME_LEN + 8];
+        if (sh->edit_len == 0 && !sh->edit_ext) {
+            toast(sh, "Tên không được để trống");
+            return;
+        }
+        edit_result(sh, to, sizeof(to));
+        if (mos_strlen(to) >= MOS_SD_NAME_LEN) {
+            toast(sh, "Tên quá dài");
+            return;
+        }
+        files_rename_to(sh, to);
+        return;
+    }
+    if (key == MOS_KEY_SOFT_RIGHT || (key == MOS_KEY_BACK && sh->edit_len == 0)) {
+        sh->files_mode = sh->edit_ext ? MOS_FILES_TYPES : MOS_FILES_LIST;
+        return;
+    }
+    if (key == MOS_KEY_STAR || key == MOS_KEY_SOFT_LEFT || key == MOS_KEY_BACK ||
+        key == MOS_KEY_LEFT) {
+        if (sh->edit_len > 0) {
+            /* Remove one whole UTF-8 character (a kept name may have some). */
+            do {
+                sh->edit_len--;
+            } while (sh->edit_len > 0 && ((u8)sh->edit[sh->edit_len] & 0xC0u) == 0x80u);
+            sh->edit[sh->edit_len] = '\0';
+        }
+        sh->edit_key = -1;
+        return;
+    }
+    if (key == MOS_KEY_HASH) {
+        sh->edit_case = (sh->edit_case + 1) % 3;
+        sh->edit_key = -1;
+        return;
+    }
+    if (key == MOS_KEY_RIGHT) {
+        sh->edit_key = -1;                  /* close the letter: next tap adds one */
+        return;
+    }
+    if (key < MOS_KEY_0 || key > MOS_KEY_9) {
+        return;
+    }
+    const int digit = key - MOS_KEY_0;
+    const char *group = k_tap_letters[digit];
+    const int n = (int)mos_strlen(group);
+    const int limit = (int)sizeof(sh->edit) - 1 - (sh->edit_ext ? 0 : (int)mos_strlen(sh->files_target + ext_dot(sh->files_target)));
+    if (sh->edit_case == 2) {
+        if (sh->edit_len < limit) {
+            sh->edit[sh->edit_len++] = (char)('0' + digit);
+            sh->edit[sh->edit_len] = '\0';
+        }
+        sh->edit_key = -1;
+        return;
+    }
+    char c;
+    if (sh->edit_key == digit && sh->edit_len > 0 && now - sh->edit_ms < MOS_SHELL_TAP_MS) {
+        /* Same key again in time: next letter of the group, in place. */
+        char last = sh->edit[sh->edit_len - 1];
+        if (last >= 'A' && last <= 'Z') {
+            last = (char)(last - 'A' + 'a');
+        }
+        int i = 0;
+        while (i < n && group[i] != last) {
+            i++;
+        }
+        c = group[(i + 1) % n];
+        sh->edit_len--;
+    } else {
+        if (sh->edit_len >= limit) {
+            return;
+        }
+        c = group[0];
+    }
+    if (sh->edit_case == 1 && c >= 'a' && c <= 'z') {
+        c = (char)(c - 'a' + 'A');
+    }
+    sh->edit[sh->edit_len++] = c;
+    sh->edit[sh->edit_len] = '\0';
+    sh->edit_key = digit;
+    sh->edit_ms = now;
+}
+
+static void files_action(mos_shell *sh, int action)
+{
+    switch (action) {
+    case 0:
+        sh->files_mode = MOS_FILES_LIST;
+        if (!mos_sd_is_vxp(sh->files_target)) {
+            toast(sh, "Chỉ mở được tệp .vxp");
+        } else if (!mos_shell_open_vxp(sh, sh->files_target)) {
+            toast(sh, "Không đọc được thẻ nhớ");
+        }
+        return;
+    case 1: {
+        if (!mos_sd_can_rename()) {
+            sh->files_mode = MOS_FILES_LIST;
+            toast(sh, "Thẻ nhớ chỉ đọc");
+            return;
+        }
+        char base[MOS_SD_NAME_LEN];
+        mos_strlcpy(base, sh->files_target, sizeof(base));
+        base[ext_dot(base)] = '\0';
+        edit_start(sh, base, 0);
+        return;
+    }
+    case 2: {
+        if (!mos_sd_can_rename()) {
+            sh->files_mode = MOS_FILES_LIST;
+            toast(sh, "Thẻ nhớ chỉ đọc");
+            return;
+        }
+        /* Focus the file's current type, or "Khác..." for any other. */
+        const char *ext = sh->files_target + ext_dot(sh->files_target);
+        sh->files_menu = MOS_SHELL_FILE_TYPES;
+        for (int i = 0; i < MOS_SHELL_FILE_TYPES; i++) {
+            if (ext[0] == '.') {
+                const char *a = ext + 1;
+                const char *b = k_file_types[i];
+                while (*a != '\0' && *b != '\0' && (*a | 0x20) == *b) {
+                    a++;
+                    b++;
+                }
+                if (*a == '\0' && *b == '\0') {
+                    sh->files_menu = i;
+                }
+            }
+        }
+        sh->files_mode = MOS_FILES_TYPES;
+        return;
+    }
+    default:
+        if (!mos_sd_can_remove()) {
+            sh->files_mode = MOS_FILES_LIST;
+            toast(sh, "Thẻ nhớ chỉ đọc");
+            return;
+        }
+        sh->files_yes = 0;                  /* "Không" focused: Delete needs a move */
+        sh->files_mode = MOS_FILES_CONFIRM;
+        return;
+    }
+}
+
+/* Keys while a layer is over the file list. */
+static void files_layer_key(mos_shell *sh, int key)
+{
+    switch (sh->files_mode) {
+    case MOS_FILES_MENU:
+        if (key == MOS_KEY_UP) {
+            sh->files_menu = wrap(sh->files_menu - 1, MOS_SHELL_FILE_ACTIONS);
+        } else if (key == MOS_KEY_DOWN) {
+            sh->files_menu = wrap(sh->files_menu + 1, MOS_SHELL_FILE_ACTIONS);
+        } else if (key == MOS_KEY_OK || key == MOS_KEY_SOFT_LEFT) {
+            files_action(sh, sh->files_menu);
+        } else if (key >= MOS_KEY_1 && key < MOS_KEY_1 + MOS_SHELL_FILE_ACTIONS) {
+            files_action(sh, key - MOS_KEY_1);
+        } else if (key == MOS_KEY_BACK || key == MOS_KEY_SOFT_RIGHT) {
+            sh->files_mode = MOS_FILES_LIST;
+        }
+        return;
+    case MOS_FILES_CONFIRM:
+        if (key == MOS_KEY_LEFT || key == MOS_KEY_RIGHT || key == MOS_KEY_UP ||
+            key == MOS_KEY_DOWN) {
+            sh->files_yes = !sh->files_yes;
+        } else if (key == MOS_KEY_OK || key == MOS_KEY_SOFT_LEFT) {
+            sh->files_mode = MOS_FILES_LIST;
+            if (sh->files_yes) {
+                if (mos_sd_remove(sh->files_target) == 0) {
+                    shortcut_file_changed(sh, sh->files_target, MOS_NULL);
+                    files_focus(sh, sh->files_sel);
+                    toast(sh, "Đã xoá");
+                } else {
+                    toast(sh, "Không xoá được");
+                }
+            }
+        } else if (key == MOS_KEY_BACK || key == MOS_KEY_SOFT_RIGHT) {
+            sh->files_mode = MOS_FILES_LIST;
+        }
+        return;
+    case MOS_FILES_TYPES:
+        if (key == MOS_KEY_UP) {
+            sh->files_menu = wrap(sh->files_menu - 1, MOS_SHELL_FILE_TYPES + 1);
+        } else if (key == MOS_KEY_DOWN) {
+            sh->files_menu = wrap(sh->files_menu + 1, MOS_SHELL_FILE_TYPES + 1);
+        } else if (key == MOS_KEY_OK || key == MOS_KEY_SOFT_LEFT) {
+            if (sh->files_menu == MOS_SHELL_FILE_TYPES) {
+                const int dot = ext_dot(sh->files_target);
+                edit_start(sh, sh->files_target[dot] == '.' ? sh->files_target + dot + 1 : "", 1);
+                return;
+            }
+            char to[MOS_SD_NAME_LEN + 8];
+            const int dot = ext_dot(sh->files_target);
+            mos_memcpy(to, sh->files_target, (size_t)dot);
+            to[dot] = '\0';
+            mos_strlcat(to, ".", sizeof(to));
+            mos_strlcat(to, k_file_types[sh->files_menu], sizeof(to));
+            if (mos_strlen(to) >= MOS_SD_NAME_LEN) {
+                toast(sh, "Tên quá dài");
+                return;
+            }
+            files_rename_to(sh, to);
+        } else if (key == MOS_KEY_BACK || key == MOS_KEY_SOFT_RIGHT) {
+            sh->files_mode = MOS_FILES_LIST;
+        }
+        return;
+    case MOS_FILES_EDIT:
+        edit_key(sh, key);
+        return;
+    default:
+        sh->files_mode = MOS_FILES_LIST;
+        return;
+    }
+}
+
+static void draw_files_menu(const mos_shell *sh, const mos_fb *fb)
+{
+    const mos_palette *pal = pal_of(sh);
+    const int row_h = 34;
+    const int h = MOS_SHELL_FILE_ACTIONS * row_h + 46;
+    const int x = 8;
+    const int w = fb->width - 16;
+    const int y = fb->height - MOS_UI_FOOTER_H - h - 6;
+    mos_ui_dim(fb);
+    mos_ui_card(fb, x, y, w, h);
+    char title[MOS_SD_NAME_LEN + 4];
+    mos_text_fit(MOS_FONT_S, sh->files_target, w - 32, title, sizeof(title));
+    mos_text_draw(fb, x + 16, y + 12, title, pal->text_faint, MOS_FONT_S);
+    for (int i = 0; i < MOS_SHELL_FILE_ACTIONS; i++) {
+        const int ry = y + 34 + i * row_h;
+        const int on = i == sh->files_menu;
+        if (on) {
+            mos_ui_row_focus(fb, x + 6, ry, w - 12, row_h - 4);
+        }
+        mos_icon_draw(fb, x + 16, ry + (row_h - 4 - MOS_ICON_SIZE) / 2, k_file_action_icons[i],
+                      on ? pal->sel_edge : pal->text_dim);
+        mos_text_draw(fb, x + 46, ry + (row_h - 4 - mos_font_m.height) / 2, k_file_actions[i],
+                      on ? pal->title : pal->text, MOS_FONT_M);
+    }
+    mos_ui_softkeys(fb, "Chọn", MOS_NULL, "Đóng");
+}
+
+static void draw_files_confirm(const mos_shell *sh, const mos_fb *fb)
+{
+    const mos_palette *pal = pal_of(sh);
+    const int w = 212;
+    const int h = 150;
+    const int x = (fb->width - w) / 2;
+    const int y = 84;
+    const int cx = fb->width / 2;
+    mos_ui_dim(fb);
+    mos_ui_card(fb, x, y, w, h);
+    mos_icon_draw_l(fb, cx - MOS_ICON_SIZE_L / 2, y + 14, MOS_ICON_TRASH, MOS_COL_APP4);
+    mos_text_center(fb, cx, y + 54, "Xoá tệp này?", pal->title, MOS_FONT_M);
+    char name[MOS_SD_NAME_LEN + 4];
+    mos_text_fit(MOS_FONT_S, sh->files_target, w - 24, name, sizeof(name));
+    mos_text_center(fb, cx, y + 78, name, pal->text_dim, MOS_FONT_S);
+    const int bw = 84;
+    for (int i = 0; i < 2; i++) {
+        const int bx = x + 16 + i * (w - 32 - bw);
+        const int on = (i == 1) == (sh->files_yes != 0);
+        mos_fb_round(fb, bx, y + h - 42, bw, 30, 15, on ? (i == 1 ? MOS_COL_APP4 : pal->accent)
+                                                      : pal->panel, on ? 256 : 220);
+        mos_text_center(fb, bx + bw / 2, y + h - 42 + (30 - mos_font_m.height) / 2,
+                        i == 1 ? "Có" : "Không", on ? MOS_COL_TITLE : pal->text, MOS_FONT_M);
+    }
+    mos_ui_softkeys(fb, "Chọn", MOS_NULL, "Huỷ");
+}
+
+static void draw_files_types(const mos_shell *sh, const mos_fb *fb)
+{
+    const mos_palette *pal = pal_of(sh);
+    mos_ui_wallpaper(fb);
+    mos_ui_status_bar(fb);
+    mos_ui_header(fb, "Đổi định dạng", MOS_NULL);
+    const char *ext = sh->files_target + ext_dot(sh->files_target);
+    const int row_h = 28;
+    const int y0 = MOS_UI_HEADER_H + 2;
+    for (int i = 0; i <= MOS_SHELL_FILE_TYPES; i++) {
+        const int y = y0 + i * row_h;
+        const int on = i == sh->files_menu;
+        if (on) {
+            mos_ui_row_focus(fb, 6, y, fb->width - 12, row_h - 2);
+        }
+        char line[24];
+        int current = 0;
+        if (i < MOS_SHELL_FILE_TYPES) {
+            mos_snprintf(line, sizeof(line), ".%s", k_file_types[i]);
+            const char *a = ext;
+            const char *b = line;
+            while (*a != '\0' && *b != '\0' && (*a | 0x20) == *b) {
+                a++;
+                b++;
+            }
+            current = *a == '\0' && *b == '\0';
+        } else {
+            mos_strlcpy(line, "Khác…", sizeof(line));
+        }
+        mos_text_draw(fb, 20, y + (row_h - 2 - mos_font_m.height) / 2, line,
+                      on ? pal->title : pal->text, MOS_FONT_M);
+        if (current) {
+            mos_icon_draw(fb, fb->width - 40, y + (row_h - 2 - MOS_ICON_SIZE) / 2, MOS_ICON_CHECK,
+                          pal->accent);
+        }
+    }
+    mos_ui_softkeys(fb, "Chọn", MOS_NULL, "Quay lại");
+}
+
+static void draw_files_edit(const mos_shell *sh, const mos_fb *fb)
+{
+    const mos_palette *pal = pal_of(sh);
+    static const char *const k_case[3] = {"abc", "ABC", "123"};
+    mos_ui_wallpaper(fb);
+    mos_ui_status_bar(fb);
+    mos_ui_header(fb, sh->edit_ext ? "Định dạng khác" : "Đổi tên", k_case[sh->edit_case]);
+
+    /* The box: what is typed, the kept part greyed after it, a caret. */
+    const int bx = 12;
+    const int bw = fb->width - 24;
+    const int by = 84;
+    const int bh = 40;
+    mos_fb_round(fb, bx, by, bw, bh, 10, pal->panel, 230);
+    mos_fb_round_ring(fb, bx, by, bw, bh, 10, 2, pal->accent);
+    const int dot = ext_dot(sh->files_target);
+    char kept[MOS_SD_NAME_LEN + 1];
+    if (sh->edit_ext) {
+        mos_strlcpy(kept, ".", sizeof(kept));
+    } else {
+        mos_strlcpy(kept, sh->files_target + dot, sizeof(kept));
+    }
+    const int kept_w = mos_text_width(MOS_FONT_M, kept);
+    const int room = bw - 24 - kept_w - 4;
+    /* Show the end of the text when it is wider than the box. */
+    const char *shown = sh->edit;
+    while (*shown != '\0' && mos_text_width(MOS_FONT_M, shown) > room) {
+        shown++;
+        while (((u8)*shown & 0xC0u) == 0x80u) {
+            shown++;
+        }
+    }
+    const int ty = by + (bh - mos_font_m.height) / 2;
+    int tx = bx + 12;
+    if (sh->edit_ext) {
+        tx += mos_text_draw(fb, tx, ty, kept, pal->text_faint, MOS_FONT_M);
+    }
+    const int open = sh->edit_key >= 0 && now_ms() - sh->edit_ms < MOS_SHELL_TAP_MS &&
+                     sh->edit_len > 0;
+    const int text_w = mos_text_width(MOS_FONT_M, shown);
+    if (open) {
+        /* The letter still changing with more taps is underlined. */
+        const char last[2] = {sh->edit[sh->edit_len - 1], '\0'};
+        const int lw = mos_text_width(MOS_FONT_M, last);
+        mos_fb_round(fb, tx + text_w - lw, ty + mos_font_m.height + 1, lw, 2, 1, pal->accent, 256);
+    }
+    mos_text_draw(fb, tx, ty, shown, pal->title, MOS_FONT_M);
+    tx += text_w;
+    if ((now_ms() / 500u) % 2u == 0u || open) {
+        mos_fb_round(fb, tx + 1, ty - 1, 2, mos_font_m.height + 2, 1, pal->accent, 256);
+    }
+    if (!sh->edit_ext) {
+        mos_text_draw(fb, tx + 4, ty, kept, pal->text_faint, MOS_FONT_M);
+    }
+
+    /* The letters of the key being tapped, the current one highlighted. */
+    if (open) {
+        const char *group = k_tap_letters[sh->edit_key];
+        const int n = (int)mos_strlen(group);
+        const int cell = 26;
+        int gx = (fb->width - n * cell) / 2;
+        char last = sh->edit[sh->edit_len - 1];
+        if (last >= 'A' && last <= 'Z') {
+            last = (char)(last - 'A' + 'a');
+        }
+        for (int i = 0; i < n; i++, gx += cell) {
+            char one[2] = {group[i], '\0'};
+            if (sh->edit_case == 1 && one[0] >= 'a' && one[0] <= 'z') {
+                one[0] = (char)(one[0] - 'a' + 'A');
+            }
+            const int on = group[i] == last;
+            if (on) {
+                mos_fb_round(fb, gx + 2, 140, cell - 4, 26, 8, pal->accent, 256);
+            }
+            mos_text_center(fb, gx + cell / 2, 140 + (26 - mos_font_m.height) / 2,
+                            one[0] == ' ' ? "␣" : one, on ? MOS_COL_TITLE : pal->text_dim,
+                            MOS_FONT_M);
+        }
+    }
+
+    mos_text_center(fb, fb->width / 2, 206, "Phím số: gõ chữ (bấm nhiều lần)", pal->text_faint,
+                    MOS_FONT_S);
+    mos_text_center(fb, fb->width / 2, 226, "#: abc / ABC / 123   ·   *: xoá", pal->text_faint,
+                    MOS_FONT_S);
+    mos_ui_softkeys(fb, "Xoá", "Lưu", "Huỷ");
+}
+
+static void draw_files_layer(const mos_shell *sh, const mos_fb *fb)
+{
+    switch (sh->files_mode) {
+    case MOS_FILES_MENU:
+        draw_files_menu(sh, fb);
+        break;
+    case MOS_FILES_CONFIRM:
+        draw_files_confirm(sh, fb);
+        break;
+    case MOS_FILES_TYPES:
+        draw_files_types(sh, fb);
+        break;
+    case MOS_FILES_EDIT:
+        draw_files_edit(sh, fb);
+        break;
+    default:
+        break;
+    }
+}
+
+int mos_shell_needs_frames(const mos_shell *sh)
+{
+    return sh != MOS_NULL &&
+           (sh->screen == MOS_SCREEN_LOADING || mos_shell_toast_active(sh) ||
+            (sh->screen == MOS_SCREEN_FILES && sh->files_mode == MOS_FILES_EDIT));
+}
+
 /* ---------------------------------------------------------------- input -- */
 
 void mos_shell_init(mos_shell *sh)
@@ -1252,6 +1818,7 @@ void mos_shell_draw(const mos_shell *sh, const mos_fb *fb)
         break;
     case MOS_SCREEN_FILES:
         draw_files(sh, fb);
+        draw_files_layer(sh, fb);
         break;
     case MOS_SCREEN_LOADING:
         draw_loading(sh, fb);
@@ -1291,6 +1858,7 @@ static void open_app(mos_shell *sh)
     case APP_FILES:
         sh->files_sel = 0;
         sh->files_top = 0;
+        sh->files_mode = MOS_FILES_LIST;
         sh->screen = MOS_SCREEN_FILES;
         break;
     default:
@@ -1497,7 +2065,16 @@ static int shell_handle_key(mos_shell *sh, int key)
     }
 
     case MOS_SCREEN_FILES: {
-        if (key == MOS_KEY_BACK || key == MOS_KEY_SOFT_RIGHT || !mos_sd_present()) {
+        if (!mos_sd_present()) {
+            sh->files_mode = MOS_FILES_LIST;
+            sh->screen = MOS_SCREEN_APPS;
+            return MOS_UI_NONE;
+        }
+        if (sh->files_mode != MOS_FILES_LIST) {
+            files_layer_key(sh, key);
+            return MOS_UI_NONE;
+        }
+        if (key == MOS_KEY_BACK || key == MOS_KEY_SOFT_RIGHT) {
             sh->screen = MOS_SCREEN_APPS;
             return MOS_UI_NONE;
         }
@@ -1509,7 +2086,13 @@ static int shell_handle_key(mos_shell *sh, int key)
             sh->files_sel = sh->files_sel > 0 ? sh->files_sel - 1 : total - 1;
         } else if (key == MOS_KEY_DOWN) {
             sh->files_sel = sh->files_sel + 1 < total ? sh->files_sel + 1 : 0;
-        } else if (key == MOS_KEY_OK || key == MOS_KEY_SOFT_LEFT) {
+        } else if (key == MOS_KEY_SOFT_LEFT) {
+            if (files_visible(sh->files_sel, sh->files_target, sizeof(sh->files_target), MOS_NULL)) {
+                sh->files_menu = 0;
+                sh->files_mode = MOS_FILES_MENU;
+            }
+            return MOS_UI_NONE;
+        } else if (key == MOS_KEY_OK) {
             char name[MOS_SD_NAME_LEN];
             if (files_visible(sh->files_sel, name, sizeof(name), MOS_NULL)) {
                 if (!mos_sd_is_vxp(name)) {

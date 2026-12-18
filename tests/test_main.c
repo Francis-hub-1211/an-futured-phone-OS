@@ -1739,7 +1739,36 @@ static int tc_write(void *ctx, const char *name, const u8 *src, u32 len)
     c->writes++;
     return 0;
 }
-static const mos_sd_ops k_test_card_ops = {tc_present, tc_count, tc_entry, tc_read, tc_write};
+static int tc_remove(void *ctx, const char *name)
+{
+    test_card *c = ctx;
+    const int i = tc_find(c, name);
+    if (i < 0) {
+        return -1;
+    }
+    for (int j = i; j + 1 < c->count; j++) {
+        memcpy(c->name[j], c->name[j + 1], sizeof(c->name[j]));
+        memcpy(c->data[j], c->data[j + 1], sizeof(c->data[j]));
+        c->size[j] = c->size[j + 1];
+    }
+    c->count--;
+    return 0;
+}
+static int tc_rename(void *ctx, const char *from, const char *to)
+{
+    test_card *c = ctx;
+    const int i = tc_find(c, from);
+    if (i < 0 || tc_find(c, to) >= 0) {
+        return -1;
+    }
+    snprintf(c->name[i], sizeof(c->name[i]), "%s", to);
+    return 0;
+}
+static const mos_sd_ops k_test_card_ops = {tc_present, tc_count, tc_entry, tc_read,
+                                           tc_write,   tc_remove, tc_rename};
+/* A card that can only be read: no write, remove or rename. */
+static const mos_sd_ops k_test_card_ro = {tc_present, tc_count, tc_entry, tc_read,
+                                          MOS_NULL,   MOS_NULL, MOS_NULL};
 
 static void tc_add(test_card *c, const char *name, const char *text)
 {
@@ -1917,6 +1946,246 @@ static void test_file_manager(void)
     CHECK_EQ(sh.app, MOS_SHELL_APPS - 1);
     CHECK_EQ(sh.shortcuts, 0);
     CHECK_EQ(mos_shell_open_vxp(&sh, "Tank_City_240x320.vxp"), 0);
+
+    mos_sd_set_ops(MOS_NULL, MOS_NULL);
+    g_fake_millis = 41;
+}
+
+
+/* File manager options: delete, rename, change type (src/ui/shell.c). */
+static void tap(mos_shell *sh, int key, int times)
+{
+    for (int i = 0; i < times; i++) {
+        mos_shell_handle(sh, key);
+        g_fake_millis += 100;               /* well inside the multi-tap window */
+    }
+}
+
+/* Moves the File manager focus to `name` through the keys, as a user would. */
+static int focus_file(mos_shell *sh, const char *name)
+{
+    for (int i = 0; i < 10; i++) {
+        mos_shell_handle(sh, MOS_KEY_SOFT_LEFT);
+        const int hit = strcmp(sh->files_target, name) == 0;
+        mos_shell_handle(sh, MOS_KEY_BACK);
+        if (hit) {
+            return 1;
+        }
+        mos_shell_handle(sh, MOS_KEY_DOWN);
+    }
+    return 0;
+}
+
+static void test_file_options(void)
+{
+    static test_card card;
+    static mos_shell sh;
+    mos_fb fb;
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+    memset(&card, 0, sizeof(card));
+    card.inserted = 1;
+    tc_add(&card, "alpha.txt", "a");
+    tc_add(&card, "Tank_City.vxp", "VXP");
+    tc_add(&card, "zeta.bin", "z");
+    mos_sd_set_ops(&k_test_card_ops, &card);
+    g_fake_millis = 50000;
+
+    /* Names the card accepts. */
+    CHECK(mos_sd_name_ok("game 2.vxp"));
+    CHECK(!mos_sd_name_ok(""));
+    CHECK(!mos_sd_name_ok(".shortcuts"));
+    CHECK(!mos_sd_name_ok(" lead"));
+    CHECK(!mos_sd_name_ok("a/b"));
+    CHECK(!mos_sd_name_ok("a:b"));
+    CHECK_EQ(mos_sd_rename("alpha.txt", "zeta.bin"), -1);   /* taken */
+    CHECK_EQ(mos_sd_rename("alpha.txt", "alpha.txt"), -1);
+    CHECK_EQ(mos_sd_rename("nope.txt", "x.txt"), -1);
+
+    mos_shell_init(&sh);
+    mos_shell_sd_changed(&sh);
+    /* Give Tank City a shortcut, as if it had been played. */
+    tc_add(&card, MOS_SD_SHORTCUTS, "Tank_City.vxp\tTank City\n");
+    mos_shell_sd_changed(&sh);
+    CHECK_EQ(sh.shortcuts, 1);
+    sh.screen = MOS_SCREEN_FILES;
+    sh.files_mode = MOS_FILES_LIST;
+
+    /* Options on alpha.txt: Back closes, OK still opens directly. */
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);
+    CHECK_EQ(sh.files_mode, MOS_FILES_MENU);
+    CHECK(strcmp(sh.files_target, "alpha.txt") == 0);
+    mos_shell_draw(&sh, &fb);
+    mos_shell_handle(&sh, MOS_KEY_BACK);
+    CHECK_EQ(sh.files_mode, MOS_FILES_LIST);
+    CHECK_EQ(sh.screen, MOS_SCREEN_FILES);
+
+    /* Rename alpha.txt -> "ok1.txt": the extension is kept; multi-tap, a
+     * timed-out tap, the digit as the last letter of a key. */
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);
+    mos_shell_handle(&sh, MOS_KEY_DOWN);        /* Đổi tên */
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.files_mode, MOS_FILES_EDIT);
+    CHECK(strcmp(sh.edit, "alpha") == 0);       /* base only */
+    mos_shell_draw(&sh, &fb);
+    tap(&sh, MOS_KEY_STAR, 5);
+    CHECK_EQ(sh.edit_len, 0);
+    tap(&sh, MOS_KEY_6, 3);                     /* m n o */
+    CHECK(strcmp(sh.edit, "o") == 0);
+    g_fake_millis += MOS_SHELL_TAP_MS;          /* letter closed by time */
+    tap(&sh, MOS_KEY_5, 2);                     /* j k */
+    CHECK(strcmp(sh.edit, "ok") == 0);
+    mos_shell_handle(&sh, MOS_KEY_RIGHT);       /* closed by Right */
+    tap(&sh, MOS_KEY_1, 4);                     /* . - _ 1 */
+    CHECK(strcmp(sh.edit, "ok1") == 0);
+    mos_shell_draw(&sh, &fb);                   /* the open letter's strip */
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.files_mode, MOS_FILES_LIST);
+    CHECK(tc_find(&card, "ok1.txt") >= 0);
+    CHECK(tc_find(&card, "alpha.txt") < 0);
+    CHECK(strcmp(sh.toast, "Đã đổi tên") == 0);
+
+    /* Case modes: # -> ABC -> 123. */
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);
+    sh.files_menu = 1;
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK(strcmp(sh.files_target, "ok1.txt") == 0);
+    tap(&sh, MOS_KEY_STAR, 3);
+    mos_shell_handle(&sh, MOS_KEY_HASH);        /* ABC */
+    tap(&sh, MOS_KEY_2, 2);                     /* B */
+    mos_shell_handle(&sh, MOS_KEY_HASH);        /* 123 */
+    tap(&sh, MOS_KEY_2, 2);                     /* 2 2 */
+    CHECK(strcmp(sh.edit, "B22") == 0);
+    /* A name that is taken: a note, the editor stays. */
+    tap(&sh, MOS_KEY_STAR, 3);
+    mos_shell_handle(&sh, MOS_KEY_HASH);        /* abc */
+    tap(&sh, MOS_KEY_9, 2);                     /* x */
+    CHECK(strcmp(sh.edit, "x") == 0);
+    tc_add(&card, "x.txt", "taken");
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.files_mode, MOS_FILES_EDIT);
+    CHECK(strcmp(sh.toast, "Tên này đã có trên thẻ") == 0);
+    /* Empty name: refused. Cancel keeps the file as it was. */
+    tap(&sh, MOS_KEY_STAR, 1);
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK(strcmp(sh.toast, "Tên không được để trống") == 0);
+    mos_shell_handle(&sh, MOS_KEY_SOFT_RIGHT);
+    CHECK_EQ(sh.files_mode, MOS_FILES_LIST);
+    CHECK(tc_find(&card, "ok1.txt") >= 0);
+    tc_remove(&card, "x.txt");
+    mos_shell_sd_changed(&sh);
+
+    /* Rename the game: its shortcut follows, label kept. */
+    CHECK(focus_file(&sh, "Tank_City.vxp"));
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);
+    CHECK(strcmp(sh.files_target, "Tank_City.vxp") == 0);
+    mos_shell_handle(&sh, MOS_KEY_2);           /* number key 2 = Đổi tên */
+    CHECK_EQ(sh.files_mode, MOS_FILES_EDIT);
+    tap(&sh, MOS_KEY_8, 1);                     /* "Tank_Cityt" */
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK(tc_find(&card, "Tank_Cityt.vxp") >= 0);
+    CHECK_EQ(sh.shortcuts, 1);
+    CHECK(strcmp(sh.shortcut_file[0], "Tank_Cityt.vxp") == 0);
+    CHECK(strcmp(sh.shortcut_label[0], "Tank City") == 0);
+    {
+        const int si = tc_find(&card, MOS_SD_SHORTCUTS);
+        CHECK(si >= 0 && memcmp(card.data[si], "Tank_Cityt.vxp\tTank City\n", card.size[si]) == 0);
+    }
+    CHECK(strcmp(sh.files_target, "Tank_Cityt.vxp") == 0);
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);  /* focus stays on it */
+    CHECK(strcmp(sh.files_target, "Tank_Cityt.vxp") == 0);
+    mos_shell_handle(&sh, MOS_KEY_BACK);
+
+    /* Change type: the list focuses the current one; .txt drops the shortcut. */
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);
+    mos_shell_handle(&sh, MOS_KEY_3);           /* Đổi định dạng */
+    CHECK_EQ(sh.files_mode, MOS_FILES_TYPES);
+    CHECK_EQ(sh.files_menu, 0);                 /* .vxp */
+    mos_shell_draw(&sh, &fb);
+    mos_shell_handle(&sh, MOS_KEY_DOWN);        /* .txt */
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK(tc_find(&card, "Tank_Cityt.txt") >= 0);
+    CHECK_EQ(sh.shortcuts, 0);
+    CHECK_EQ(sh.games.count, sh.games_base);
+    /* "Khác...": type an extension; an empty one removes it. */
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);
+    mos_shell_handle(&sh, MOS_KEY_3);
+    CHECK_EQ(sh.files_menu, 1);                 /* now .txt */
+    sh.files_menu = MOS_SHELL_FILE_TYPES;
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.files_mode, MOS_FILES_EDIT);
+    CHECK_EQ(sh.edit_ext, 1);
+    CHECK(strcmp(sh.edit, "txt") == 0);
+    mos_shell_draw(&sh, &fb);
+    tap(&sh, MOS_KEY_STAR, 3);
+    tap(&sh, MOS_KEY_5, 3);                     /* l */
+    g_fake_millis += MOS_SHELL_TAP_MS;
+    tap(&sh, MOS_KEY_6, 3);                     /* o */
+    g_fake_millis += MOS_SHELL_TAP_MS;
+    tap(&sh, MOS_KEY_4, 1);                     /* g */
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK(tc_find(&card, "Tank_Cityt.log") >= 0);
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);
+    mos_shell_handle(&sh, MOS_KEY_3);
+    CHECK_EQ(sh.files_menu, MOS_SHELL_FILE_TYPES);   /* .log is not in the list */
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    tap(&sh, MOS_KEY_STAR, 3);
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK(tc_find(&card, "Tank_Cityt") >= 0);
+    /* Back from the type editor returns to the type list. */
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);
+    mos_shell_handle(&sh, MOS_KEY_3);
+    sh.files_menu = MOS_SHELL_FILE_TYPES;
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    mos_shell_handle(&sh, MOS_KEY_SOFT_RIGHT);
+    CHECK_EQ(sh.files_mode, MOS_FILES_TYPES);
+    mos_shell_handle(&sh, MOS_KEY_BACK);
+    CHECK_EQ(sh.files_mode, MOS_FILES_LIST);
+
+    /* Delete: "Không" is focused first, so OK alone deletes nothing. */
+    CHECK(focus_file(&sh, "zeta.bin"));
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);
+    mos_shell_handle(&sh, MOS_KEY_4);
+    CHECK_EQ(sh.files_mode, MOS_FILES_CONFIRM);
+    mos_shell_draw(&sh, &fb);
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.files_mode, MOS_FILES_LIST);
+    CHECK(tc_find(&card, "zeta.bin") >= 0);
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);
+    mos_shell_handle(&sh, MOS_KEY_4);
+    mos_shell_handle(&sh, MOS_KEY_RIGHT);       /* Có */
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK(tc_find(&card, "zeta.bin") < 0);
+    CHECK(strcmp(sh.toast, "Đã xoá") == 0);
+    CHECK(sh.files_sel < card.count - 1);     /* card.count includes .shortcuts */
+
+    /* Deleting a game removes its shortcut. */
+    tc_add(&card, "Snake.vxp", "VXP");
+    tc_remove(&card, MOS_SD_SHORTCUTS);
+    tc_add(&card, MOS_SD_SHORTCUTS, "Snake.vxp\tSnake\n");
+    mos_shell_sd_changed(&sh);
+    CHECK_EQ(sh.shortcuts, 1);
+    CHECK(focus_file(&sh, "Snake.vxp"));
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);
+    mos_shell_handle(&sh, MOS_KEY_4);
+    mos_shell_handle(&sh, MOS_KEY_LEFT);
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK(tc_find(&card, "Snake.vxp") < 0);
+    CHECK_EQ(sh.shortcuts, 0);
+    {
+        const int si = tc_find(&card, MOS_SD_SHORTCUTS);
+        CHECK(si >= 0 && card.size[si] == 0);
+    }
+
+    /* A read-only card: the options say so and change nothing. */
+    mos_sd_set_ops(&k_test_card_ro, &card);
+    const int before = card.count;
+    for (int action = 2; action <= 4; action++) {
+        mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);
+        mos_shell_handle(&sh, MOS_KEY_0 + action);
+        CHECK_EQ(sh.files_mode, MOS_FILES_LIST);
+        CHECK(strcmp(sh.toast, "Thẻ nhớ chỉ đọc") == 0);
+    }
+    CHECK_EQ(card.count, before);
 
     mos_sd_set_ops(MOS_NULL, MOS_NULL);
     g_fake_millis = 41;
@@ -2921,6 +3190,7 @@ int main(void)
     test_lcd_driver();
     test_shell_anim();
     test_file_manager();
+    test_file_options();
     test_fb_ops_cache();
     test_clock_scene_cache();
     test_apps_scene_cache();

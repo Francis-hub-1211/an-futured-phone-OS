@@ -46,6 +46,8 @@ WEB_IMPORT("js_sd_count") int js_sd_count(void);
 WEB_IMPORT("js_sd_entry") int js_sd_entry(int index, char *name, int cap, u32 *size);
 WEB_IMPORT("js_sd_read") int js_sd_read(const char *name, u32 off, u8 *dst, u32 len);
 WEB_IMPORT("js_sd_write") int js_sd_write(const char *name, const u8 *src, u32 len);
+WEB_IMPORT("js_sd_remove") int js_sd_remove(const char *name);
+WEB_IMPORT("js_sd_rename") int js_sd_rename(const char *from, const char *to);
 
 static int web_sd_present(void *ctx) { (void)ctx; return js_sd_present(); }
 static int web_sd_count(void *ctx) { (void)ctx; return js_sd_count(); }
@@ -64,8 +66,18 @@ static int web_sd_write(void *ctx, const char *name, const u8 *src, u32 len)
     (void)ctx;
     return js_sd_write(name, src, len);
 }
+static int web_sd_remove(void *ctx, const char *name)
+{
+    (void)ctx;
+    return js_sd_remove(name);
+}
+static int web_sd_rename(void *ctx, const char *from, const char *to)
+{
+    (void)ctx;
+    return js_sd_rename(from, to);
+}
 static const mos_sd_ops g_sd_ops = {web_sd_present, web_sd_count, web_sd_entry, web_sd_read,
-                                    web_sd_write};
+                                    web_sd_write,   web_sd_remove, web_sd_rename};
 
 #define PANEL_W 240
 #define PANEL_H 320
@@ -474,8 +486,8 @@ static void step_shell(void)
         }
     }
     step_launch();
-    if (g_shell.screen == MOS_SCREEN_LOADING || mos_shell_toast_active(&g_shell)) {
-        g_need_redraw = 2;                  /* moving dots, a note timing out */
+    if (mos_shell_needs_frames(&g_shell)) {
+        g_need_redraw = 2;                  /* loading dots, a note, the editor */
     }
     /* Redraw when something changed or while an open/close animation plays. */
     if (g_need_redraw == 2 || g_shell.anim_phase != 0) {

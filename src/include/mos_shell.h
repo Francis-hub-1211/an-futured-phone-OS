@@ -44,6 +44,20 @@ enum {
  * MOS_SHELL_APPS_MAX buttons. */
 #define MOS_SHELL_APPS 7
 #define MOS_SHELL_APPS_MAX 8
+/* File manager layers over the file list. */
+enum {
+    MOS_FILES_LIST = 0,
+    MOS_FILES_MENU,     /* Options: Mở, Đổi tên, Đổi định dạng, Xoá */
+    MOS_FILES_CONFIRM,  /* "Xoá tệp?" Không / Có */
+    MOS_FILES_EDIT,     /* name editor */
+    MOS_FILES_TYPES     /* file type list */
+};
+#define MOS_SHELL_FILE_ACTIONS 4
+/* Types offered by "Đổi định dạng", then "Khác..." to type one. */
+#define MOS_SHELL_FILE_TYPES 7
+/* Multi-tap: a second tap on the same key within this time changes the letter
+ * just typed instead of adding one. */
+#define MOS_SHELL_TAP_MS 1000u
 /* VXP games launched from the card that get a shortcut in Games. */
 #define MOS_SHELL_SHORTCUTS 32
 /* The loading screen stays up at least this long, so it is seen even when the
@@ -93,6 +107,24 @@ typedef struct {
      * user sees, hidden '.' files excluded). */
     int files_sel;
     int files_top;
+    /* What the File manager shows over its list (MOS_FILES_*): the Options
+     * list, the delete confirmation, the name editor or the type list.
+     * files_menu is the focused row of the Options or type list; files_yes
+     * is 1 when "Có" is focused in the confirmation. */
+    int files_mode;
+    int files_menu;
+    int files_yes;
+    char files_target[MOS_SD_NAME_LEN];
+    /* Name editor (multi-tap on the number keys). edit_ext is 1 when the
+     * extension itself is being typed ("Khác..." in the type list). edit_case:
+     * 0 abc, 1 ABC, 2 123. edit_key is the digit of the letter still open for
+     * more taps (-1 none), until edit_ms + MOS_SHELL_TAP_MS. */
+    int edit_ext;
+    char edit[MOS_SD_NAME_LEN];
+    int edit_len;
+    int edit_key;
+    int edit_case;
+    u32 edit_ms;
     /* A short note drawn over the current screen ("cannot open this type")
      * until toast_until (ms). */
     const char *toast;
@@ -168,6 +200,10 @@ void mos_shell_game_ended(mos_shell *sh);
 /* Starts the loading screen for a card file, as OK in the File manager does.
  * Returns 0 if there is no card or no such file. */
 int mos_shell_open_vxp(mos_shell *sh, const char *file);
+
+/* 1 while the shell draws something that changes by itself (loading dots, a
+ * note timing out, the editor's open letter): keep redrawing every frame. */
+int mos_shell_needs_frames(const mos_shell *sh);
 
 /* A short note over the current screen for 2 s. text must stay valid (a
  * string literal). _active is 1 while it shows, so a platform keeps
