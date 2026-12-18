@@ -355,6 +355,22 @@ def ic_check(p):
     p.line([(4.8, 12.6), (9.8, 17.4), (19.2, 6.8)], p.sw * 1.2)
 
 
+def ic_folder(p):
+    body = [(2.6, 5.6), (9.2, 5.6), (11.4, 8.2), (21.4, 8.2), (21.4, 19.4), (2.6, 19.4)]
+    p.poly(body, "tone")
+    p.line(body + [body[0]])
+    p.line([(2.6, 11.2), (21.4, 11.2)])
+
+
+def ic_file(p):
+    page = [(5.6, 2.6), (14.2, 2.6), (18.6, 7.0), (18.6, 21.4), (5.6, 21.4)]
+    p.poly(page, "tone")
+    p.line(page + [page[0]])
+    p.line([(14.2, 2.6), (14.2, 7.0), (18.6, 7.0)])
+    p.line([(8.8, 12.4), (15.4, 12.4)])
+    p.line([(8.8, 16.4), (15.4, 16.4)])
+
+
 ICONS = [
     ("MOS_ICON_GAMES", ic_games),
     ("MOS_ICON_CALC", ic_calc),
@@ -371,6 +387,8 @@ ICONS = [
     ("MOS_ICON_PLAY", ic_play),
     ("MOS_ICON_CHEVRON", ic_chevron),
     ("MOS_ICON_CHECK", ic_check),
+    ("MOS_ICON_FOLDER", ic_folder),
+    ("MOS_ICON_FILE", ic_file),
 ]
 
 
