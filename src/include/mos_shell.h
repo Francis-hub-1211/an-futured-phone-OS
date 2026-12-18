@@ -22,6 +22,7 @@
 #include "mos_fb.h"
 #include "mos_image.h"
 #include "mos_launcher.h"
+#include "mos_sd.h"
 #include "mos_settings.h"
 
 enum {
@@ -33,11 +34,21 @@ enum {
     MOS_SCREEN_CALC,
     MOS_SCREEN_CALENDAR,
     MOS_SCREEN_STOPWATCH,
-    MOS_SCREEN_CONVERTER
+    MOS_SCREEN_CONVERTER,
+    MOS_SCREEN_FILES,   /* File manager: only reachable with a memory card */
+    MOS_SCREEN_LOADING  /* a .vxp from the card is being loaded / failed */
 };
 
-/* Apps in the menu. */
+/* Apps in the menu without a memory card. With a card, "Quản lý tệp" (File
+ * manager) is shown too, just before Settings, so the menu has
+ * MOS_SHELL_APPS_MAX buttons. */
 #define MOS_SHELL_APPS 7
+#define MOS_SHELL_APPS_MAX 8
+/* VXP games launched from the card that get a shortcut in Games. */
+#define MOS_SHELL_SHORTCUTS 32
+/* The loading screen stays up at least this long, so it is seen even when the
+ * card is fast. */
+#define MOS_SHELL_LOADING_MIN_MS 700u
 /* The menu is a grid of icon buttons, Nokia S30+ style: 3 columns, 3 rows
  * visible; it scrolls by whole rows when there are more apps than cells. */
 #define MOS_SHELL_GRID_COLS 3
@@ -78,6 +89,31 @@ typedef struct {
     int anim_to_screen;
     u32 anim_start_ms;
     int anim_icon_cx, anim_icon_cy;
+    /* File manager: focused file and first visible row (among the files the
+     * user sees, hidden '.' files excluded). */
+    int files_sel;
+    int files_top;
+    /* A short note drawn over the current screen ("cannot open this type")
+     * until toast_until (ms). */
+    const char *toast;
+    u32 toast_until;
+    /* Game launch (see mos_shell_launch_pending). launch_state: 0 idle,
+     * 1 loading, 2 the game is running, 3 failed (launch_error says why). */
+    int launch_state;
+    int launch_from;
+    int launch_percent;
+    u32 launch_start_ms;
+    char launch_file[MOS_SD_NAME_LEN];
+    char launch_label[MOS_IMAGE_NAME_LEN];
+    char launch_error[64];
+    /* Games = the image's games, then the shortcuts: launcher entries
+     * [games_base, games_base + shortcuts) open shortcut_file[i] from the card.
+     * Shortcuts live in MOS_SD_SHORTCUTS on the card and leave with it. */
+    const mos_image *img;
+    int games_base;
+    int shortcuts;
+    char shortcut_file[MOS_SHELL_SHORTCUTS][MOS_SD_NAME_LEN];
+    char shortcut_label[MOS_SHELL_SHORTCUTS][MOS_IMAGE_NAME_LEN];
 } mos_shell;
 
 void mos_shell_init(mos_shell *sh);
@@ -102,6 +138,39 @@ int mos_shell_draw_anim(mos_shell *sh, const mos_fb *fb, u32 now_ms);
  * from the home screen. */
 int mos_shell_handle(mos_shell *sh, int key);
 int mos_shell_selected_index(const mos_shell *sh);
+
+/* Apps currently in the menu (MOS_SHELL_APPS, plus File manager with a card). */
+int mos_shell_app_count(void);
+
+/* The card was inserted or removed, or its files changed: re-reads the
+ * shortcuts from it and rebuilds Games (image games + shortcuts). A platform
+ * that also adds its own entries with mos_shell_add_name must add them again
+ * after this call. */
+void mos_shell_sd_changed(mos_shell *sh);
+
+/* Launching a .vxp from the card. The shell owns the screens; the platform
+ * owns the file and the runtime:
+ *   1. While mos_shell_launch_pending() returns 1 (copying the card file name
+ *      into name), the platform reads that file, reporting
+ *      mos_shell_launch_progress(percent of bytes read). If pending turns 0
+ *      the user cancelled: drop the partial read.
+ *   2. Once it has the whole file and mos_shell_launch_ready() is 1, it opens
+ *      and starts the game, then reports mos_shell_launch_result(): ok with the
+ *      game's own name (or NULL to use the file name) - this also creates the
+ *      shortcut in Games - or not ok with a short reason for the error screen.
+ *   3. When the game ends, mos_shell_game_ended() returns to the screen the
+ *      game was opened from (File manager or Games). */
+int mos_shell_launch_pending(const mos_shell *sh, char *name, int cap);
+void mos_shell_launch_progress(mos_shell *sh, int percent);
+int mos_shell_launch_ready(const mos_shell *sh);
+void mos_shell_launch_result(mos_shell *sh, int ok, const char *label_or_reason);
+void mos_shell_game_ended(mos_shell *sh);
+/* Starts the loading screen for a card file, as OK in the File manager does.
+ * Returns 0 if there is no card or no such file. */
+int mos_shell_open_vxp(mos_shell *sh, const char *file);
+
+/* Display name for a game file: "Tank_City_240x320.vxp" -> "Tank City". */
+void mos_shell_game_label(const char *file, char *out, int cap);
 
 /* Formatted strings, shared by the drawing code and the tests.
  * clock: "09:05" (24h) / "9:05 PM" (12h), plus ":03" when seconds are on;
