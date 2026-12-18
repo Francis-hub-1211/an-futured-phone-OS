@@ -192,6 +192,9 @@ pre{overflow:auto;max-height:240px;margin:0;font:13px/1.45 ui-monospace,Menlo,mo
 {
 const WASM_B64 = "__WASM_B64__";
 const IMG_B64 = "__IMG_B64__";
+// Files a private test build puts on the card (tools/mkweb.sh PRELOAD_DIR);
+// an empty list in the normal build.
+const PRELOAD = __PRELOAD__;
 const $ = id => document.getElementById(id);
 const lcd = $('lcd'), ctx = lcd.getContext('2d'), frame = ctx.createImageData(240, 320);
 const statusEl = $('status'), logEl = $('log'), stopBtn = $('stop');
@@ -441,6 +444,23 @@ async function loadCard() {
   for (const k of keys) {
     const blob = await dbDo('readonly', st => st.get(k));
     if (blob) card.set(cardName(String(k)), new Uint8Array(blob));
+  }
+  // Preloaded files go on the card once each: a file the user deleted is not
+  // put back on the next visit.
+  if (PRELOAD.length) {
+    let done = {};
+    try { done = JSON.parse(localStorage.getItem('fos-preloaded') || '{}'); } catch (e) {}
+    for (const f of PRELOAD) {
+      const name = cardName(f.n);
+      if (done[name]) continue;
+      if (!card.has(name)) {
+        const data = bytes(f.b);
+        card.set(name, data);
+        await dbDo('readwrite', st => st.put(data.buffer.slice(0), name));
+      }
+      done[name] = 1;
+    }
+    try { localStorage.setItem('fos-preloaded', JSON.stringify(done)); } catch (e) {}
   }
   cardChanged();
 }

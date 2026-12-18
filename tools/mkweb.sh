@@ -3,6 +3,12 @@
 # (src/platform/web/web_main.c) and packed into one self-contained page,
 # build/francis-os.html, with the wasm and build/games.img inlined.
 #
+#   PRELOAD_DIR=dir OUT=build/test.html tools/mkweb.sh
+#       also puts every file of dir on the page's virtual memory card the
+#       first time the page opens (each file once: one the user deletes stays
+#       deleted). For a private test copy only: never point it at third-party
+#       games for a page that will be shared or committed.
+#
 #   ./build.sh && tools/mkweb.sh        # needs clang with the wasm32 target + wasm-ld
 #
 # The OS sources are the same ones the ARM payload uses; only the platform
@@ -29,13 +35,24 @@ if [ ! -f build/games.img ]; then
     exit 1
 fi
 
-$PY - <<'PYEOF'
-import base64
+PRELOAD_DIR="${PRELOAD_DIR:-}" OUT="${OUT:-build/francis-os.html}" $PY - <<'PYEOF'
+import base64, json, os, re
 page = open("tools/web/shell.html", encoding="utf-8").read()
+pre = []
+d = os.environ.get("PRELOAD_DIR", "")
+if d:
+    for f in sorted(os.listdir(d)):
+        path = os.path.join(d, f)
+        if os.path.isfile(path):
+            name = re.sub(r"^[0-9a-f]{8}-", "", f)    # upload prefixes
+            pre.append({"n": name, "b": base64.b64encode(open(path, "rb").read()).decode()})
+assert page.count("__PRELOAD__") == 1
+page = page.replace("__PRELOAD__", json.dumps(pre))
 wasm = base64.b64encode(open("build/francis-os.wasm", "rb").read()).decode()
 img = base64.b64encode(open("build/games.img", "rb").read()).decode()
 assert page.count("__WASM_B64__") == 1 and page.count("__IMG_B64__") == 1
 page = page.replace("__WASM_B64__", wasm).replace("__IMG_B64__", img)
-open("build/francis-os.html", "w", encoding="utf-8").write(page)
-print("build/francis-os.html: %d bytes (wasm %d)" % (len(page), len(wasm) * 3 // 4))
+out = os.environ["OUT"]
+open(out, "w", encoding="utf-8").write(page)
+print("%s: %d bytes (wasm %d, %d preloaded file(s))" % (out, len(page), len(wasm) * 3 // 4, len(pre)))
 PYEOF
