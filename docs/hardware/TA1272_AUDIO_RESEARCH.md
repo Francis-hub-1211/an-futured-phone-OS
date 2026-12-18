@@ -48,6 +48,24 @@ tạo âm thanh. Đây là việc đọc firmware của thiết bị mình sở 
 tương thích, không đụng tới cơ chế bảo mật. File `.PAC` hiện **không có** trong
 máy làm việc cloud — cần tải lại.
 
+## 4b. Kết quả đọc chuỗi trong firmware gốc (2026-12-18)
+
+Nguồn: `.PAC` bản `17.00.17.00 UMS9117 240X320BAR 64MB` (TA-1172 label), chỉ
+đọc tên file nguồn và chuỗi debug còn trong KernelImg/UserImg. Không có địa chỉ
+thanh ghi nào được rút ra.
+
+| Điểm | Bằng chứng (chuỗi) | Mức |
+| --- | --- | --- |
+| Codec analog nằm trong **PMIC SC2720** | `chip_drv/chip_module/audio/codec/sprd/ana/sc2720/sprd_codec_state_v0.c`, `_sprd_codec_sc2720_init` | STRONGLY_SUPPORTED |
+| Đường số: **VBC** (voice band codec) trong SoC, có DAC0/DAC1, ADC0/ADC1, cấp dữ liệu bằng **DMA** | `[AUDDRV][VBC]dac0`, `dac dma chan en fail`, `set dac buffer`, `audio_dai_vbc.c` | STRONGLY_SUPPORTED |
+| VBC có thể chuyển giữa ARM và DSP | `sprd_vbc_switch_arm_ctl`, `[AUDDRV][VBC]switch to dsp` | STRONGLY_SUPPORTED |
+| Có hàm điều khiển **PA loa ngoài** | `__sprd_codec_ext_pa_ctl`, `AUDIO_PA_Ctl` (chưa biết chân GPIO) | SUPPORTED |
+| Tầng phần mềm | `audio_api.c`, `armvb_as.c`, `audio_hal.c`, PGA/gain theo mức (`__sprd_codec_level_to_gain`) | RESEARCHED |
+
+Còn thiếu (không suy ra từ chuỗi): base VBC, kênh DMA, cách truy cập thanh ghi
+SC2720, chân PA. Mình không đi tiếp theo hướng disassemble firmware; các giá
+trị này để mở (UNKNOWN) cho đến khi có nguồn công khai hoặc đo trên máy.
+
 ## 5. Kế hoạch đề xuất
 
 | Pha | Việc | Cần phần cứng? | Mức đạt được |
