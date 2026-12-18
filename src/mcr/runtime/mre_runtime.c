@@ -141,6 +141,9 @@ mcr_status mre_runtime_open(mre_runtime *rt, const u8 *file, u32 size,
     rt->lang = 1u; /* VM_LANG_ENG, the SDK's VM_LANG_ID_DEFAULT (vmmullang.h) */
     rt->stat_block = 0;
     rt->imei_str = 0;
+    rt->lang2_str = 0;
+    rt->ucs2_ring = 0;
+    rt->ucs2_next = 0;
     rt->imsi_str = 0;
     rt->img_scratch = 0;
     rt->img_scratch_bytes = 0;

@@ -5,12 +5,14 @@ Sinh tự động bởi `tools/gen_api_matrix.py` từ các bảng `MRE_ROW` tro
 
 Nhãn: **CONFIRMED** (chữ ký và ý nghĩa từ header SDK), **STRONGLY_SUPPORTED**
 (header + hành vi game khớp), **INFERRED** (header cho hình dạng, ý nghĩa đọc từ
-game hoặc OS này chưa làm được: không SIM, không mạng, chưa có âm thanh).
+game hoặc OS này chưa làm được: không SIM, không mạng, chưa có âm thanh),
+**UNKNOWN** (không có header; chỉ biết tên và cách game gọi, nên trả lời trung
+tính và ghi lại khoảng trống thay vì đoán).
 Header tham chiếu: `gtrxAC/mre-makefile/sdk/include` (chỉ đọc chữ ký, không chép code).
 
 Import không có trong bảng: trả 0 và được đếm là *unanswered*.
 
-Tổng: 212 hàm.
+Tổng: 227 hàm.
 
 | Import | Nhóm | Bằng chứng | Ghi chú |
 |---|---|---|---|
@@ -22,6 +24,16 @@ Tổng: 212 hàm.
 | `vm_graphic_reset_clip` | graphics | CONFIRMED | vmgraph.h: void (void); whole screen |
 | `vm_graphic_set_layer_clip` | graphics | INFERRED | vmgraph.h signature; applied as the global clip (one clip kept) |
 | `vm_dd_set_clip` | graphics | INFERRED | vmgraph.h: dd (direct draw) clip; direct draw not modelled, no effect |
+| `vm_dd_initialize_clip_rect` | graphics | CONFIRMED | vmgfxold.h: void (void); clip back to the full screen |
+| `vm_dd_reset_clip` | graphics | CONFIRMED | vmgfxold.h: void (void); clip back to the full screen |
+| `vm_dd_load_image` | graphics | STRONGLY_SUPPORTED | vmgfxold.h: (img, len) -> decoded canvas, NULL on failure |
+| `vm_dd_get_img_property` | graphics | STRONGLY_SUPPORTED | vmgfxold.h: (img, frame) -> struct frame_prop* |
+| `vm_dd_get_frame_number` | graphics | STRONGLY_SUPPORTED | vmgfxold.h: (img) -> frames (1, first frame only) |
+| `vm_dd_clean` | graphics | CONFIRMED | vmgfxold.h: (buf, color16) whole buffer |
+| `vm_dd_copy` | graphics | INFERRED | vmgfxold.h: vm_graphic_blt args + direction; mirroring not applied |
+| `vm_dd_active_layer` | graphics | CONFIRMED | vmgfxold.h: (handle) |
+| `vm_graph_release_surface` | graphics | STRONGLY_SUPPORTED | vmgfxold.h: (buffer) free a decoded image |
+| `vm_graphic_get_bits_per_pixel` | graphics | CONFIRMED | vmgraph.h: bytes per pixel: 2 |
 | `vm_graphic_create_layer` | graphics | CONFIRMED | vmgraph.h: (x, y, w, h, trans); RGB565 buffer in guest heap, handles 0, 1, ... |
 | `vm_graphic_create_layer_ex` | graphics | CONFIRMED | vmgraph.h: (x, y, w, h, trans, mode, buf); VM_BUF uses buf, VM_CREATE_CANVAS makes a canvas |
 | `vm_graphic_delete_layer` | graphics | CONFIRMED | vmgraph.h: frees the layer; 0 / -1 |
@@ -85,13 +97,13 @@ Tổng: 212 hàm.
 | `vm_graphic_draw_resized_image_from_memory` | graphics | CONFIRMED | vmgraph.h: (layer, x, y, w, h, data, len) |
 | `vm_graphic_get_img_property_ex` | graphics | CONFIRMED | vmgraph.h: (data, len, vm_graphic_imgprop*) |
 | `vm_graphic_get_string_width` | graphics | CONFIRMED | vmgraph.h: (VMWSTR); 6 px per char (OS font) |
-| `vm_graphic_get_string_height` | graphics | CONFIRMED | vmgraph.h: (VMWSTR); 8 px (OS font) |
-| `vm_graphic_get_character_height` | graphics | CONFIRMED | vmgraph.h: 8 px (OS font) |
+| `vm_graphic_get_string_height` | graphics | CONFIRMED | vmgraph.h: (VMWSTR); line height of the set font: 14/18/24 |
+| `vm_graphic_get_character_height` | graphics | CONFIRMED | vmgraph.h: line height of the set font: 14/18/24 |
 | `vm_graphic_get_character_width` | graphics | CONFIRMED | vmgraph.h: (VMWCHAR); 6 px (OS font) |
 | `vm_graphic_get_string_baseline` | graphics | CONFIRMED | vmgraph.h: 7 (OS font) |
 | `vm_graphic_get_character_info` | graphics | CONFIRMED | vmgraph.h: {dwidth, width, height, ascent, descent} of the OS font |
-| `vm_graphic_set_font` | graphics | CONFIRMED | vmgraph.h: (font_size_t); recorded, one OS font |
-| `vm_font_set_font_style` | graphics | INFERRED | recorded; no styled font in this OS |
+| `vm_graphic_set_font` | graphics | CONFIRMED | vmgraph.h: (font_size_t) small/medium/large -> OS Inter S/M/L |
+| `vm_font_set_font_style` | graphics | CONFIRMED | vmgraph.h: (bold, italic, underline); no styled font, SUCCEED |
 | `vm_font_set_font_size` | graphics | CONFIRMED | vmgraph.h: VM_GDI_RESULT (size); one OS font, returns SUCCEED |
 | `vm_graphic_is_r2l_state` | graphics | CONFIRMED | vmgraph.h: 0, left-to-right |
 | `vm_graphic_is_use_vector_font` | graphics | CONFIRMED | vmgraph.h: 0, bitmap font |
@@ -154,6 +166,11 @@ Tổng: 212 hàm.
 | `vm_lower_case` | system | CONFIRMED | vmstdlib.h: (dst, src) ASCII |
 | `vm_ascii_to_ucs2` | system | CONFIRMED | vmchset.h: (dst, size_bytes, src); 0 / -1 |
 | `vm_ucs2_to_ascii` | system | CONFIRMED | vmchset.h: (dst, size, src); non-ASCII -> '?' |
+| `vm_ucs2_string` | system | STRONGLY_SUPPORTED | vmio.h example + G-FLY: ASCII -> UCS-2 copy, 2 runtime slots |
+| `vm_is_support_keyborad` | system | CONFIRMED | vmio.h: VMINT (void); TRUE, the phone has a keypad |
+| `vm_get_gmobi_language` | system | INFERRED | no header; Gangnam Puzzle reads a 2-letter code: \"en\" |
+| `vm_get_sysconf` | system | UNKNOWN | no header; buffer layout unknown: untouched, 0 |
+| `vm_get_app_state_list` | system | UNKNOWN | no header; buffer layout unknown: untouched, 0 |
 | `vm_gb2312_to_ucs2` | system | INFERRED | vmchset.h signature; ASCII kept, GB2312 characters -> '?' (no table yet) |
 | `vm_chset_convert` | system | INFERRED | vmchset.h: ASCII/UTF-8/GB2312 <-> UCS-2 for 7-bit text only |
 | `vm_file_open` | file | CONFIRMED | vmio.h: RAM file system; handle > 0 or -2 |

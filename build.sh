@@ -63,7 +63,7 @@ MCR_SRC="src/mcr/core/mcr_core.c src/mcr/core/mcr_time.c \
          src/mcr/runtime/mre_api.c src/mcr/runtime/mre_mem.c \
          src/mcr/runtime/mre_gfx.c src/mcr/runtime/mre_event.c \
          src/mcr/runtime/mre_input.c src/mcr/runtime/mre_timer.c \
-         src/mcr/runtime/mre_res.c src/mcr/runtime/mre_img.c src/mcr/runtime/mre_text.c \
+         src/mcr/runtime/mre_res.c src/mcr/runtime/mre_jpeg.c src/mcr/runtime/mre_img.c src/mcr/runtime/mre_text.c \
          src/mcr/runtime/mre_lifecycle.c src/mcr/runtime/mre_fs.c \
          src/mcr/runtime/mre_api_gfx.c src/mcr/runtime/mre_api_sys.c src/mcr/runtime/mre_fmt.c src/mcr/runtime/mre_api_dev.c \
          src/mcr/diagnostics/mcr_diag.c"

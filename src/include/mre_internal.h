@@ -70,9 +70,10 @@ u32 mre_gfx_canvas_pixels(const mre_canvas *c);
 void mre_text_draw(mre_runtime *rt, const mre_surf *s, u32 addr, u32 len, int x, int y,
                    u16 color);
 u32 mre_text_measure(mre_runtime *rt, u32 addr);
-u32 mre_text_width(u32 len);
-u32 mre_text_height(void);
-u32 mre_text_baseline(void);
+/* Metrics of the font chosen with vm_graphic_set_font (mre_text.c). */
+u32 mre_text_char_width(mre_runtime *rt, u32 ch);
+u32 mre_text_height(mre_runtime *rt);
+u32 mre_text_baseline(mre_runtime *rt);
 
 /* mre_img.c: PNG/GIF/BMP held in guest memory. */
 int mre_img_size(mre_runtime *rt, u32 addr, u32 len, u32 *w, u32 *h);

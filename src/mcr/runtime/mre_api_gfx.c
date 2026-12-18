@@ -227,7 +227,7 @@ static u32 h_textout_to_layer_bl(mre_runtime *rt, const u32 *a)
         return GDI_FAILED;
     }
     mre_text_draw(rt, &s, a[3], mre_arg(rt, 4), S32(a[1]),
-                  S32(a[2]) + baseline - (int)mre_text_baseline(), rt->gfx.color);
+                  S32(a[2]) + baseline - (int)mre_text_baseline(rt), rt->gfx.color);
     return GDI_OK;
 }
 
@@ -342,7 +342,7 @@ static u32 h_textout_buf_bl(mre_runtime *rt, const u32 *a)
     mre_surf s;
     if (mre_gfx_buf_surf(rt, a[0], &s)) {
         mre_text_draw(rt, &s, a[3], mre_arg(rt, 4), S32(a[1]),
-                      S32(a[2]) + S32(mre_arg(rt, 6)) - (int)mre_text_baseline(),
+                      S32(a[2]) + S32(mre_arg(rt, 6)) - (int)mre_text_baseline(rt),
                       (u16)mre_arg(rt, 5));
     }
     return 0;
@@ -444,6 +444,35 @@ static u32 h_load_image(mre_runtime *rt, const u32 *a)
     return c != 0 ? c : GDI_ERR_IMAGE;
 }
 
+/* vmgfxold.h, the SDK 2.x "direct draw" names. Each is the vm_graphic_* call
+ * the header pairs it with (vmgfxold.h defines vm_graph_load_image as
+ * vm_dd_load_image; the old canvas is the same block, frame_prop at +8). */
+static u32 h_dd_load_image(mre_runtime *rt, const u32 *a)
+{
+    /* VMUINT8* (img, len): NULL on failure, not an error code */
+    return mre_img_load_canvas(rt, a[0], a[1], 0, 0);
+}
+
+static u32 h_dd_clean(mre_runtime *rt, const u32 *a)
+{
+    /* void (buf, color16): the whole buffer in one colour */
+    mre_surf s;
+    if (mre_gfx_buf_surf(rt, a[0], &s)) {
+        const int was = s.clipped;
+        s.clipped = 0;
+        mre_gfx_fill(rt, &s, 0, 0, s.w, s.h, (u16)a[1]);
+        s.clipped = was;
+    }
+    return 0;
+}
+
+static u32 h_bits_per_pixel(mre_runtime *rt, const u32 *a)
+{
+    (void)rt;
+    (void)a;
+    return 2u;      /* vmgraph.h: "the byte number of one pixel" (RGB565) */
+}
+
 static u32 h_load_image_resized(mre_runtime *rt, const u32 *a)
 {
     const u32 c = mre_img_load_canvas(rt, a[0], a[1], a[2], a[3]);
@@ -487,24 +516,27 @@ static u32 h_img_property_ex(mre_runtime *rt, const u32 *a)
 /* ---------------------------------------------------------------- fonts -- */
 
 static u32 h_text_width(mre_runtime *rt, const u32 *a) { return mre_text_measure(rt, a[0]); }
-static u32 h_text_height(mre_runtime *rt, const u32 *a) { (void)rt; (void)a; return mre_text_height(); }
-static u32 h_char_width(mre_runtime *rt, const u32 *a) { (void)rt; (void)a; return mre_text_width(1); }
-static u32 h_baseline(mre_runtime *rt, const u32 *a) { (void)rt; (void)a; return mre_text_baseline(); }
+static u32 h_text_height(mre_runtime *rt, const u32 *a) { (void)a; return mre_text_height(rt); }
+static u32 h_char_width(mre_runtime *rt, const u32 *a) { return mre_text_char_width(rt, a[0] & 0xFFFFu); }
+static u32 h_baseline(mre_runtime *rt, const u32 *a) { (void)a; return mre_text_baseline(rt); }
 
 static u32 h_char_info(mre_runtime *rt, const u32 *a)
 {
-    /* vm_graphic_char_info {dwidth, width, height, ascent, descent} */
-    mcr_arm_write_u32(&rt->cpu, a[1], mre_text_width(1));
-    mcr_arm_write_u32(&rt->cpu, a[1] + 4u, 5u);
-    mcr_arm_write_u32(&rt->cpu, a[1] + 8u, mre_text_height());
-    mcr_arm_write_u32(&rt->cpu, a[1] + 12u, mre_text_baseline());
-    mcr_arm_write_u32(&rt->cpu, a[1] + 16u, mre_text_height() - mre_text_baseline());
+    /* (VMWCHAR c, vm_graphic_char_info *): {dwidth, width, height, ascent,
+     * descent} */
+    const u32 adv = mre_text_char_width(rt, a[0] & 0xFFFFu);
+    mcr_arm_write_u32(&rt->cpu, a[1], adv);
+    mcr_arm_write_u32(&rt->cpu, a[1] + 4u, adv);
+    mcr_arm_write_u32(&rt->cpu, a[1] + 8u, mre_text_height(rt));
+    mcr_arm_write_u32(&rt->cpu, a[1] + 12u, mre_text_baseline(rt));
+    mcr_arm_write_u32(&rt->cpu, a[1] + 16u, mre_text_height(rt) - mre_text_baseline(rt));
     return 0;
 }
 
 static u32 h_set_font(mre_runtime *rt, const u32 *a)
 {
-    rt->gfx.font_id = a[0];
+    /* font_size_t: SMALL 0, MEDIUM 1, LARGE 2; anything else is medium */
+    rt->gfx.font_id = a[0] <= 2u ? a[0] : 1u;
     return 0;
 }
 
@@ -522,6 +554,16 @@ const mre_row mre_rows_gfx[] = {
     MRE_ROW("vm_graphic_reset_clip", G, C, h_reset_clip, "vmgraph.h: void (void); whole screen"),
     MRE_ROW("vm_graphic_set_layer_clip", G, I, h_layer_clip, "vmgraph.h signature; applied as the global clip (one clip kept)"),
     MRE_ROW("vm_dd_set_clip", G, I, h_zero, "vmgraph.h: dd (direct draw) clip; direct draw not modelled, no effect"),
+    MRE_ROW("vm_dd_initialize_clip_rect", G, C, h_reset_clip, "vmgfxold.h: void (void); clip back to the full screen"),
+    MRE_ROW("vm_dd_reset_clip", G, C, h_reset_clip, "vmgfxold.h: void (void); clip back to the full screen"),
+    MRE_ROW("vm_dd_load_image", G, S, h_dd_load_image, "vmgfxold.h: (img, len) -> decoded canvas, NULL on failure"),
+    MRE_ROW("vm_dd_get_img_property", G, S, h_img_property, "vmgfxold.h: (img, frame) -> struct frame_prop*"),
+    MRE_ROW("vm_dd_get_frame_number", G, S, h_frame_number, "vmgfxold.h: (img) -> frames (1, first frame only)"),
+    MRE_ROW("vm_dd_clean", G, C, h_dd_clean, "vmgfxold.h: (buf, color16) whole buffer"),
+    MRE_ROW("vm_dd_copy", G, I, h_blt, "vmgfxold.h: vm_graphic_blt args + direction; mirroring not applied"),
+    MRE_ROW("vm_dd_active_layer", G, C, h_active_layer, "vmgfxold.h: (handle)"),
+    MRE_ROW("vm_graph_release_surface", G, S, h_release_canvas, "vmgfxold.h: (buffer) free a decoded image"),
+    MRE_ROW("vm_graphic_get_bits_per_pixel", G, C, h_bits_per_pixel, "vmgraph.h: bytes per pixel: 2"),
 
     MRE_ROW("vm_graphic_create_layer", G, C, h_create_layer, "vmgraph.h: (x, y, w, h, trans); RGB565 buffer in guest heap, handles 0, 1, ..."),
     MRE_ROW("vm_graphic_create_layer_ex", G, C, h_create_layer_ex, "vmgraph.h: (x, y, w, h, trans, mode, buf); VM_BUF uses buf, VM_CREATE_CANVAS makes a canvas"),
@@ -591,13 +633,13 @@ const mre_row mre_rows_gfx[] = {
     MRE_ROW("vm_graphic_get_img_property_ex", G, C, h_img_property_ex, "vmgraph.h: (data, len, vm_graphic_imgprop*)"),
 
     MRE_ROW("vm_graphic_get_string_width", G, C, h_text_width, "vmgraph.h: (VMWSTR); 6 px per char (OS font)"),
-    MRE_ROW("vm_graphic_get_string_height", G, C, h_text_height, "vmgraph.h: (VMWSTR); 8 px (OS font)"),
-    MRE_ROW("vm_graphic_get_character_height", G, C, h_text_height, "vmgraph.h: 8 px (OS font)"),
+    MRE_ROW("vm_graphic_get_string_height", G, C, h_text_height, "vmgraph.h: (VMWSTR); line height of the set font: 14/18/24"),
+    MRE_ROW("vm_graphic_get_character_height", G, C, h_text_height, "vmgraph.h: line height of the set font: 14/18/24"),
     MRE_ROW("vm_graphic_get_character_width", G, C, h_char_width, "vmgraph.h: (VMWCHAR); 6 px (OS font)"),
     MRE_ROW("vm_graphic_get_string_baseline", G, C, h_baseline, "vmgraph.h: 7 (OS font)"),
     MRE_ROW("vm_graphic_get_character_info", G, C, h_char_info, "vmgraph.h: {dwidth, width, height, ascent, descent} of the OS font"),
-    MRE_ROW("vm_graphic_set_font", G, C, h_set_font, "vmgraph.h: (font_size_t); recorded, one OS font"),
-    MRE_ROW("vm_font_set_font_style", G, I, h_set_font, "recorded; no styled font in this OS"),
+    MRE_ROW("vm_graphic_set_font", G, C, h_set_font, "vmgraph.h: (font_size_t) small/medium/large -> OS Inter S/M/L"),
+    MRE_ROW("vm_font_set_font_style", G, C, h_zero, "vmgraph.h: (bold, italic, underline); no styled font, SUCCEED"),
     MRE_ROW("vm_font_set_font_size", G, C, h_zero, "vmgraph.h: VM_GDI_RESULT (size); one OS font, returns SUCCEED"),
     MRE_ROW("vm_graphic_is_r2l_state", G, C, h_zero, "vmgraph.h: 0, left-to-right"),
     MRE_ROW("vm_graphic_is_use_vector_font", G, C, h_zero, "vmgraph.h: 0, bitmap font"),

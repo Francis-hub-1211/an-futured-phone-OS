@@ -24,6 +24,8 @@
 #include "mcr_vxp.h"
 #include "mre_internal.h"
 #include "mre_runtime.h"
+#include "mre_jpeg.h"
+#include "jpeg_fixture.h"
 #include "mos_audio.h"
 #include "mos_fb.h"
 #include "mos_platform.h"
@@ -2096,6 +2098,258 @@ static void test_mre_fmt(void)
 /* GCC/RVCT-style VXP (an ARM ELF): container, resources, relocations, entry
  * ABI (r0 = vm_get_sym_entry) and a refused relocation type. The fixture is
  * our own app (tests/mcr/elfapp, tools/mkelfapp.sh). */
+/* Baseline JPEG decoder (mre_jpeg.c) against Pillow's output. */
+typedef struct {
+    u8 rgb[24 * 16 * 3];
+    u32 w, h;
+    int out_of_range;
+    int alpha_not_255;
+} jpeg_out;
+
+static void jpeg_sink(void *ctx, u32 x, u32 y, u8 r, u8 g, u8 b, u8 a)
+{
+    jpeg_out *o = ctx;
+    if (x >= o->w || y >= o->h) {
+        o->out_of_range++;
+        return;
+    }
+    if (a != 255) {
+        o->alpha_not_255++;
+    }
+    u8 *p = o->rgb + 3u * (y * o->w + x);
+    p[0] = r;
+    p[1] = g;
+    p[2] = b;
+}
+
+static int jpeg_run(const u8 *jpg, u32 len, jpeg_out *o, const char **why)
+{
+    static u8 work[64 * 1024];
+    memset(o, 0, sizeof(*o));
+    if (!mre_jpeg_size(jpg, len, &o->w, &o->h)) {
+        return -1;
+    }
+    const u32 need = mre_jpeg_work_bytes(jpg, len);
+    if (need == 0 || need + 3 > sizeof(work)) {
+        return -1;
+    }
+    /* deliberately misaligned: the decoder aligns its own state */
+    return (int)mre_jpeg_decode(jpg, len, work + 3, need, jpeg_sink, o, why);
+}
+
+static int max_diff(const u8 *a, const u8 *b, u32 n)
+{
+    int m = 0;
+    for (u32 i = 0; i < n; i++) {
+        const int d = a[i] > b[i] ? a[i] - b[i] : b[i] - a[i];
+        m = d > m ? d : m;
+    }
+    return m;
+}
+
+static void test_mre_jpeg(void)
+{
+    static jpeg_out o;
+    const char *why = "";
+    u32 w = 0, h = 0;
+
+    /* Greyscale 9x7 (not a multiple of 8): every pixel within 2 of Pillow. */
+    CHECK_EQ(jpeg_run(jpg_gray, sizeof(jpg_gray), &o, &why), MCR_OK);
+    CHECK_EQ(o.w, 9);
+    CHECK_EQ(o.h, 7);
+    CHECK_EQ(o.out_of_range, 0);
+    CHECK_EQ(o.alpha_not_255, 0);
+    {
+        u8 grey[9 * 7];
+        int same = 1;
+        for (u32 i = 0; i < 9 * 7; i++) {
+            grey[i] = o.rgb[3 * i];
+            same &= o.rgb[3 * i] == o.rgb[3 * i + 1] && o.rgb[3 * i] == o.rgb[3 * i + 2];
+        }
+        CHECK(same);
+        CHECK(max_diff(grey, ref_gray, sizeof(ref_gray)) <= 2);
+    }
+
+    /* YCbCr 4:4:4, 13x10. */
+    CHECK_EQ(jpeg_run(jpg_rgb444, sizeof(jpg_rgb444), &o, &why), MCR_OK);
+    CHECK_EQ(o.w, 13);
+    CHECK_EQ(o.h, 10);
+    CHECK(max_diff(o.rgb, ref_rgb444, sizeof(ref_rgb444)) <= 2);
+
+    /* 4:2:0, 24x16 (two MCUs wide), one colour: every pixel near it. */
+    CHECK_EQ(jpeg_run(jpg_solid420, sizeof(jpg_solid420), &o, &why), MCR_OK);
+    CHECK_EQ(o.w, 24);
+    CHECK_EQ(o.h, 16);
+    {
+        int worst = 0;
+        for (u32 i = 0; i < 24 * 16; i++) {
+            const u8 want[3] = {200, 60, 120};
+            const int d = max_diff(o.rgb + 3 * i, want, 3);
+            worst = d > worst ? d : worst;
+        }
+        CHECK(worst <= 4);
+    }
+
+    /* Progressive: refused with a reason, size still readable. */
+    CHECK(mre_jpeg_size(jpg_prog, sizeof(jpg_prog), &w, &h));
+    CHECK_EQ(w, 13);
+    CHECK_EQ(jpeg_run(jpg_prog, sizeof(jpg_prog), &o, &why), MCR_ERR_UNSUPPORTED);
+    CHECK(strcmp(why, "JPEG: progressive not supported") == 0);
+
+    /* Truncated or damaged data fails cleanly, never writes outside. */
+    for (u32 cut = 4; cut < sizeof(jpg_rgb444); cut += 37) {
+        const int st = jpeg_run(jpg_rgb444, cut, &o, &why);
+        CHECK(st == MCR_OK || st == MCR_ERR_FORMAT || st == -1);
+        CHECK_EQ(o.out_of_range, 0);
+    }
+    {
+        static u8 bad[sizeof(jpg_rgb444)];
+        memcpy(bad, jpg_rgb444, sizeof(bad));
+        for (u32 i = sizeof(bad) / 2; i < sizeof(bad) - 2; i += 3) {
+            bad[i] ^= 0x5A;
+        }
+        const int st = jpeg_run(bad, sizeof(bad), &o, &why);
+        CHECK(st == MCR_OK || st == MCR_ERR_FORMAT);
+        CHECK_EQ(o.out_of_range, 0);
+    }
+
+    /* Not a JPEG. */
+    CHECK_EQ(mre_jpeg_size((const u8 *)"GIF89a....", 10, &w, &h), 0);
+    CHECK_EQ(mre_jpeg_work_bytes((const u8 *)"GIF89a....", 10), 0);
+}
+
+/* Any API row by name, graphics or system. */
+static u32 call_any(mre_runtime *rt, const char *name, u32 a0, u32 a1, u32 a2, u32 a3)
+{
+    const u32 a[4] = { a0, a1, a2, a3 };
+    for (u16 i = 0; i < mre_rows_gfx_count; i++) {
+        if (strcmp(mre_rows_gfx[i].desc.name, name) == 0 && mre_rows_gfx[i].fn) {
+            return mre_rows_gfx[i].fn(rt, a);
+        }
+    }
+    for (u16 i = 0; i < mre_rows_sys_count; i++) {
+        if (strcmp(mre_rows_sys[i].desc.name, name) == 0 && mre_rows_sys[i].fn) {
+            return mre_rows_sys[i].fn(rt, a);
+        }
+    }
+    CHECK(0 && "row not found");
+    return 0;
+}
+
+static u32 put_wstr(mre_runtime *rt, const char *ascii)
+{
+    const u32 n = (u32)strlen(ascii);
+    const u32 at = mre_mem_alloc(rt, (n + 1u) * 2u);
+    for (u32 i = 0; i <= n; i++) {
+        const u8 c[2] = {(u8)ascii[i], 0};
+        mcr_arm_write_bytes(&rt->cpu, at + i * 2u, c, 2);
+    }
+    return at;
+}
+
+/* APIs the 2026-12-18 game batch asked for, and the font sizes. */
+static void test_mre_batch_apis(void)
+{
+    static mre_runtime rt;
+    CHECK_EQ(mre_runtime_init(&rt), MCR_OK);
+    CHECK_EQ(mre_runtime_open(&rt, zf_pack, sizeof(zf_pack), g_backing, sizeof(g_backing)), MCR_OK);
+
+    /* Fonts: medium by default; the three sizes differ (Gmobi checks that);
+     * vm_font_set_font_style does not change the size. */
+    const u32 hi = put_wstr(&rt, "Hi");
+    const u32 h_med = call_any(&rt, "vm_graphic_get_string_height", hi, 0, 0, 0);
+    call_any(&rt, "vm_graphic_set_font", 0, 0, 0, 0);
+    const u32 h_small = call_any(&rt, "vm_graphic_get_string_height", hi, 0, 0, 0);
+    const u32 w_small = call_any(&rt, "vm_graphic_get_string_width", hi, 0, 0, 0);
+    call_any(&rt, "vm_graphic_set_font", 2, 0, 0, 0);
+    const u32 h_large = call_any(&rt, "vm_graphic_get_string_height", hi, 0, 0, 0);
+    const u32 w_large = call_any(&rt, "vm_graphic_get_string_width", hi, 0, 0, 0);
+    CHECK_EQ(h_small, 14);
+    CHECK_EQ(h_med, 18);
+    CHECK_EQ(h_large, 24);
+    CHECK(w_small < w_large);
+    CHECK_EQ(w_large, call_any(&rt, "vm_graphic_get_character_width", 'H', 0, 0, 0) +
+                          call_any(&rt, "vm_graphic_get_character_width", 'i', 0, 0, 0));
+    CHECK_EQ(call_any(&rt, "vm_font_set_font_style", 1, 0, 0, 0), 0);
+    CHECK_EQ(call_any(&rt, "vm_graphic_get_character_height", 0, 0, 0, 0), 24);
+    CHECK_EQ(call_any(&rt, "vm_graphic_get_string_baseline", hi, 0, 0, 0), 19);
+    call_any(&rt, "vm_graphic_set_font", 7, 0, 0, 0);       /* not a size: medium */
+    CHECK_EQ(call_any(&rt, "vm_graphic_get_character_height", 0, 0, 0, 0), 18);
+
+    /* Small answers. */
+    CHECK_EQ(call_any(&rt, "vm_is_support_keyborad", 0, 0, 0, 0), 1);
+    CHECK_EQ(call_any(&rt, "vm_graphic_get_bits_per_pixel", 0, 0, 0, 0), 2);
+    {
+        const u32 p = call_any(&rt, "vm_get_gmobi_language", 0, 0, 0, 0);
+        char code[4] = {0};
+        CHECK(p != 0 && mcr_arm_read_cstr(&rt.cpu, p, code, sizeof(code)));
+        CHECK(strcmp(code, "en") == 0);
+    }
+
+    /* vm_ucs2_string: a UCS-2 copy; two results stay valid at once. */
+    {
+        const u32 a = mre_mem_alloc(&rt, 16);
+        const u32 b = mre_mem_alloc(&rt, 16);
+        mcr_arm_write_bytes(&rt.cpu, a, "e:\\mre", 7);
+        mcr_arm_write_bytes(&rt.cpu, b, "C:\\x", 5);
+        const u32 ua = call_any(&rt, "vm_ucs2_string", a, 0, 0, 0);
+        const u32 ub = call_any(&rt, "vm_ucs2_string", b, 0, 0, 0);
+        CHECK(ua != 0 && ub != 0 && ua != ub);
+        CHECK_EQ(guest16(&rt, ua), 'e');
+        CHECK_EQ(guest16(&rt, ua + 2), ':');
+        CHECK_EQ(guest16(&rt, ua + 10), 'e');
+        CHECK_EQ(guest16(&rt, ua + 12), 0);
+        CHECK_EQ(guest16(&rt, ub), 'C');
+        CHECK_EQ(guest16(&rt, ub + 8), 0);
+        CHECK_EQ(call_any(&rt, "vm_ucs2_string", 0, 0, 0, 0), 0);
+    }
+
+    /* Rows with no known layout: 0, and the buffer untouched. */
+    {
+        const u32 buf = mre_mem_alloc(&rt, 128);
+        const u8 fill[4] = {0xAB, 0xAB, 0xAB, 0xAB};
+        mcr_arm_write_bytes(&rt.cpu, buf, fill, 4);
+        CHECK_EQ(call_any(&rt, "vm_get_sysconf", buf, 0, 0, 0), 0);
+        CHECK_EQ(call_any(&rt, "vm_get_app_state_list", buf, 0, 0, 0), 0);
+        CHECK_EQ(guest32(&rt, buf), 0xABABABABu);
+    }
+
+    /* JPEG through both image calls; vm_dd_* reads it like the new API. */
+    {
+        const u32 j = mre_mem_alloc(&rt, sizeof(jpg_rgb444));
+        mcr_arm_write_bytes(&rt.cpu, j, jpg_rgb444, sizeof(jpg_rgb444));
+        const u32 c1 = call_any(&rt, "vm_graphic_load_image", j, sizeof(jpg_rgb444), 0, 0);
+        const u32 c2 = call_any(&rt, "vm_dd_load_image", j, sizeof(jpg_rgb444), 0, 0);
+        CHECK(c1 != 0 && (s32)c1 > 0);
+        CHECK(c2 != 0 && (s32)c2 > 0);
+        const u32 prop = call_any(&rt, "vm_dd_get_img_property", c2, 1, 0, 0);
+        CHECK_EQ(prop, c2 + 8u);
+        CHECK_EQ(guest16(&rt, prop + 6), 13);     /* width  */
+        CHECK_EQ(guest16(&rt, prop + 8), 10);     /* height */
+        CHECK_EQ(call_any(&rt, "vm_dd_get_frame_number", c2, 0, 0, 0), 1);
+        /* first pixel near Pillow's (ref_rgb444[0..2]) */
+        const u16 px = guest16(&rt, c2 + MRE_CANVAS_HDR);
+        const int r = ((px >> 11) & 31) * 255 / 31, g = ((px >> 5) & 63) * 255 / 63;
+        CHECK(r - ref_rgb444[0] < 12 && ref_rgb444[0] - r < 12);
+        CHECK(g - ref_rgb444[1] < 12 && ref_rgb444[1] - g < 12);
+        /* vm_dd_clean fills the whole canvas */
+        call_any(&rt, "vm_dd_clean", c2 + MRE_CANVAS_HDR, 0x07E0, 0, 0);
+        CHECK_EQ(guest16(&rt, c2 + MRE_CANVAS_HDR), 0x07E0);
+        CHECK_EQ(guest16(&rt, c2 + MRE_CANVAS_HDR + (13u * 10u - 1u) * 2u), 0x07E0);
+        call_any(&rt, "vm_graph_release_surface", c2, 0, 0, 0);
+        CHECK_EQ(call_any(&rt, "vm_dd_get_frame_number", c2, 0, 0, 0), 0);
+        /* a failed decode is NULL for vm_dd_load_image, an error code for the
+         * new call */
+        CHECK_EQ(call_any(&rt, "vm_dd_load_image", j, 8, 0, 0), 0);
+        CHECK((s32)call_any(&rt, "vm_graphic_load_image", j, 8, 0, 0) < 0);
+        /* progressive JPEG: refused cleanly */
+        const u32 pj = mre_mem_alloc(&rt, sizeof(jpg_prog));
+        mcr_arm_write_bytes(&rt.cpu, pj, jpg_prog, sizeof(jpg_prog));
+        CHECK_EQ(call_any(&rt, "vm_dd_load_image", pj, sizeof(jpg_prog), 0, 0), 0);
+    }
+    mre_runtime_close(&rt);
+}
+
 static void test_mre_elf(void)
 {
     static mre_runtime rt;
@@ -2192,6 +2446,8 @@ int main(void)
         { "mre-audio", test_mre_audio },
         { "mre-fmt", test_mre_fmt },
         { "mre-elf", test_mre_elf },
+        { "mre-jpeg", test_mre_jpeg },
+        { "mre-batch-apis", test_mre_batch_apis },
         { "profiles", test_profiles }
     };
     int i;

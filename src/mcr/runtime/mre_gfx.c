@@ -54,7 +54,7 @@ void mre_gfx_reset(mre_runtime *rt)
     rt->gfx.rects = 0;
     rt->gfx.images = 0;
     rt->gfx.texts = 0;
-    rt->gfx.font_id = 0;
+    rt->gfx.font_id = 1;   /* vmgraph.h: VM_MEDIUM_FONT is the default */
     rt->gfx.images_refused = 0;
     rt->gfx.last_image_w = 0;
     rt->gfx.last_image_h = 0;

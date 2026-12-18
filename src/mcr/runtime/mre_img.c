@@ -9,7 +9,8 @@
  *   GIF  87a/89a, first frame: global/local palette, graphic control
  *        extension transparency, LZW, interlace. Later frames are ignored.
  *   BMP  uncompressed 24/32-bit, 16-bit 565, 8/4/1-bit palette, both row orders.
- *   JPEG and others: refused with a named reason (no decoder yet).
+ *   JPEG baseline/extended 8-bit, greyscale or YCbCr (mre_jpeg.c); progressive
+ *        and others are refused with a named reason.
  *
  * In a canvas, a transparent pixel is written as the key colour (magenta
  * 0xF81F) and the canvas's transparent colour is set to it, so vm_graphic_blt
@@ -17,6 +18,7 @@
  */
 #include "mre_internal.h"
 #include "mcr_inflate.h"
+#include "mre_jpeg.h"
 
 typedef void (*img_sink)(void *ctx, u32 x, u32 y, u8 r, u8 g, u8 b, u8 a);
 
@@ -566,7 +568,7 @@ int mre_img_size(mre_runtime *rt, u32 addr, u32 len, u32 *w, u32 *h)
         *h = pi.h;
         return 1;
     }
-    return gif_size(d, len, w, h) || bmp_size(d, len, w, h);
+    return gif_size(d, len, w, h) || bmp_size(d, len, w, h) || mre_jpeg_size(d, len, w, h);
 }
 
 static mcr_status decode(mre_runtime *rt, const u8 *d, u32 len, img_sink sink, void *ctx)
@@ -582,7 +584,16 @@ static mcr_status decode(mre_runtime *rt, const u8 *d, u32 len, img_sink sink, v
     if (d[0] == 'B' && d[1] == 'M') {
         return bmp_decode(d, len, sink, ctx);
     }
-    return MCR_ERR_UNSUPPORTED;                 /* JPEG and others */
+    if (d[0] == 0xFF && d[1] == 0xD8) {
+        const u32 need = mre_jpeg_work_bytes(d, len);
+        u8 *work = need != 0 ? scratch(rt, 1, need) : MOS_NULL;
+        const char *why = "";
+        if (work == MOS_NULL) {
+            return need != 0 ? MCR_ERR_ARG : MCR_ERR_FORMAT;
+        }
+        return mre_jpeg_decode(d, len, work, need, sink, ctx, &why);
+    }
+    return MCR_ERR_UNSUPPORTED;
 }
 
 typedef struct {

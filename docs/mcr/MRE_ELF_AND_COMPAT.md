@@ -57,3 +57,54 @@ git clone --depth 1 https://github.com/BitcoinComfy/BitcoinMRE
 ./build/mrerun BitcoinMRE/arm/Default.vxp --ms 3000 --shots 2900 --out /tmp/vx
 ```
 Dòng `missing:` của `mrerun` liệt kê các import app gọi mà runtime chưa trả lời.
+
+## Game batch of 2026-12-18 (15 commercial VXPs supplied by the user)
+
+The files stay outside the repo. Each was run for 5 s with `mrerun` (OK, Down,
+OK, Right). Before the fixes, 12 of 15 ran. After them, 13 of 15 run, with no
+unanswered import.
+
+| Gap found | Fix |
+|---|---|
+| JPEG resources (Lock D Block splash, 80+ in G-FLY, Monster Match backgrounds) were refused | Baseline JPEG decoder `mre_jpeg.c`; 104/104 game JPEGs decode |
+| `vm_dd_load_image`, `vm_dd_initialize_clip_rect`, `vm_graph_release_surface` (Girl Tetris, SDK 2.x names) | The `vm_dd_*` group from `vmgfxold.h`, mapped to the vm_graphic calls the header pairs them with |
+| `vm_ucs2_string` (G-FLY passes the result to `vm_file_mkdir`) | ASCII to UCS-2 copy, two runtime slots |
+| `vm_is_support_keyborad`, `vm_graphic_get_bits_per_pixel` | 1 and 2, as `vmio.h` / `vmgraph.h` define |
+| `vm_get_gmobi_language` (Gangnam Puzzle dereferenced our 0) | `"en"`; the game copies 2 bytes and logs "sys lang: %s" |
+| `vm_get_sysconf`, `vm_get_app_state_list` (no header) | Rows with evidence UNKNOWN: buffer untouched, 0, as before |
+| One font size for all three `vm_graphic_set_font` sizes: Gmobi's GUI logs "Fails to calculate the font sizes" | Text drawn with the OS Inter fonts S/M/L (14/18/24 px); medium is the default (`vmgraph.h`) |
+| `vm_font_set_font_style(bold, italic, underline)` overwrote the font size | No effect, returns SUCCEED |
+
+Decoder accuracy, measured against Pillow:
+
+| Picture | Difference |
+|---|---|
+| Greyscale | Within 2 levels |
+| 4:4:4 | Within 2 levels |
+| Smooth 4:2:0 / 4:2:2 | Within 3 levels |
+
+The decoder replicates chroma (nearest), where Pillow interpolates. That
+shows only at sharp colour edges.
+
+These JPEG paths have no test file yet:
+
+- restart intervals;
+- 16-bit quantisation tables.
+
+### Open issue: Gmobi games
+
+Gangnam Puzzle and Sexygirl Puzzle stop with a memory fault on the key-up that
+follows the OK press on their title screen. Their own log reads
+`_handle_keyevt 2, -5` (down), then `1, -5` (up). Then a GUI routine is reached
+with a NULL widget, and reads `[NULL + 0xc]`.
+
+What has been ruled out:
+
+| Cause | How it was ruled out |
+|---|---|
+| A missing import | None is unanswered |
+| Key timing | Held 20 ms to 2.5 s, the same fault |
+| The ACTIVE system event at start | Removed in an experiment, the same fault |
+| Today's interpreter changes | The interpreter of `7e94e5a` faults at the same pc |
+
+The cause is still unknown.

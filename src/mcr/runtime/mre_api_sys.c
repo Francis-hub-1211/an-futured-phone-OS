@@ -376,6 +376,56 @@ static u32 to_ucs2(mre_runtime *rt, u32 dst, u32 size, u32 src, int gb)
 }
 
 static u32 h_ascii_to_ucs2(mre_runtime *rt, const u32 *a) { return to_ucs2(rt, a[0], a[1], a[2], 0); }
+
+/* vm_ucs2_string(VMSTR) -> VMWSTR. No prototype in the headers we have; the
+ * vmio.h example passes its result straight to vm_get_disk_free_space, and
+ * G-FLY passes it to vm_file_mkdir, so it returns a UCS-2 copy of an ASCII
+ * string that the caller does not free. The copy lives in a runtime block
+ * with two slots used in turn, so two results can be held at once (a source
+ * and a destination path); a third call reuses the first slot. Up to 127
+ * characters. */
+#define UCS2_SLOT 256u
+static u32 h_ucs2_string(mre_runtime *rt, const u32 *a)
+{
+    if (a[0] == 0) {
+        return 0;
+    }
+    if (rt->ucs2_ring == 0) {
+        rt->ucs2_ring = mre_mem_alloc(rt, 2u * UCS2_SLOT);
+        if (rt->ucs2_ring == 0) {
+            return 0;
+        }
+    }
+    const u32 dst = rt->ucs2_ring + (rt->ucs2_next & 1u) * UCS2_SLOT;
+    rt->ucs2_next++;
+    return to_ucs2(rt, dst, UCS2_SLOT, a[0], 0) == 0 ? dst : 0;
+}
+
+/* vm_get_gmobi_language(void) -> two-letter code. Gmobi's own call, in no
+ * header we have. What it returns is read from Gangnam Puzzle: it calls the
+ * function only when vm_get_sym_entry finds it, copies the first two bytes of
+ * the result into a 3-byte string and logs it as "sys lang: %s". So it is a
+ * pointer to a language code; "en" matches vm_get_language (English). */
+static u32 h_gmobi_language(mre_runtime *rt, const u32 *a)
+{
+    (void)a;
+    if (rt->lang2_str == 0) {
+        rt->lang2_str = guest_cstr(rt, "en");
+    }
+    return rt->lang2_str;
+}
+
+/* vm_get_sysconf / vm_get_app_state_list: in no header we have. Girl Tetris
+ * passes a fresh buffer (128 and 8000 bytes), frees it right after, and runs
+ * on whatever it got, so its layout matters nowhere we can see. The buffer is
+ * left untouched and 0 returned, as before these rows existed; they are listed
+ * so the gap is on record (evidence UNKNOWN) rather than silent. */
+static u32 h_unknown_zero(mre_runtime *rt, const u32 *a)
+{
+    (void)rt;
+    (void)a;
+    return 0;
+}
 static u32 h_gb_to_ucs2(mre_runtime *rt, const u32 *a) { return to_ucs2(rt, a[0], a[1], a[2], 1); }
 
 /* (VMSTR dst, VMINT size, VMWSTR src) */
@@ -563,6 +613,7 @@ static u32 h_app_log(mre_runtime *rt, const u32 *a) { (void)rt; (void)a; return 
 #define C MRE_EV_CONFIRMED
 #define S MRE_EV_STRONGLY_SUPPORTED
 #define I MRE_EV_INFERRED
+#define U MRE_EV_UNKNOWN
 
 const mre_row mre_rows_sys[] = {
     MRE_ROW("vm_malloc", ME, C, h_malloc, "vmstdlib.h: void* (int size); first-fit guest heap, zeroed"),
@@ -627,6 +678,11 @@ const mre_row mre_rows_sys[] = {
     MRE_ROW("vm_lower_case", SY, C, h_lower_case, "vmstdlib.h: (dst, src) ASCII"),
     MRE_ROW("vm_ascii_to_ucs2", SY, C, h_ascii_to_ucs2, "vmchset.h: (dst, size_bytes, src); 0 / -1"),
     MRE_ROW("vm_ucs2_to_ascii", SY, C, h_ucs2_to_ascii, "vmchset.h: (dst, size, src); non-ASCII -> '?'"),
+    MRE_ROW("vm_ucs2_string", SY, S, h_ucs2_string, "vmio.h example + G-FLY: ASCII -> UCS-2 copy, 2 runtime slots"),
+    MRE_ROW("vm_is_support_keyborad", SY, C, h_one, "vmio.h: VMINT (void); TRUE, the phone has a keypad"),
+    MRE_ROW("vm_get_gmobi_language", SY, I, h_gmobi_language, "no header; Gangnam Puzzle reads a 2-letter code: \"en\""),
+    MRE_ROW("vm_get_sysconf", SY, U, h_unknown_zero, "no header; buffer layout unknown: untouched, 0"),
+    MRE_ROW("vm_get_app_state_list", SY, U, h_unknown_zero, "no header; buffer layout unknown: untouched, 0"),
     MRE_ROW("vm_gb2312_to_ucs2", SY, I, h_gb_to_ucs2, "vmchset.h signature; ASCII kept, GB2312 characters -> '?' (no table yet)"),
     MRE_ROW("vm_chset_convert", SY, I, h_chset_convert, "vmchset.h: ASCII/UTF-8/GB2312 <-> UCS-2 for 7-bit text only"),
 

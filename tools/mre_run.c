@@ -36,6 +36,7 @@ static mre_runtime g_rt;
 static struct { char name[MRE_NAME_MAX]; u32 r0, r1, r2, r3, ret; } g_ring[RING];
 static u32 g_ring_n;
 static int g_trace_all;
+static u32 g_hold_ms = 150;   /* --hold N: how long each key stays down */
 static u32 g_watch[8];
 static int g_watch_n;
 static const char *g_seq;
@@ -67,7 +68,7 @@ static void on_call(void *user, const char *name, u32 r0, u32 r1, u32 r2, u32 r3
     g_ring[i].r0 = r0; g_ring[i].r1 = r1; g_ring[i].r2 = r2; g_ring[i].r3 = r3;
     g_ring[i].ret = ret;
     if (g_trace_all) {
-        char text[40];
+        char text[160];
         text[0] = '\0';
         if ((strcmp(name, "vm_load_resource") == 0 || strcmp(name, "vm_app_log") == 0) && r0 != 0) {
             mcr_arm_read_cstr(&g_rt.cpu, r0, text, sizeof(text));
@@ -235,6 +236,8 @@ int main(int argc, char **argv)
             quiet = 1;
         } else if (strcmp(argv[i], "--seq") == 0 && i + 1 < argc) {
             g_seq = argv[++i];
+        } else if (strcmp(argv[i], "--hold") == 0 && i + 1 < argc) {
+            g_hold_ms = (u32)strtoul(argv[++i], NULL, 0);
         } else if (strcmp(argv[i], "--trace") == 0) {
             g_trace_all = 1;
         } else if (strcmp(argv[i], "--watch") == 0 && i + 1 < argc && g_watch_n < 8) {
@@ -248,7 +251,7 @@ int main(int argc, char **argv)
     }
     if (path == NULL) {
         fprintf(stderr, "usage: mrerun game.vxp [--ms N] [--keys ms:key,...] "
-                        "[--shots ms,...] [--out dir] [--quiet]\n");
+                        "[--shots ms,...] [--out dir] [--quiet] [--hold ms] [--trace]\n");
         return 2;
     }
     f = fopen(path, "rb");
@@ -319,7 +322,7 @@ int main(int argc, char **argv)
             const int k = g_keys[next_key++].key;
             st = mre_runtime_key(&g_rt, MRE_KEY_DOWN, mre_key_from_mos(k), budget);
             pending_up = k;
-            up_at = now + 150;
+            up_at = now + g_hold_ms;
             if (st != MCR_OK) {
                 report("key_down", st);
                 fault = 1;

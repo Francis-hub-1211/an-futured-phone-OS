@@ -12,7 +12,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FILES = ["src/mcr/runtime/mre_api_gfx.c", "src/mcr/runtime/mre_api_sys.c"]
 SUB = {"G": "graphics", "SY": "system", "ME": "memory", "TI": "timer", "FI": "file",
        "SO": "sound", "RE": "resource"}
-EV = {"C": "CONFIRMED", "S": "STRONGLY_SUPPORTED", "I": "INFERRED"}
+EV = {"C": "CONFIRMED", "S": "STRONGLY_SUPPORTED", "I": "INFERRED", "U": "UNKNOWN"}
 ROW = re.compile(r'MRE_ROW\("([^"]+)",\s*(\w+),\s*(\w+),\s*(\w+),\s*"((?:[^"\\]|\\.)*)"\)')
 
 rows = []
@@ -26,7 +26,9 @@ out = ["# MRE API matrix", "",
        "`src/mcr/runtime/mre_api_gfx.c` và `mre_api_sys.c`. Đừng sửa tay.", "",
        "Nhãn: **CONFIRMED** (chữ ký và ý nghĩa từ header SDK), **STRONGLY_SUPPORTED**",
        "(header + hành vi game khớp), **INFERRED** (header cho hình dạng, ý nghĩa đọc từ",
-       "game hoặc OS này chưa làm được: không SIM, không mạng, chưa có âm thanh).",
+       "game hoặc OS này chưa làm được: không SIM, không mạng, chưa có âm thanh),",
+       "**UNKNOWN** (không có header; chỉ biết tên và cách game gọi, nên trả lời trung",
+       "tính và ghi lại khoảng trống thay vì đoán).",
        "Header tham chiếu: `gtrxAC/mre-makefile/sdk/include` (chỉ đọc chữ ký, không chép code).",
        "", "Import không có trong bảng: trả 0 và được đếm là *unanswered*.", "",
        "Tổng: %d hàm." % len(rows), "",

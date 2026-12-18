@@ -302,6 +302,9 @@ typedef struct {
     u8 exit_requested;     /* the app called vm_exit_app */
     u32 stat_block;        /* vm_get_malloc_stat answer, one block */
     u32 imei_str;          /* vm_get_imei / imsi answers, one block each */
+    u32 lang2_str;         /* vm_get_gmobi_language answer ("en") */
+    u32 ucs2_ring;         /* vm_ucs2_string: two 256-byte result slots */
+    u32 ucs2_next;
     u32 imsi_str;
 
     u32 svc_unknown;
