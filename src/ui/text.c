@@ -66,25 +66,84 @@ void mos_fb_gradient_dither(const mos_fb *fb, int x, int y, int w, int h, u16 to
     }
 }
 
+/* Fast RGB565 blend for per-pixel work. Spreads a pixel to 0x07E0F81F form
+ * (green in the high half, red and blue in the low half, with guard bits) so
+ * all three channels blend with one multiply. Alpha is quantised to 0..32,
+ * which is finer than the 16 coverage levels the shapes and glyphs produce; a
+ * channel is at most 1 LSB from an exact blend, and 0 and 256 are exact.
+ * mos_mix565 stays exact for colour arithmetic (gradient stops, tints). */
+static inline u32 spread565(u16 c)
+{
+    const u32 v = c;
+    return (v | (v << 16)) & 0x07E0F81Fu;
+}
+
+static inline u16 blend_spread(u16 dst, u32 src_spread, u32 a32)
+{
+    const u32 d = spread565(dst);
+    const u32 r = (d + (((src_spread - d) * a32) >> 5)) & 0x07E0F81Fu;
+    return (u16)(r | (r >> 16));
+}
+
+static inline u32 alpha32(int alpha)
+{
+    return (u32)(alpha + 4) >> 3; /* 0..256 -> 0..32 */
+}
+
 static void blend_px(const mos_fb *fb, int x, int y, u16 color, int alpha)
 {
-    if (alpha <= 0 || fb->pixels == MOS_NULL || x < 0 || y < 0 || x >= fb->width ||
-        y >= fb->height) {
+    if (alpha <= 0 || (unsigned)x >= (unsigned)fb->width || (unsigned)y >= (unsigned)fb->height ||
+        fb->pixels == MOS_NULL) {
         return;
     }
     u16 *p = fb->pixels + y * fb->width + x;
-    *p = alpha >= 256 ? color : mos_mix565(*p, color, alpha);
+    *p = alpha >= 256 ? color : blend_spread(*p, spread565(color), alpha32(alpha));
+}
+
+/* Clips (x, y, w, h) to the framebuffer. Returns 0 when nothing is left. */
+static int clip_rect(const mos_fb *fb, int *x, int *y, int *w, int *h)
+{
+    int x0 = *x < 0 ? 0 : *x;
+    int y0 = *y < 0 ? 0 : *y;
+    int x1 = *x + *w;
+    int y1 = *y + *h;
+    if (x1 > fb->width) {
+        x1 = fb->width;
+    }
+    if (y1 > fb->height) {
+        y1 = fb->height;
+    }
+    if (fb->pixels == MOS_NULL || x0 >= x1 || y0 >= y1) {
+        return 0;
+    }
+    *x = x0;
+    *y = y0;
+    *w = x1 - x0;
+    *h = y1 - y0;
+    return 1;
 }
 
 void mos_fb_blend(const mos_fb *fb, int x, int y, int w, int h, u16 color, int alpha)
 {
+    if (alpha <= 0) {
+        return;
+    }
     if (alpha >= 256) {
         mos_fb_fill(fb, x, y, w, h, color);
         return;
     }
-    for (int row = y; row < y + h; row++) {
-        for (int col = x; col < x + w; col++) {
-            blend_px(fb, col, row, color, alpha);
+    if (!clip_rect(fb, &x, &y, &w, &h)) {
+        return;
+    }
+    const u32 sc = spread565(color);
+    const u32 a = alpha32(alpha);
+    if (a == 0) {
+        return;
+    }
+    for (int row = 0; row < h; row++) {
+        u16 *p = fb->pixels + (y + row) * fb->width + x;
+        for (int col = 0; col < w; col++) {
+            p[col] = blend_spread(p[col], sc, a);
         }
     }
 }
@@ -106,6 +165,16 @@ static int round_cover(int px, int py, int x, int y, int w, int h, int r)
     }
     if (rr * 2 > y1 - y0) {
         rr = (y1 - y0) / 2;
+    }
+    /* Fast paths, exact: the 16 samples of a pixel span px*8+1 .. px*8+7. */
+    const int sx_lo = px * 8 + 1, sx_hi = px * 8 + 7;
+    const int sy_lo = py * 8 + 1, sy_hi = py * 8 + 7;
+    if (sx_hi < x0 || sx_lo >= x1 || sy_hi < y0 || sy_lo >= y1) {
+        return 0; /* every sample outside the box */
+    }
+    if (sx_lo >= x0 && sx_hi < x1 && sy_lo >= y0 && sy_hi < y1 &&
+        ((sx_lo >= x0 + rr && sx_hi < x1 - rr) || (sy_lo >= y0 + rr && sy_hi < y1 - rr))) {
+        return 16; /* every sample inside, and none in a corner zone */
     }
     const int lim = rr * rr;
     int n = 0;
@@ -264,8 +333,26 @@ void mos_fb_disc(const mos_fb *fb, int cx, int cy, int r, u16 color, int alpha)
     }
     /* Centre at the middle of pixel (cx, cy). */
     const int ox = cx * 8 + 4, oy = cy * 8 + 4, lim = r * 8 * r * 8;
+    /* A pixel's samples lie within 3*sqrt(2) < 5 (1/8 px) of its centre, so a
+     * centre within R-5 has all 16 inside and one beyond R+5 has none: exact. */
+    const int R = r * 8;
+    const int full = R > 5 ? (R - 5) * (R - 5) : -1;
+    const int none = (R + 5) * (R + 5);
     for (int py = cy - r - 1; py <= cy + r + 1; py++) {
+        if ((unsigned)py >= (unsigned)fb->height) {
+            continue;
+        }
+        const int pcy = py * 8 + 4 - oy;
         for (int px = cx - r - 1; px <= cx + r + 1; px++) {
+            const int pcx = px * 8 + 4 - ox;
+            const int d2 = pcx * pcx + pcy * pcy;
+            if (d2 >= none) {
+                continue;
+            }
+            if (d2 <= full) {
+                blend_px(fb, px, py, color, alpha);
+                continue;
+            }
             int n = 0;
             for (int j = 0; j < 4; j++) {
                 const int dy = py * 8 + k_sub[j] - oy;
@@ -298,8 +385,40 @@ void mos_fb_line(const mos_fb *fb, int x0, int y0, int x1, int y1, int width, u1
     const int pad = width / 2 + 2;
     const int minx = (x0 < x1 ? x0 : x1) - pad, maxx = (x0 > x1 ? x0 : x1) + pad;
     const int miny = (y0 < y1 ? y0 : y1) - pad, maxy = (y0 > y1 ? y0 : y1) + pad;
+    /* Exact fast paths, as for the disc: decide from the pixel centre when it
+     * is more than 5/8 px (> the 3*sqrt(2)/8 sample spread) from the edge. */
+    const s64 in_r = half > 5 ? half - 5 : -1;
+    const s64 out_r = half + 5;
     for (int py = miny; py <= maxy; py++) {
+        if ((unsigned)py >= (unsigned)fb->height) {
+            continue;
+        }
         for (int px = minx; px <= maxx; px++) {
+            {
+                const s64 cxp = px * 8 + 4, cyp = py * 8 + 4;
+                const s64 wx = cxp - ax, wy = cyp - ay;
+                const s64 dot = wx * vx + wy * vy;
+                s64 num, den; /* centre distance^2 = num / den */
+                if (len2 == 0 || dot <= 0) {
+                    num = wx * wx + wy * wy;
+                    den = 1;
+                } else if (dot >= len2) {
+                    const s64 ex = cxp - bx, ey = cyp - by;
+                    num = ex * ex + ey * ey;
+                    den = 1;
+                } else {
+                    const s64 cross = wx * vy - wy * vx;
+                    num = cross * cross;
+                    den = len2;
+                }
+                if (num >= out_r * out_r * den) {
+                    continue;
+                }
+                if (in_r >= 0 && num <= in_r * in_r * den) {
+                    blend_px(fb, px, py, color, 256);
+                    continue;
+                }
+            }
             int n = 0;
             for (int j = 0; j < 4; j++) {
                 const s64 sy = py * 8 + k_sub[j];
@@ -345,17 +464,30 @@ void mos_fb_mask4_alpha(const mos_fb *fb, int x, int y, int w, int h, const u8 *
     if (bits == MOS_NULL || fb->pixels == MOS_NULL || alpha <= 0) {
         return;
     }
-    int i = 0;
+    /* Coverage level 0..15 -> blend weight 0..32, scaled by alpha. */
+    u32 lut[16];
+    for (int level = 0; level < 16; level++) {
+        const int a = level == 15 ? 256 : level * 17;
+        lut[level] = alpha32(alpha >= 256 ? a : a * alpha >> 8);
+    }
+    const u32 sc = spread565(color);
+    /* Visible columns of the mask. */
+    const int c0 = x < 0 ? -x : 0;
+    const int c1 = x + w > fb->width ? fb->width - x : w;
     for (int row = 0; row < h; row++) {
         const int py = y + row;
-        for (int col = 0; col < w; col++, i++) {
+        if ((unsigned)py >= (unsigned)fb->height || c0 >= c1) {
+            continue;
+        }
+        u16 *line = fb->pixels + py * fb->width + x;
+        int i = row * w + c0;
+        for (int col = c0; col < c1; col++, i++) {
             const u8 b = bits[i >> 1];
-            const int level = (i & 1) ? (b & 0x0F) : (b >> 4);
-            if (level == 0 || py < 0 || py >= fb->height) {
+            const u32 a = lut[(i & 1) ? (b & 0x0F) : (b >> 4)];
+            if (a == 0) {
                 continue;
             }
-            const int a = level == 15 ? 256 : level * 17;
-            blend_px(fb, x + col, py, color, alpha >= 256 ? a : a * alpha >> 8);
+            line[col] = a >= 32 ? color : blend_spread(line[col], sc, a);
         }
     }
 }
@@ -391,8 +523,9 @@ void mos_fb_blit_scaled_alpha(const mos_fb *dst, const u16 *src, int sw, int sh,
                 sx_fp += step_x;
             }
         } else {
+            const u32 a = alpha32(alpha);
             for (int ox = x0; ox < x1; ox++) {
-                drow[ox] = mos_mix565(drow[ox], srow[sx_fp >> 16], alpha);
+                drow[ox] = blend_spread(drow[ox], spread565(srow[sx_fp >> 16]), a);
                 sx_fp += step_x;
             }
         }

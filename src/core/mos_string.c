@@ -1,9 +1,36 @@
 #include "mos_string.h"
 
+/* Word access that may alias any type: memcpy/memset read and write memory
+ * that was stored as u16 pixels or guest bytes, so the compiler must not use
+ * type-based alias analysis across these accesses. */
+typedef u32 __attribute__((may_alias)) mos_word;
+
+/* Both pointers 4-byte aligned: copy 16 bytes per iteration as words. The ARM
+ * payload is built soft-float with no NEON and -fno-builtin, so this loop is
+ * all the copying it gets; a byte loop made every 150 KB frame copy 4x slower. */
 void *mos_memcpy(void *dst, const void *src, size_t n)
 {
     u8 *d = (u8 *)dst;
     const u8 *s = (const u8 *)src;
+    if ((((uintptr_t)d | (uintptr_t)s) & 3u) == 0) {
+        mos_word *dw = (mos_word *)d;
+        const mos_word *sw = (const mos_word *)s;
+        while (n >= 16) {
+            dw[0] = sw[0];
+            dw[1] = sw[1];
+            dw[2] = sw[2];
+            dw[3] = sw[3];
+            dw += 4;
+            sw += 4;
+            n -= 16;
+        }
+        while (n >= 4) {
+            *dw++ = *sw++;
+            n -= 4;
+        }
+        d = (u8 *)dw;
+        s = (const u8 *)sw;
+    }
     while (n--) {
         *d++ = *s++;
     }
@@ -13,6 +40,29 @@ void *mos_memcpy(void *dst, const void *src, size_t n)
 void *mos_memset(void *dst, int value, size_t n)
 {
     u8 *d = (u8 *)dst;
+    /* Byte-fill up to a word boundary, then fill words. */
+    while (n > 0 && ((uintptr_t)d & 3u) != 0) {
+        *d++ = (u8)value;
+        n--;
+    }
+    if (n >= 4) {
+        const u32 b = (u8)value;
+        const u32 v = b | (b << 8) | (b << 16) | (b << 24);
+        mos_word *dw = (mos_word *)d;
+        while (n >= 16) {
+            dw[0] = v;
+            dw[1] = v;
+            dw[2] = v;
+            dw[3] = v;
+            dw += 4;
+            n -= 16;
+        }
+        while (n >= 4) {
+            *dw++ = v;
+            n -= 4;
+        }
+        d = (u8 *)dw;
+    }
     while (n--) {
         *d++ = (u8)value;
     }

@@ -175,9 +175,18 @@ static int key_from_name(const char *name)
     return MOS_KEY_NONE;
 }
 
+/* --time YYYY-MM-DDTHH:MM:SS pins the clock, so screenshots are reproducible
+ * and two builds can be compared pixel for pixel. */
+static int g_fixed_time;
+static int g_ft[6];
+
 /* Local wall clock, so the home and clock screens show real time. */
 static void apply_local_time(mos_shell *sh)
 {
+    if (g_fixed_time) {
+        mos_shell_set_time(sh, g_ft[0], g_ft[1], g_ft[2], g_ft[3], g_ft[4], g_ft[5]);
+        return;
+    }
     const time_t now = time(NULL);
     const struct tm *lt = localtime(&now);
     if (lt != NULL) {
@@ -208,6 +217,13 @@ int main(int argc, char **argv)
             g_settings_path = argv[++i];
         } else if (strcmp(argv[i], "--no-store") == 0) {
             g_settings_path = NULL;
+        } else if (strcmp(argv[i], "--time") == 0 && i + 1 < argc) {
+            if (sscanf(argv[++i], "%d-%d-%dT%d:%d:%d", &g_ft[0], &g_ft[1], &g_ft[2], &g_ft[3],
+                       &g_ft[4], &g_ft[5]) != 6) {
+                fprintf(stderr, "moshost: --time wants YYYY-MM-DDTHH:MM:SS\n");
+                return 2;
+            }
+            g_fixed_time = 1;
         } else {
             fprintf(stderr, "moshost: unknown argument %s\n", argv[i]);
             return 2;

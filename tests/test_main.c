@@ -617,20 +617,29 @@ static void test_launcher(void)
     CHECK(non_bg > 5000);
 
     /* S60 p.32, Figure 23b: the focused grid item is framed, not filled. */
-    int sel_hits = 0;
     int edge_hits = 0;
     int white_hits = 0;
-    for (int i = 0; i < FB_W * FB_H; i++) {
-        if (g_fb_pixels[i] == MOS_COL_SEL) {
-            sel_hits++;
-        } else if (g_fb_pixels[i] == MOS_COL_SEL_EDGE) {
-            edge_hits++;
-        } else if (g_fb_pixels[i] == MOS_COL_TITLE) {
-            white_hits++;
+    int sel_run = 0; /* longest horizontal run of the list-highlight colour */
+    for (int y = 0; y < FB_H; y++) {
+        int run = 0;
+        for (int x = 0; x < FB_W; x++) {
+            const u16 c = g_fb_pixels[y * FB_W + x];
+            run = c == MOS_COL_SEL ? run + 1 : 0;
+            if (run > sel_run) {
+                sel_run = run;
+            }
+            if (c == MOS_COL_SEL_EDGE) {
+                edge_hits++;
+            } else if (c == MOS_COL_TITLE) {
+                white_hits++;
+            }
         }
     }
     CHECK(edge_hits > 200); /* two 1px rings around the focused cell */
-    CHECK(sel_hits == 0);   /* the grid never uses the list highlight bar */
+    /* The grid never draws the list highlight bar. A bar is a solid run as wide
+     * as the cell (~70 px); an anti-aliased edge pixel may happen to land on the
+     * same 565 value, so count shape, not single pixels. */
+    CHECK(sel_run < 8);
     CHECK(white_hits > 300);
 
     /* Inside the frame the wallpaper still shows: the tile is not filled. */
