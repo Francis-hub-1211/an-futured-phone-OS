@@ -1,9 +1,10 @@
 # Nghiên cứu loa / âm thanh — Nokia 215 4G (TA-1272, UMS9117/T117)
 
 Ngày: 2026-12-18. Trạng thái: dịch vụ âm thanh của OS **OS INTEGRATED** (giả lập
-web + host test); driver loa TA-1272 **RESEARCHED**, chưa có code, chưa DEVICE
-VERIFIED. Không có địa chỉ thanh ghi nào trong tài liệu này: chưa có
-nguồn đáng tin, và repo cấm tự đặt.
+web + host test); lớp "feed" độc lập phần cứng **HOST TESTED**; khung driver ARM
+**BUILD PASSED** nhưng **không chạm phần cứng** (stub); driver loa TA-1272 thật
+**RESEARCHED**, chưa DEVICE VERIFIED. Không có địa chỉ thanh ghi nào trong tài
+liệu này: chưa có nguồn đáng tin, và repo cấm tự đặt.
 
 ## 1. Phần cứng âm thanh đã biết (nguồn công khai)
 
@@ -74,7 +75,7 @@ trị này để mở (UNKNOWN) cho đến khi có nguồn công khai hoặc đo
 | A | API âm thanh của OS: `mos_audio_*` (beep/tone, PCM mono 16-bit, mixer vài kênh, âm lượng) + hook `audio_write` trong `mos_platform` | Không | CODE + HOST TESTED |
 | B | Backend web (WebAudio) và host (ghi WAV để test) — nghe được trong bản giả lập; nối `vm_midi_*`/`vm_audio_*` của MRE vào mixer | Không | OS INTEGRATED (giả lập) |
 | C | Phân tích tĩnh firmware gốc: xác định codec, đường PCM, chân PA | Cần file `.PAC` | RESEARCHED có bằng chứng |
-| D | Driver ARM tối thiểu: phát một tone qua loa | Máy thật | DEVICE VERIFIED khi nghe được |
+| D | Driver ARM: phát một tone qua loa | Máy thật + 4 địa chỉ đã xác minh | Khung xong (BUILD PASSED); 3 hàm vbc_hw_* chờ địa chỉ |
 
 Pha A–B làm được ngay và không giả định gì về phần cứng; pha D chỉ được ghi
 "hoạt động" khi đã nghe tiếng trên máy thật.
@@ -111,3 +112,54 @@ thời gian MIDI ±10 ms, repeat, stop, file từ chối, 300 file hỏng ngẫu
 cắt cụt không treo/không đọc lố) — thử đột biến sai tempo thì test FAIL;
 mcrtest nhóm `mre-audio` (15 kiểm tra) gọi qua bảng API với dữ liệu trong bộ
 nhớ game; chạy wasm bằng Node: tiếng phím có đỉnh 2880, im lặng khi tắt tiếng.
+
+## 7. Tìm địa chỉ thanh ghi (2026-12-18, lượt Opus 4.8)
+
+Mục tiêu: lấy base VBC, kênh DMA, đường tới SC2720, chân PA để viết driver thật.
+Kết quả: **không lấy được giá trị nào có bằng chứng**, nên không viết số vào code.
+
+Đã thử (an toàn, chỉ đọc):
+- **Quét chuỗi tìm địa chỉ tuyệt đối** như đã làm cho LCD (`LCDC: [0x20800110]`).
+  Các chuỗi dump thanh ghi âm thanh chỉ in **offset** `0x%04x` (ví dụ
+  `@vbc:reg 0x%04x`, `sc2720:codec ana 0x%04x`, `.@CTL_BASE_AON_APB reg 0x%04x`),
+  **không** nhúng base tuyệt đối. Nên cách này không ra base cho âm thanh.
+- **Nguồn công khai (Linux/DTS, cộng đồng feature-phone).** Chỉ có sơ đồ cho
+  SoC smartphone (UMS512: AON APB `0x327d0000`, audcp `0x3350d000`…) — **khác
+  hẳn** feature-phone UMS9117, không dùng được. `spreadtrum_flash`/`fpdoom` cho
+  SC6531/UMS9117 chưa công bố map thanh ghi âm thanh.
+
+Thông tin kiến trúc **mới xác nhận được** từ chuỗi (không phải địa chỉ):
+- **SC2720 truy cập qua ADI** (Analog Die Interface): `ADI_IS_Analogdie_reg(addr)`,
+  `adi_rd_data`, `RD_VALUE_SHIFT/MASK`, `RD_ADDR_MASK`. Base ADI: UNKNOWN.
+- **`CTL_BASE_AON_APB`** là base bus điều khiển AON (tên xác nhận; địa chỉ UNKNOWN).
+- **PA loa ngoài không phải một chân GPIO đơn.** `__sprd_codec_ext_pa_ctl` phát
+  lại **chuỗi ghi kiểu MIPI lưu trong NV**: `mipi_enable_config[]`,
+  `mipi_high_mode_config[]`, `MIPI_PA_ENABLE_CNT`, `MIPI_PA_MODE_CNT`. Vì vậy
+  driver PA phải đọc chuỗi này từ NV, không thể hard-code một GPIO.
+- Chip âm thanh số: VBC, có DAC0/1 + ADC0/1, nạp bằng DMA (đã ghi ở §4b).
+
+Vì sao dừng ở đây: lấy các base này cần disassemble và truy vết lệnh ghi thanh
+ghi trong KernelImg. Cả hằng số lẫn kết quả đều **không kiểm chứng được** nếu
+không có máy thật, nên theo quy tắc repo (không bịa địa chỉ; chỉ DEVICE VERIFIED
+khi nghe được tiếng) mình không đưa số đoán vào driver.
+
+## 8. Đã làm thay vào đó: phần độc lập phần cứng (lượt Opus 4.8)
+
+Tách đôi driver output: phần **không cần địa chỉ** làm xong và test; phần chạm
+phần cứng để trống, chờ 4 giá trị trên.
+
+- **`src/audio/mos_audio_feed.c` + `.h`** — lớp "feed": vòng đệm đôi (N buffer)
+  mà một DAC+DMA tuần hoàn sẽ phát; mỗi lần một buffer phát xong, `on_complete`
+  đổ khối `mos_audio_render()` kế tiếp vào đúng buffer đó. Đếm số buffer im lặng
+  liên tiếp để backend tắt bộ khuếch đại khi rảnh (tiết kiệm pin, tránh rè).
+  Chỉ số nguyên, không chạm thanh ghi. **HOST TESTED**: 17 kiểm tra (xoay vòng
+  buffer, đếm im lặng reset khi có tiếng, không ghi tràn bộ đệm — có chặn guard),
+  thử đột biến (bỏ xoay vòng / bỏ reset) đều FAIL như mong đợi.
+- **`src/drivers/audio_vbc.c` + `mos_audio_vbc.h`** — khung driver ARM: cấu trúc
+  đầy đủ (ring 4×10 ms, feed, 3 hàm `vbc_hw_start` / `vbc_hw_stop` / `ext_pa_set`
+  cô lập), nhưng **không ghi MMIO** (không có địa chỉ). `mos_audio_vbc_init()`
+  giữ `mos_audio_output() = 0`, log "no VBC driver … silent". Gọi từ `arm_main.c`.
+  **BUILD PASSED**, không đổi hành vi máy (vẫn im lặng, an toàn).
+
+Khi có 4 giá trị đã xác minh: chỉ cần điền 3 thân hàm `vbc_hw_*`, rồi
+`mos_audio_set_output(1)` và ghi DEVICE VERIFIED **sau khi nghe được tone**.

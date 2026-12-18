@@ -67,10 +67,10 @@ MCR_SRC="src/mcr/core/mcr_core.c src/mcr/core/mcr_time.c \
          src/mcr/runtime/mre_lifecycle.c src/mcr/runtime/mre_fs.c \
          src/mcr/runtime/mre_api_gfx.c src/mcr/runtime/mre_api_sys.c \
          src/mcr/diagnostics/mcr_diag.c"
-COMMON="src/core/mos_string.c src/core/mos_printf.c src/core/mos_log.c src/audio/mos_audio.c \
+COMMON="src/core/mos_string.c src/core/mos_printf.c src/core/mos_log.c src/audio/mos_audio.c src/audio/mos_audio_feed.c \
         src/core/mos_settings.c \
         src/core/mos_hw.c src/core/mos_cap.c src/board/board_ta1272.c \
-        src/board/ta1272_drivers.c src/drivers/kpd_matrix.c src/drivers/lcd_dcs.c \
+        src/board/ta1272_drivers.c src/drivers/kpd_matrix.c src/drivers/lcd_dcs.c src/drivers/audio_vbc.c \
         src/ui/fb.c src/ui/font5x7.c src/ui/image.c src/ui/launcher.c src/ui/shell.c \
         src/ui/settings.c src/ui/apps.c \
         src/ui/text.c src/ui/font_data.c src/ui/icon_data.c src/ui/i18n.c \

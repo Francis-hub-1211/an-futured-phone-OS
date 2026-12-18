@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "mos_audio.h"
+#include "mos_audio_feed.h"
 #include "mos_board.h"
 #include "mos_cap.h"
 #include "mos_classfile.h"
@@ -2555,6 +2556,64 @@ static void test_audio(void)
     CHECK_EQ(mos_audio_active(), 0);
 }
 
+/* ------------------------------------------------------- audio feed -- */
+
+static void test_audio_feed(void)
+{
+    enum { NB = 4, FR = 160 };
+    static s16 store[2 + NB * FR + 2];
+    const s16 G = (s16)0x5A5A;
+    store[0] = store[1] = G;                 /* guard bytes before */
+    store[2 + NB * FR] = store[3 + NB * FR] = G; /* and after */
+    s16 *buf = store + 2;
+    mos_audio_feed feed;
+
+    mos_audio_init();
+    mos_audio_set_master(256);
+    mos_audio_set_output(1);
+
+    CHECK_EQ(mos_audio_feed_init(&feed, buf, 1, FR), 0);   /* nbuf < 2 */
+    CHECK_EQ(mos_audio_feed_init(&feed, buf, NB, 0), 0);   /* frames < 1 */
+    CHECK_EQ(mos_audio_feed_init(MOS_NULL, buf, NB, FR), 0);
+    CHECK_EQ(mos_audio_feed_init(&feed, buf, NB, FR), 1);
+
+    /* Idle: priming renders silence, and completions stay silent and count up. */
+    mos_audio_stop_all();
+    mos_audio_feed_prime(&feed);
+    CHECK_EQ((const s16 *)mos_audio_feed_next_buffer(&feed), buf);
+    CHECK(mos_audio_feed_on_complete(&feed) >= 1);
+    CHECK(mos_audio_feed_on_complete(&feed) >= 2);
+
+    /* A long tone: refilled buffers carry sound, so the silence count is 0 and
+     * next_buffer walks the ring. */
+    CHECK(mos_audio_tone(1000, 5000, 200, MOS_WAVE_SQUARE) >= 0);
+    mos_audio_feed_prime(&feed);
+    int nonsilent = 0;
+    for (int i = 0; i < NB; i++) {
+        const s16 *nb = mos_audio_feed_next_buffer(&feed);
+        CHECK_EQ(nb, buf + i * FR);
+        if (mos_audio_feed_on_complete(&feed) == 0) {
+            nonsilent++;
+        }
+    }
+    CHECK(nonsilent >= NB - 1);
+    CHECK_EQ((const s16 *)mos_audio_feed_next_buffer(&feed), buf); /* wrapped */
+
+    /* After the sound stops and releases, completions report rising silence. */
+    mos_audio_stop_all();
+    for (int i = 0; i < NB + 2; i++) {
+        mos_audio_feed_on_complete(&feed);
+    }
+    const u32 a = mos_audio_feed_on_complete(&feed);
+    const u32 b = mos_audio_feed_on_complete(&feed);
+    CHECK(b == a + 1);
+
+    /* The guard samples on both sides were never touched. */
+    CHECK(store[0] == G && store[1] == G);
+    CHECK(store[2 + NB * FR] == G && store[3 + NB * FR] == G);
+    mos_audio_set_output(0);
+}
+
 int main(void)
 {
     printf("MasstelOS host tests\n");
@@ -2580,6 +2639,7 @@ int main(void)
     test_apps_scene_cache();
     test_home_stopwatch_scene_cache();
     test_audio();
+    test_audio_feed();
 
     printf("%d checks, %d failure(s)\n", g_checks, g_failures);
     if (g_halted) {

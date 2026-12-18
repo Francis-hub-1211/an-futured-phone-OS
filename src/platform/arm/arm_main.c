@@ -11,6 +11,7 @@
  * with the real memory layout, so the only missing pieces are the drivers.
  */
 #include "mos_fb.h"
+#include "mos_audio_vbc.h"
 #include "mos_game.h"
 #include "mos_image.h"
 #include "mos_shell.h"
@@ -194,6 +195,10 @@ int kmain(void)
     } else {
         mos_log("image: none at 0x%08x\n", (unsigned)MOS_IMAGE_BASE);
     }
+
+    /* Audio output: stub today (no verified VBC/codec registers), so this
+     * reports "silent" and leaves mos_audio_output() at 0. */
+    mos_audio_vbc_init();
 
     mos_shell_init(&g_ui);
     if (have_image) {
