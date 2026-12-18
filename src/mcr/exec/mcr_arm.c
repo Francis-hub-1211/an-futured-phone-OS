@@ -30,6 +30,7 @@ static void cache_clear(mcr_arm *cpu)
     cpu->wr_host = MOS_NULL;
     cpu->code_lo = cpu->code_len = cpu->code_span = 0;
     cpu->code_host = MOS_NULL;
+    cpu->hint0 = cpu->hint1 = 0;
 }
 
 void mcr_arm_reset(mcr_arm *cpu)
@@ -103,11 +104,22 @@ static int region_has(const mcr_arm_region *r, u32 addr, u32 size)
     return r->used && addr >= r->base && size <= r->size && addr - r->base <= r->size - size;
 }
 
-static int region_index(const mcr_arm *cpu, u32 addr, u32 size)
+static int region_index(mcr_arm *cpu, u32 addr, u32 size)
 {
     int i;
+    if (region_has(&cpu->regions[cpu->hint1], addr, size)) {
+        const u8 t = cpu->hint0;
+        cpu->hint0 = cpu->hint1;
+        cpu->hint1 = t;
+        return cpu->hint0;
+    }
+    if (region_has(&cpu->regions[cpu->hint0], addr, size)) {
+        return cpu->hint0;
+    }
     for (i = 0; i < MCR_ARM_REGIONS; i++) {
         if (region_has(&cpu->regions[i], addr, size)) {
+            cpu->hint1 = cpu->hint0;
+            cpu->hint0 = (u8)i;
             return i;
         }
     }

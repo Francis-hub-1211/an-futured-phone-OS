@@ -96,6 +96,10 @@ struct mcr_arm {
     u8 *wr_host;
     u32 code_lo, code_len, code_span;
     const u8 *code_host;
+    /* The two regions most recently found by a table scan, tried first on a
+     * miss (code that alternates between, say, stack and heap). Hints only:
+     * each is checked like any table entry. */
+    u8 hint0, hint1;
 };
 
 void mcr_arm_reset(mcr_arm *cpu);
