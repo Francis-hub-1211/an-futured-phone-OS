@@ -1625,6 +1625,73 @@ static void test_shell_anim(void)
     CHECK_EQ(sh.anim_phase, 0);
 }
 
+
+/* Scaled-alpha blit and the wallpaper cache (src/ui/text.c, launcher.c). */
+static void test_fb_ops_cache(void)
+{
+    mos_fb fb;
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+
+    /* A 2x2 source, each pixel a distinct colour. */
+    static const u16 src[4] = {0xF800, 0x07E0, 0x001F, 0xFFFF};
+
+    /* 1:1 blit, full alpha = exact copy at the destination. */
+    mos_fb_clear(&fb, 0);
+    mos_fb_blit_scaled_alpha(&fb, src, 2, 2, 10, 10, 2, 2, 256);
+    CHECK_EQ(g_fb_pixels[10 * FB_W + 10], 0xF800);
+    CHECK_EQ(g_fb_pixels[10 * FB_W + 11], 0x07E0);
+    CHECK_EQ(g_fb_pixels[11 * FB_W + 10], 0x001F);
+    CHECK_EQ(g_fb_pixels[11 * FB_W + 11], 0xFFFF);
+    CHECK_EQ(g_fb_pixels[10 * FB_W + 12], 0); /* nothing spilled past the rect */
+
+    /* Alpha 0 leaves the destination untouched. */
+    mos_fb_clear(&fb, 0x1234);
+    mos_fb_blit_scaled_alpha(&fb, src, 2, 2, 0, 0, 2, 2, 0);
+    CHECK_EQ(g_fb_pixels[0], 0x1234);
+
+    /* 2x scale: each source pixel covers a 2x2 block. */
+    mos_fb_clear(&fb, 0);
+    mos_fb_blit_scaled_alpha(&fb, src, 2, 2, 0, 0, 4, 4, 256);
+    CHECK_EQ(g_fb_pixels[0], 0xF800);
+    CHECK_EQ(g_fb_pixels[1], 0xF800);
+    CHECK_EQ(g_fb_pixels[2], 0x07E0);
+    CHECK_EQ(g_fb_pixels[2 * FB_W + 0], 0x001F);
+    CHECK_EQ(g_fb_pixels[2 * FB_W + 2], 0xFFFF);
+
+    /* Clipping: a rect starting off the left/top edge still lands correctly and
+     * never writes out of bounds (checked by the guard pixels staying put). */
+    mos_fb_clear(&fb, 0);
+    g_fb_pixels[0] = 0xAAAA;
+    mos_fb_blit_scaled_alpha(&fb, src, 2, 2, -1, -1, 2, 2, 256);
+    CHECK_EQ(g_fb_pixels[0], 0xFFFF); /* src(1,1) maps to dest(0,0) */
+    mos_fb_blit_scaled_alpha(&fb, src, 2, 2, FB_W - 1, 0, 2, 2, 256); /* mostly off-right */
+    CHECK_EQ(g_fb_pixels[FB_W - 1], 0xF800);
+
+    /* Wallpaper cache: two renders of the same theme/style are identical, and a
+     * style change produces a different wallpaper. */
+    static u16 a[FB_W * FB_H];
+    mos_ui_set_palette(mos_settings_palette(0));
+    mos_ui_set_wallpaper(0);
+    mos_ui_wallpaper(&fb);
+    memcpy(a, g_fb_pixels, sizeof(a));
+    mos_fb_clear(&fb, 0);
+    mos_ui_wallpaper(&fb); /* served from cache */
+    CHECK_EQ(memcmp(a, g_fb_pixels, sizeof(a)), 0);
+
+    mos_ui_set_wallpaper(3); /* plain: a flat fill, clearly different */
+    mos_ui_wallpaper(&fb);
+    CHECK(memcmp(a, g_fb_pixels, sizeof(a)) != 0);
+
+    /* A theme change (different palette pointer) also invalidates the cache. */
+    mos_ui_set_wallpaper(0);
+    mos_ui_wallpaper(&fb);
+    memcpy(a, g_fb_pixels, sizeof(a));
+    mos_ui_set_palette(mos_settings_palette(3)); /* MONO */
+    mos_ui_wallpaper(&fb);
+    CHECK(memcmp(a, g_fb_pixels, sizeof(a)) != 0);
+    mos_ui_set_palette(mos_settings_palette(0)); /* restore for later tests */
+}
+
 static void test_hw_detect(void)
 {
     /* The display needs a flush hook before it may ever be AVAILABLE. */
@@ -2228,6 +2295,7 @@ int main(void)
     test_kpd_driver();
     test_lcd_driver();
     test_shell_anim();
+    test_fb_ops_cache();
 
     printf("%d checks, %d failure(s)\n", g_checks, g_failures);
     if (g_halted) {
