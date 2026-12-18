@@ -137,6 +137,11 @@ extern const mre_row mre_rows_gfx[];
 extern const u16 mre_rows_gfx_count;
 extern const mre_row mre_rows_sys[];
 extern const u16 mre_rows_sys_count;
+/* mre_fmt.c: vm_sprintf / vm_vsprintf / vm_mul_lang_* handlers. */
+u32 mre_h_sprintf(mre_runtime *rt, const u32 *a);
+u32 mre_h_vsprintf(mre_runtime *rt, const u32 *a);
+u32 mre_h_lang_set(mre_runtime *rt, const u32 *a);
+u32 mre_h_lang_get(mre_runtime *rt, const u32 *a);
 /* Argument n of the current import call (AAPCS: r0-r3, then the stack). */
 u32 mre_arg(mre_runtime *rt, int n);
 

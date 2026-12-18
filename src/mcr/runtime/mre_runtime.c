@@ -138,6 +138,7 @@ mcr_status mre_runtime_open(mre_runtime *rt, const u8 *file, u32 size,
     mre_input_reset(rt);
     mre_fs_reset(rt);
     rt->exit_requested = 0;
+    rt->lang = 1u; /* VM_LANG_ENG, the SDK's VM_LANG_ID_DEFAULT (vmmullang.h) */
     rt->stat_block = 0;
     rt->imei_str = 0;
     rt->imsi_str = 0;

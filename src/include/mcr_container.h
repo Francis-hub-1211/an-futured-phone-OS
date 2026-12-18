@@ -72,6 +72,11 @@ typedef struct {
 
 typedef struct {
     u8 packed;          /* 1 when this is the packed shape */
+    u8 elf;             /* 1 when the code is an ELF image (GCC/RVCT apps):
+                         * tags and .vm_res are read, the image is loaded by
+                         * mre_loader from the ELF program headers */
+    u8 res_absolute;    /* resource offsets are file offsets (ELF .vm_res,
+                         * fixed up by the packer), not directory-relative */
     u8 has_info;
     u8 has_end;
     u8 sig_present;     /* at least one non-zero signature byte */

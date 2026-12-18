@@ -30,6 +30,7 @@
 #include "armprog/prog.h"
 #include "armprog_fixture.h"
 #include "zlib_fixtures.h"
+#include "elfapp_fixture.h"
 
 static int g_checks;
 static int g_fails;
@@ -1911,6 +1912,193 @@ static void test_mre_audio(void)
     CHECK(!mos_audio_midi_playing((int)h2));
 }
 
+/* vm_sprintf / vm_vsprintf: guest arguments in AAPCS order (r2, r3, stack;
+ * 64-bit values on an even slot) or behind a va_list pointer, compared with
+ * the host's snprintf. Doubles avoid exact decimal ties, where libc rounds to
+ * even and the integer formatter rounds half up. */
+static void fmt_case(mre_runtime *rt, u32 fmt_buf, u32 out_buf, u32 va_buf, const char *fmt,
+                     const u32 *w, int nw, const char *want)
+{
+    char got[256];
+    u32 a[5];
+    int i;
+    u32 sp = MRE_STACK_BASE + MRE_STACK_SZ - 256;
+    mcr_arm_write_bytes(&rt->cpu, fmt_buf, fmt, (u32)strlen(fmt) + 1);
+    /* vm_sprintf: words 0,1 in r2,r3, the rest on the stack */
+    rt->cpu.r[0] = out_buf;
+    rt->cpu.r[1] = fmt_buf;
+    rt->cpu.r[2] = nw > 0 ? w[0] : 0;
+    rt->cpu.r[3] = nw > 1 ? w[1] : 0;
+    rt->cpu.r[13] = sp;
+    for (i = 2; i < nw; i++) {
+        mcr_arm_write_u32(&rt->cpu, sp + (u32)(i - 2) * 4u, w[i]);
+    }
+    a[0] = out_buf; a[1] = fmt_buf; a[2] = rt->cpu.r[2]; a[3] = rt->cpu.r[3]; a[4] = 0;
+    CHECK_EQ(mre_h_sprintf(rt, a), (u32)strlen(want));
+    memset(got, 0, sizeof(got));
+    mcr_arm_read_cstr(&rt->cpu, out_buf, got, sizeof(got));
+    if (strcmp(got, want) != 0) {
+        printf("  vm_sprintf(\"%s\") = \"%s\", want \"%s\"\n", fmt, got, want);
+        CHECK(0);
+    }
+    /* vm_vsprintf: the same words behind a va_list pointer, shifted by two so
+     * the 8-byte alignment of 64-bit values matches the register order */
+    for (i = 0; i < nw; i++) {
+        mcr_arm_write_u32(&rt->cpu, va_buf + 8u + (u32)i * 4u, w[i]);
+    }
+    a[0] = out_buf; a[1] = fmt_buf; a[2] = va_buf + 8u;
+    CHECK_EQ(mre_h_vsprintf(rt, a), (u32)strlen(want));
+    memset(got, 0, sizeof(got));
+    mcr_arm_read_cstr(&rt->cpu, out_buf, got, sizeof(got));
+    if (strcmp(got, want) != 0) {
+        printf("  vm_vsprintf(\"%s\") = \"%s\", want \"%s\"\n", fmt, got, want);
+        CHECK(0);
+    }
+}
+
+static void dbl_words(double d, u32 *lo, u32 *hi)
+{
+    u64 b;
+    memcpy(&b, &d, 8);
+    *lo = (u32)b;
+    *hi = (u32)(b >> 32);
+}
+
+static void test_mre_fmt(void)
+{
+    static mre_runtime rt;
+    char want[256];
+    u32 w[8];
+    CHECK_EQ(mre_runtime_init(&rt), MCR_OK);
+    CHECK_EQ(mre_runtime_open(&rt, zf_pack, sizeof(zf_pack), g_backing, sizeof(g_backing)), MCR_OK);
+    const u32 fmtb = mre_mem_alloc(&rt, 128), outb = mre_mem_alloc(&rt, 256);
+    const u32 vab = mre_mem_alloc(&rt, 64), strb = mre_mem_alloc(&rt, 32);
+    CHECK(fmtb && outb && vab && strb);
+    mcr_arm_write_bytes(&rt.cpu, strb, "hello", 6);
+
+    w[0] = (u32)-42; w[1] = 7; w[2] = 0xBEEFu; w[3] = 'Z';
+    snprintf(want, sizeof(want), "%d|%u|%x|%c", -42, 7u, 0xBEEFu, 'Z');
+    fmt_case(&rt, fmtb, outb, vab, "%d|%u|%x|%c", w, 4, want);
+
+    w[0] = 5; w[1] = (u32)-5; w[2] = 42; w[3] = 42; w[4] = 42; w[5] = 0x1F;
+    snprintf(want, sizeof(want), "[%5d][%-5d][%05d][%+d][% d][%#X]", 5, -5, 42, 42, 42, 0x1F);
+    fmt_case(&rt, fmtb, outb, vab, "[%5d][%-5d][%05d][%+d][% d][%#X]", w, 6, want);
+
+    w[0] = strb; w[1] = strb; w[2] = 8; w[3] = strb;
+    snprintf(want, sizeof(want), "%s/%.3s/%*s|%%", "hello", "hello", 8, "hello");
+    fmt_case(&rt, fmtb, outb, vab, "%s/%.3s/%*s|%%", w, 4, want);
+
+    /* 64-bit on an even slot: %d takes slot 0, the pad sits in slot 1 */
+    w[0] = 9; w[1] = 0xDEAD; w[2] = 0x89ABCDEFu; w[3] = 0x01234567u;
+    snprintf(want, sizeof(want), "%d %lld", 9, (long long)0x0123456789ABCDEFll);
+    fmt_case(&rt, fmtb, outb, vab, "%d %lld", w, 4, want);
+
+    w[0] = 0x8000; w[1] = 0x1FF; w[2] = 0777;
+    snprintf(want, sizeof(want), "%hd %hhu %o %.0d|", (short)0x8000, (unsigned char)0x1FF, 0777, 0);
+    w[3] = 0;
+    fmt_case(&rt, fmtb, outb, vab, "%hd %hhu %o %.0d|", w, 4, want);
+
+    {
+        static const double vals[] = {3.14159, -2.718281, 0.5, 1234567.891, 0.000123, 100.0, -0.04};
+        for (u32 k = 0; k < sizeof(vals) / sizeof(vals[0]); k++) {
+            dbl_words(vals[k], &w[0], &w[1]);   /* r2:r3, even slot */
+            snprintf(want, sizeof(want), "%f|", vals[k]);
+            fmt_case(&rt, fmtb, outb, vab, "%f|", w, 2, want);
+            snprintf(want, sizeof(want), "%.2f|", vals[k]);
+            fmt_case(&rt, fmtb, outb, vab, "%.2f|", w, 2, want);
+            snprintf(want, sizeof(want), "%10.3f|", vals[k]);
+            fmt_case(&rt, fmtb, outb, vab, "%10.3f|", w, 2, want);
+        }
+    }
+
+    /* language: ENG by default, 1..3 accepted, others refused */
+    {
+        u32 a[5] = {0, 0, 0, 0, 0};
+        CHECK_EQ(mre_h_lang_get(&rt, a), 1u);
+        a[0] = 2;
+        CHECK_EQ(mre_h_lang_set(&rt, a), 1u);
+        CHECK_EQ(mre_h_lang_get(&rt, a), 2u);
+        a[0] = 9;
+        CHECK_EQ(mre_h_lang_set(&rt, a), 0u);
+        CHECK_EQ(mre_h_lang_get(&rt, a), 2u);
+    }
+    mre_runtime_close(&rt);
+}
+
+/* GCC/RVCT-style VXP (an ARM ELF): container, resources, relocations, entry
+ * ABI (r0 = vm_get_sym_entry) and a refused relocation type. The fixture is
+ * our own app (tests/mcr/elfapp, tools/mkelfapp.sh). */
+static void test_mre_elf(void)
+{
+    static mre_runtime rt;
+    static u8 file[sizeof(elfapp_vxp)];
+    mcr_container c;
+    const mcr_pk_res *r;
+    u32 v;
+
+    CHECK_EQ(mcr_container_parse(elfapp_vxp, sizeof(elfapp_vxp), &c), MCR_OK);
+    CHECK_EQ(c.packed, 0);
+    CHECK_EQ(c.elf, 1);
+    CHECK(strcmp(c.name, "ElfTest") == 0);  /* UCS-2 tag folded to ASCII */
+    CHECK(strcmp(c.developer, "Francis") == 0);
+    CHECK_EQ(c.ram_kb, 512u);
+    r = mcr_container_res(&c, "hello.txt");
+    CHECK(r != NULL);
+    if (r != NULL) {
+        CHECK_EQ(r->size, 17u);
+        CHECK(memcmp(elfapp_vxp + r->offset, "resource-bytes-OK", 17) == 0);
+    }
+
+    CHECK_EQ(mre_runtime_init(&rt), MCR_OK);
+    CHECK_EQ(mre_runtime_open(&rt, elfapp_vxp, sizeof(elfapp_vxp), g_backing, sizeof(g_backing)), MCR_OK);
+    CHECK_EQ(rt.cpu.r[0], MRE_STUB_PAGE);  /* vm_get_sym_entry in r0 */
+    CHECK_EQ(mre_runtime_run(&rt, 100000u), MCR_OK);
+    CHECK_EQ(rt.cpu.r[0], 0x1234u);
+    {
+        const u32 res = MRE_IMAGE_BASE + (ELFAPP_RESULT - ELFAPP_LINK_BASE);
+        CHECK(mcr_arm_read_u32(&rt.cpu, res + 0, &v) && v == 0x600Du);  /* import resolved */
+        CHECK(mcr_arm_read_u32(&rt.cpu, res + 8, &v) && v == 2u);       /* data pointer relocated */
+        CHECK(mcr_arm_read_u32(&rt.cpu, res + 12, &v) && v == 'n');     /* string table relocated */
+        CHECK(mcr_arm_read_u32(&rt.cpu, res + 16, &v) && v == MRE_STUB_PAGE);
+        CHECK(mcr_arm_read_u32(&rt.cpu, res + 20, &v) && v == 0xC0FFEEu);
+    }
+    mre_runtime_close(&rt);
+
+    /* An unknown relocation type stops the load and names the type. */
+    memcpy(file, elfapp_vxp, sizeof(file));
+    {
+        u32 shoff, i;
+        u16 shent, shnum;
+        memcpy(&shoff, file + 32, 4);
+        memcpy(&shent, file + 46, 2);
+        memcpy(&shnum, file + 48, 2);
+        for (i = 0; i < shnum; i++) {
+            u32 type, off;
+            memcpy(&type, file + shoff + i * shent + 4, 4);
+            memcpy(&off, file + shoff + i * shent + 16, 4);
+            if (type == 9u) {
+                file[off + 4] = 99;   /* first REL entry: type 99 */
+                break;
+            }
+        }
+    }
+    CHECK_EQ(mre_runtime_init(&rt), MCR_OK);
+    CHECK(mre_runtime_open(&rt, file, sizeof(file), g_backing, sizeof(g_backing)) != MCR_OK);
+    CHECK(strstr(mre_runtime_reason(&rt), "relocation type 99") != NULL);
+    mre_runtime_close(&rt);
+
+    /* A segment that points past the end of the file is refused, not read. */
+    memcpy(file, elfapp_vxp, sizeof(file));
+    {
+        u32 phoff;
+        memcpy(&phoff, file + 28, 4);
+        file[phoff + 16 + 3] = 0x7F;  /* p_filesz of the first header: huge */
+    }
+    CHECK_EQ(mre_runtime_init(&rt), MCR_OK);
+    CHECK(mre_runtime_open(&rt, file, sizeof(file), g_backing, sizeof(g_backing)) != MCR_OK);
+    mre_runtime_close(&rt);
+}
+
 int main(void)
 {
     /* One line per group: when a check fails, the last printed group is the
@@ -1934,6 +2122,8 @@ int main(void)
         { "arm-programs", test_armprog },
         { "mre-services", test_mre_services },
         { "mre-audio", test_mre_audio },
+        { "mre-fmt", test_mre_fmt },
+        { "mre-elf", test_mre_elf },
         { "profiles", test_profiles }
     };
     int i;

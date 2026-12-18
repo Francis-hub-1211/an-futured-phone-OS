@@ -651,6 +651,10 @@ const mre_row mre_rows_sys[] = {
     MRE_ROW("vm_find_next_ext", FI, C, h_find_next_ext, "vmio.h"),
     MRE_ROW("vm_find_close_ext", FI, C, h_zero, "vmio.h"),
 
+    MRE_ROW("vm_sprintf", SY, C, mre_h_sprintf, "vmstdlib.h: (buf, fmt, ...) integer printf, %f from IEEE bits"),
+    MRE_ROW("vm_vsprintf", SY, C, mre_h_vsprintf, "vmstdlib.h: (buf, fmt, va_list) AAPCS va_list = arg pointer"),
+    MRE_ROW("vm_mul_lang_set_lang", SY, C, mre_h_lang_set, "vmmullang.h: 1..3 accepted (ENG/CHS/CHT), else 0"),
+    MRE_ROW("vm_mul_lang_get_lang", SY, C, mre_h_lang_get, "vmmullang.h: last set, VM_LANG_ENG (1) by default"),
     MRE_ROW("vm_set_volume", SO, I, h_zero, "vmmm.h: no audio driver yet; no effect"),
     MRE_ROW("vm_midi_play_by_bytes", SO, I, h_midi_play, "vmmm.h: OS MIDI player (src/audio); handle >= 1, callback never called"),
     MRE_ROW("vm_midi_play_by_bytes_ex", SO, I, h_midi_play, "vmmm.h: same as vm_midi_play_by_bytes"),

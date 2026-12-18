@@ -10,7 +10,7 @@ Header tham chiếu: `gtrxAC/mre-makefile/sdk/include` (chỉ đọc chữ ký, 
 
 Import không có trong bảng: trả 0 và được đếm là *unanswered*.
 
-Tổng: 180 hàm.
+Tổng: 184 hàm.
 
 | Import | Nhóm | Bằng chứng | Ghi chú |
 |---|---|---|---|
@@ -176,6 +176,10 @@ Tổng: 180 hàm.
 | `vm_find_first_ext` | file | CONFIRMED | vmio.h: (pattern, vm_fileinfo_ext*) |
 | `vm_find_next_ext` | file | CONFIRMED | vmio.h |
 | `vm_find_close_ext` | file | CONFIRMED | vmio.h |
+| `vm_sprintf` | system | CONFIRMED | vmstdlib.h: (buf, fmt, ...) integer printf, %f from IEEE bits |
+| `vm_vsprintf` | system | CONFIRMED | vmstdlib.h: (buf, fmt, va_list) AAPCS va_list = arg pointer |
+| `vm_mul_lang_set_lang` | system | CONFIRMED | vmmullang.h: 1..3 accepted (ENG/CHS/CHT), else 0 |
+| `vm_mul_lang_get_lang` | system | CONFIRMED | vmmullang.h: last set, VM_LANG_ENG (1) by default |
 | `vm_set_volume` | sound | INFERRED | vmmm.h: no audio driver yet; no effect |
 | `vm_midi_play_by_bytes` | sound | INFERRED | vmmm.h: OS MIDI player (src/audio); handle >= 1, callback never called |
 | `vm_midi_play_by_bytes_ex` | sound | INFERRED | vmmm.h: same as vm_midi_play_by_bytes |

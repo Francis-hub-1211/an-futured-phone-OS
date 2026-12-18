@@ -21,14 +21,31 @@ static int str_eq(const char *a, const char *b)
     return 0;
 }
 
+/* Names in tags are ASCII in ADS-packed apps and UCS-2LE in GCC/RVCT apps
+ * ("B\0i\0t\0..."). UCS-2 is recognised by a zero high byte after the first
+ * character and folded to ASCII ('?' outside it), so both read as text. */
 static void copy_name(char *dst, const u8 *src, u32 len)
 {
-    u32 i;
-    u32 max = len < (MCR_PK_NAME_MAX - 1) ? len : (MCR_PK_NAME_MAX - 1);
-    for (i = 0; i < max; i++) {
-        dst[i] = (char)src[i];
+    u32 i, n = 0;
+    const int ucs2 = len >= 2 && src[0] != 0 && src[1] == 0;
+    if (ucs2) {
+        for (i = 0; i + 1 < len && n < MCR_PK_NAME_MAX - 1; i += 2) {
+            const u32 c = (u32)src[i] | ((u32)src[i + 1] << 8);
+            if (c == 0) {
+                break;
+            }
+            dst[n++] = (char)(c < 0x80u ? c : '?');
+        }
+        dst[n] = 0;
+        return;
     }
-    dst[max] = 0;
+    {
+        u32 max = len < (MCR_PK_NAME_MAX - 1) ? len : (MCR_PK_NAME_MAX - 1);
+        for (i = 0; i < max; i++) {
+            dst[i] = (char)src[i];
+        }
+        dst[max] = 0;
+    }
 }
 
 /* Finds the 86-byte end block by scanning backwards for 0xB4 "VDE10".
@@ -116,8 +133,9 @@ static void read_resources(const u8 *data, u32 size, mcr_container *c)
             r->name = c->names_used;
             copy_name(&c->names[c->names_used], data + p, nlen);
             kept = nlen < MCR_PK_NAME_MAX - 1u ? nlen : MCR_PK_NAME_MAX - 1u;
-            /* offsets are relative to the start of the directory */
-            r->offset = c->res_off + off;
+            /* packed: relative to the start of the directory; ELF: already
+             * file offsets (the packer adds the section position) */
+            r->offset = (c->res_absolute ? 0u : c->res_off) + off;
             r->size = len;
             if (r->offset > size || len > size - r->offset) {
                 return;         /* bad offset: keep only valid entries */
@@ -129,6 +147,78 @@ static void read_resources(const u8 *data, u32 size, mcr_container *c)
         }
         p = z + 9;
     }
+}
+
+static void decode_tags(const u8 *data, mcr_container *out);
+
+static u16 rd16(const u8 *p)
+{
+    return (u16)(p[0] | (p[1] << 8));
+}
+
+/* GCC/RVCT apps: an ARM ELF with the resources in a ".vm_res" section and
+ * the same tag list + end block appended (TinyMRESDK PackApp, mre-makefile
+ * build.py). Only the container side is read here: tags, name, resources.
+ * Loading the code is mre_loader's job. Every offset is bounds-checked. */
+static mcr_status parse_elf(const u8 *data, u32 size, mcr_container *out)
+{
+    u32 shoff, shnum, shent, shstr, i;
+    u32 end;
+
+    if (size < 52 || data[4] != 1 || data[5] != 1 || rd16(data + 18) != 40u) {
+        return MCR_OK; /* an ELF, but not 32-bit little-endian ARM: not an MRE app */
+    }
+    out->elf = 1;
+
+    end = find_end(data, size);
+    if (end != 0) {
+        const u32 tags_off = rd32(data + end + 74);
+        if (tags_off != 0 && tags_off + 8 <= end) {
+            out->has_end = 1;
+            out->end_off = end;
+            out->tags_off = tags_off;
+            read_tags(data, size, out);
+        }
+    }
+
+    shoff = rd32(data + 32);
+    shent = rd16(data + 46);
+    shnum = rd16(data + 48);
+    shstr = rd16(data + 50);
+    if (shoff != 0 && shent >= 40u && shnum != 0 && shstr < shnum && shoff <= size &&
+        shnum <= (size - shoff) / shent) {
+        const u8 *strsh = data + shoff + shstr * shent;
+        const u32 str_off = rd32(strsh + 16);
+        const u32 str_size = rd32(strsh + 20);
+        if (str_off <= size && str_size <= size - str_off) {
+            for (i = 0; i < shnum; i++) {
+                const u8 *sh = data + shoff + i * shent;
+                const u32 name = rd32(sh + 0);
+                const u32 off = rd32(sh + 16);
+                const u32 len = rd32(sh + 20);
+                static const char want[] = ".vm_res";
+                u32 k;
+                if (name >= str_size || str_size - name < sizeof(want)) {
+                    continue;
+                }
+                for (k = 0; k < sizeof(want); k++) {
+                    if (data[str_off + name + k] != (u8)want[k]) {
+                        break;
+                    }
+                }
+                if (k != sizeof(want) || off > size || len > size - off) {
+                    continue;
+                }
+                out->res_off = off;
+                out->res_size = len;
+                out->res_absolute = 1;
+                read_resources(data, size, out);
+                break;
+            }
+        }
+    }
+    decode_tags(data, out);
+    return MCR_OK;
 }
 
 mcr_status mcr_container_parse(const u8 *data, u32 size, mcr_container *out)
@@ -151,8 +241,11 @@ mcr_status mcr_container_parse(const u8 *data, u32 size, mcr_container *out)
         return MCR_ERR_ARG;
     }
 
+    if (data[0] == 0x7F && data[1] == 'E' && data[2] == 'L' && data[3] == 'F') {
+        return parse_elf(data, size, out);
+    }
     /* The packed shape starts with a zlib header. 0x78 is CM=8, CINFO=7.
-     * Anything else is not this container (an ELF, or garbage). */
+     * Anything else is not this container (garbage). */
     if (data[0] != 0x78) {
         return MCR_OK;
     }
@@ -225,7 +318,12 @@ mcr_status mcr_container_parse(const u8 *data, u32 size, mcr_container *out)
 
     read_tags(data, size, out);
     read_resources(data, size, out);
+    decode_tags(data, out);
+    return MCR_OK;
+}
 
+static void decode_tags(const u8 *data, mcr_container *out)
+{
     out->ram_kb = mcr_container_tag_u32(data, out, MCR_TAG_RAM_KB, MOS_NULL);
     out->filetype = mcr_container_tag_u32(data, out, MCR_TAG_FILETYPE, MOS_NULL);
     out->screen_raw = mcr_container_tag_u32(data, out, MCR_TAG_SCREEN, MOS_NULL);
@@ -246,7 +344,6 @@ mcr_status mcr_container_parse(const u8 *data, u32 size, mcr_container *out)
             out->api_count = (u16)(t->value_size / 8);   /* pairs of u32 */
         }
     }
-    return MCR_OK;
 }
 
 static int str_eq_nocase(const char *a, const char *b)

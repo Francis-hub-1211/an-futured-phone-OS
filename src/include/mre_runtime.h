@@ -310,6 +310,7 @@ typedef struct {
     u32 semihost_exit;
     u32 stop_pc;
     u32 now_ms;            /* last clock the host passed to mre_runtime_tick */
+    u32 lang;              /* vm_mul_lang_set_lang; VM_LANG_ENG (1) at open */
 
     u8 ready;
     u8 stub_returns_invented;
