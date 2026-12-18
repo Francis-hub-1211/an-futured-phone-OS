@@ -169,6 +169,12 @@ void mos_shell_game_ended(mos_shell *sh);
  * Returns 0 if there is no card or no such file. */
 int mos_shell_open_vxp(mos_shell *sh, const char *file);
 
+/* A short note over the current screen for 2 s. text must stay valid (a
+ * string literal). _active is 1 while it shows, so a platform keeps
+ * redrawing until it is gone. */
+void mos_shell_toast(mos_shell *sh, const char *text);
+int mos_shell_toast_active(const mos_shell *sh);
+
 /* Display name for a game file: "Tank_City_240x320.vxp" -> "Tank City". */
 void mos_shell_game_label(const char *file, char *out, int cap);
 

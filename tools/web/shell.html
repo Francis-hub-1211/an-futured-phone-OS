@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Francis's OS emulator</title>
-<meta name="claude:search" content="A browser emulator for Francis's OS, a feature-phone operating system for a 240x320 screen. You press the on-screen keypad or the keyboard to use the launcher, calculator, calendar, clock and settings, and can add MRE .vxp game files from your device to a library kept in the browser, then run them in the built-in ARM interpreter, either at full browser speed or with the real Nokia 215 4G limits on CPU, RAM and screen refresh. It looks like a black candy-bar phone on a cyan background. Also known as a feature phone simulator or MRE VXP player.">
+<meta name="claude:search" content="A browser emulator for Francis's OS, a feature-phone operating system for a 240x320 screen. You press the on-screen keypad or the keyboard to use the launcher, calculator, calendar, clock and settings, copy MRE .vxp game files from your device onto a virtual memory card kept in the browser, open them from the phone's File manager, then run them in the built-in ARM interpreter, either at full browser speed or with the real Nokia 215 4G limits on CPU, RAM and screen refresh. It looks like a black candy-bar phone on a cyan background. Also known as a feature phone simulator or MRE VXP player.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&family=IBM+Plex+Sans:wght@400;500&display=swap">
 <style>
@@ -97,6 +97,11 @@ pre{overflow:auto;max-height:240px;margin:0;font:13px/1.45 ui-monospace,Menlo,mo
 .lib .del{min-width:44px;min-height:44px;border:0;border-radius:10px;background:transparent;color:var(--soft);font-size:20px;cursor:pointer}
 .lib .play:focus-visible,.lib .del:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
 .lib .empty{color:var(--soft);font-size:15px}
+.lib .file{flex:1;min-height:44px;display:flex;align-items:center;gap:10px;border-radius:10px;padding:0 14px;background:light-dark(#e3f6f9,#123c44);font:500 16px "IBM Plex Sans",sans-serif;min-width:0}
+.lib .file span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lib .file small{color:var(--soft);font-size:13px;font-variant-numeric:tabular-nums}
+.lib .file.game span::before{content:"▶ ";color:var(--hot)}
+.lib.out .file{opacity:.5}
 .seg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;background:light-dark(#d9f1f5,#04181c);padding:5px;border-radius:14px}
 .seg button{min-height:44px;border:0;border-radius:10px;background:transparent;color:var(--ink);font:500 15px "IBM Plex Sans",sans-serif;cursor:pointer;padding:6px 10px;line-height:1.2}
 .seg button small{display:block;font-size:12px;color:var(--soft)}
@@ -145,10 +150,14 @@ pre{overflow:auto;max-height:240px;margin:0;font:13px/1.45 ui-monospace,Menlo,mo
   </div>
 
   <div class="card">
-    <h2>Game của bạn</h2>
-    <ul class="lib" id="lib"><li class="empty">Chưa có game. Bấm “Thêm game” và chọn một hoặc nhiều file .vxp.</li></ul>
+    <h2>Thẻ nhớ ảo</h2>
+    <div class="seg" role="group" aria-label="Thẻ nhớ">
+      <button id="cardIn" aria-pressed="true">Đã cắm thẻ<small>Có ứng dụng Quản lý tệp</small></button>
+      <button id="cardOut" aria-pressed="false">Rút thẻ<small>Như máy không có thẻ nhớ</small></button>
+    </div>
+    <ul class="lib" id="lib" style="margin-top:12px"><li class="empty">Thẻ trống. Bấm “Chép tệp vào thẻ”.</li></ul>
     <div class="row">
-      <label class="btn" for="vxp">Thêm game (.vxp)<input id="vxp" type="file" multiple accept=".vxp,.vxp_2,application/octet-stream"></label>
+      <label class="btn" for="vxp">Chép tệp vào thẻ<input id="vxp" type="file" multiple></label>
       <button class="btn alt" id="stop" disabled>Thoát game</button>
     </div>
     <p class="stat" id="status">Đang khởi động…</p>
@@ -158,7 +167,7 @@ pre{overflow:auto;max-height:240px;margin:0;font:13px/1.45 ui-monospace,Menlo,mo
       <div id="n2">0<span>API chưa có</span></div>
       <div id="n3">0<span>timer đã chạy</span></div>
     </div>
-    <p class="note">Máy khởi đầu không có game sẵn; bấm “Thêm game” để nạp file .vxp của bạn. Game được lưu trong trình duyệt này, trên máy bạn; không gửi đi đâu và không có trên máy khác. Phím mềm trái/phải là hai nút “—” trên cùng.</p>
+    <p class="note">Tệp bạn chọn được chép vào thẻ nhớ ảo. Để chơi, trên điện thoại vào Menu → Quản lý tệp, chọn một tệp .vxp: máy hiện màn hình tải rồi vào game, và game đó có lối tắt trong Trò chơi. Thẻ được lưu trong trình duyệt này, trên máy bạn; không gửi đi đâu. Phím mềm trái/phải là hai nút “—” trên cùng.</p>
   </div>
 
   <div class="card">
@@ -242,7 +251,6 @@ function showInfo(force) {
   lastInfo = now;
   const active = w.web_vxp_active();
   stopBtn.disabled = !active;
-  if (!active && playing) { playing = ''; renderLibrary(); }
   statusEl.textContent = 'Trạng thái: ' + cstr(w.web_status());
   ['n0', 'n1', 'n2', 'n3'].forEach((id, i) => {
     $(id).firstChild.nodeValue = w.web_mre_info(i).toLocaleString('vi-VN');
@@ -347,11 +355,16 @@ addEventListener('keyup', e => {
   press(k, 0, null);
 });
 
-// Game library: the user's own .vxp files, kept in this browser (IndexedDB).
-// If storage is unavailable the games still play for this visit.
+// Virtual memory card: the user's files, kept in this browser (IndexedDB, the
+// same store the old game library used, so files added before are still
+// there). The OS reads it through the js_sd_* imports; if storage is
+// unavailable the card still works for this visit.
 const libEl = $('lib');
-const mem_games = new Map();       // name -> Uint8Array, this visit
-let db = null, playing = '';
+const card = new Map();            // name -> Uint8Array
+let cardNames = [];                // sorted, the order the OS lists
+let cardIn = true, db = null;
+try { cardIn = localStorage.getItem('fos-card') !== '0'; } catch (e) {}
+const enc = new TextEncoder(), dec = new TextDecoder();
 function openDb() {
   return new Promise(res => {
     try {
@@ -373,82 +386,121 @@ function dbDo(mode, fn) {
     } catch (e) { res(null); }
   });
 }
-const cleanName = n => n.replace(/\.vxp(_\d+)?$/i, '').replace(/_240x320$/i, '').replace(/_/g, ' ');
-async function loadLibrary() {
-  db = await openDb();
-  const keys = (await dbDo('readonly', st => st.getAllKeys())) || [];
-  for (const k of keys) if (!mem_games.has(k)) mem_games.set(k, null);
-  renderLibrary();
+// The OS keeps names to 63 UTF-8 bytes: longer ones are shortened, keeping
+// the extension.
+function cardName(n) {
+  n = n.replace(/\.vxp_\d+$/i, '.vxp').replace(/[\x00-\x1f\t]/g, '');
+  if (enc.encode(n).length <= 63) return n;
+  const dot = n.lastIndexOf('.'), ext = dot > 0 ? n.slice(dot) : '';
+  let base = dot > 0 ? n.slice(0, dot) : n;
+  while (base.length && enc.encode(base + '~' + ext).length > 63) base = base.slice(0, -1);
+  return base + '~' + ext;
 }
-function renderLibrary() {
-  const names = [...mem_games.keys()].sort((a, b) => a.localeCompare(b));
+function cardChanged() {
+  cardNames = [...card.keys()].sort((a, b) => a.localeCompare(b));
+  renderCard();
+  if (w) w.web_sd_changed();
+}
+const kb = n => n < 1024 ? n + ' B' : n < 1048576 ? Math.ceil(n / 1024) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
+function renderCard() {
+  const names = cardNames.filter(n => !n.startsWith('.'));
   libEl.replaceChildren();
+  libEl.classList.toggle('out', !cardIn);
   if (!names.length) {
     const li = document.createElement('li');
     li.className = 'empty';
-    li.textContent = 'Chưa có game. Bấm “Thêm game” và chọn một hoặc nhiều file .vxp.';
+    li.textContent = 'Thẻ trống. Bấm “Chép tệp vào thẻ”.';
     libEl.append(li);
     return;
   }
   for (const n of names) {
     const li = document.createElement('li');
-    const b = document.createElement('button');
-    b.className = 'play' + (n === playing ? ' on' : '');
-    b.textContent = '▶ ' + cleanName(n);
-    b.addEventListener('click', () => play(n));
+    const f = document.createElement('div');
+    f.className = 'file' + (/\.vxp$/i.test(n) ? ' game' : '');
+    const t = document.createElement('span');
+    t.textContent = n;
+    const z = document.createElement('small');
+    z.textContent = kb(card.get(n).length);
+    f.append(t, z);
     const x = document.createElement('button');
     x.className = 'del';
     x.textContent = '×';
-    x.setAttribute('aria-label', 'Xoá ' + cleanName(n));
+    x.setAttribute('aria-label', 'Xoá ' + n + ' khỏi thẻ');
     x.addEventListener('click', async () => {
-      mem_games.delete(n);
+      card.delete(n);
       await dbDo('readwrite', st => st.delete(n));
-      renderLibrary();
+      cardChanged();
     });
-    li.append(b, x);
+    li.append(f, x);
     libEl.append(li);
   }
 }
-async function play(name) {
-  audioStart();
-  if (!w) return;
-  let data = mem_games.get(name);
-  if (!data) {
-    const blob = await dbDo('readonly', st => st.get(name));
-    if (!blob) { statusEl.textContent = 'Không đọc được game đã lưu.'; return; }
-    data = new Uint8Array(blob);
-    mem_games.set(name, data);
+async function loadCard() {
+  db = await openDb();
+  const keys = (await dbDo('readonly', st => st.getAllKeys())) || [];
+  for (const k of keys) {
+    const blob = await dbDo('readonly', st => st.get(k));
+    if (blob) card.set(cardName(String(k)), new Uint8Array(blob));
   }
-  const p = w.web_vxp_buffer(data.length);
-  if (!p) { statusEl.textContent = 'File quá lớn (tối đa 4 MB).'; return; }
-  new Uint8Array(mem.buffer, p, data.length).set(data);
-  log('\n== ' + name + ' (' + data.length + ' bytes) ==\n');
-  const n = new Date();
-  const rc = w.web_vxp_start(data.length, n.getFullYear(), n.getMonth() + 1, n.getDate(), n.getHours(), n.getMinutes(), n.getSeconds());
-  if (rc !== 0) log('start failed, status ' + rc + '\n');
-  playing = name;
-  renderLibrary();
-  draw();
-  showInfo(true);
-  lcd.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  cardChanged();
 }
+function setCard(on) {
+  cardIn = on;
+  $('cardIn').setAttribute('aria-pressed', String(on));
+  $('cardOut').setAttribute('aria-pressed', String(!on));
+  try { localStorage.setItem('fos-card', on ? '1' : '0'); } catch (e) {}
+  cardChanged();
+}
+$('cardIn').addEventListener('click', () => setCard(true));
+$('cardOut').addEventListener('click', () => setCard(false));
+const cname = p => { const b = new Uint8Array(mem.buffer, p, 256); return dec.decode(b.subarray(0, b.indexOf(0))); };
+Object.assign(env, {
+  js_sd_present: () => cardIn ? 1 : 0,
+  js_sd_count: () => cardIn ? cardNames.length : 0,
+  js_sd_entry: (i, p, cap, sp) => {
+    if (!cardIn || i < 0 || i >= cardNames.length || cap <= 0) return 0;
+    const b = enc.encode(cardNames[i]).subarray(0, cap - 1);
+    const m = new Uint8Array(mem.buffer);
+    m.set(b, p);
+    m[p + b.length] = 0;
+    new DataView(mem.buffer).setUint32(sp, card.get(cardNames[i]).length, true);
+    return 1;
+  },
+  js_sd_read: (np, off, dst, len) => {
+    const d = cardIn ? card.get(cname(np)) : null;
+    if (!d) return -1;
+    if (off >= d.length) return 0;
+    const part = d.subarray(off, Math.min(d.length, off + len));
+    new Uint8Array(mem.buffer, dst, part.length).set(part);
+    return part.length;
+  },
+  js_sd_write: (np, src, len) => {
+    if (!cardIn) return -1;
+    const n = cname(np), d = new Uint8Array(mem.buffer, src, len).slice();
+    const isNew = !card.has(n);
+    card.set(n, d);
+    dbDo('readwrite', st => st.put(d.buffer, n));
+    if (isNew) { cardNames = [...card.keys()].sort((a, b) => a.localeCompare(b)); }
+    renderCard();
+    return 0;
+  }
+});
 $('vxp').addEventListener('change', async e => {
   const files = [...e.target.files];
   e.target.value = '';
-  let last = '';
   for (const f of files) {
     const data = new Uint8Array(await f.arrayBuffer());
     if (data.length > 4 * 1024 * 1024) { statusEl.textContent = f.name + ': quá lớn (tối đa 4 MB).'; continue; }
-    const name = f.name.replace(/\.vxp_\d+$/i, '.vxp');
-    mem_games.set(name, data);
+    const name = cardName(f.name);
+    card.set(name, data);
     await dbDo('readwrite', st => st.put(data.buffer.slice(0), name));
-    last = name;
   }
-  renderLibrary();
-  if (files.length === 1 && last) play(last);
+  if (files.length && !cardIn) setCard(true); else cardChanged();
+  if (files.length) statusEl.textContent = 'Đã chép ' + files.length + ' tệp vào thẻ. Trên điện thoại: Menu → Quản lý tệp.';
 });
-stopBtn.addEventListener('click', () => { w.web_vxp_stop(); playing = ''; renderLibrary(); draw(); showInfo(true); });
-loadLibrary();
+stopBtn.addEventListener('click', () => { w.web_vxp_stop(); draw(); showInfo(true); });
+loadCard();
+setCard(cardIn);
 
 WebAssembly.instantiate(bytes(WASM_B64), { env }).then(({ instance }) => {
   w = instance.exports;

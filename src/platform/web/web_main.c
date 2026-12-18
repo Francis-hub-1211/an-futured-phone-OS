@@ -39,6 +39,33 @@ WEB_IMPORT("js_log") void js_log(const char *text, unsigned len);
 WEB_IMPORT("js_now") u32 js_now(void);
 WEB_IMPORT("js_settings_read") int js_settings_read(u8 *dst, int cap);
 WEB_IMPORT("js_settings_write") int js_settings_write(const u8 *src, int len);
+/* The virtual memory card: files the user copied onto it in the page, kept in
+ * the browser. Names are UTF-8, NUL-terminated (mos_sd.h has the contract). */
+WEB_IMPORT("js_sd_present") int js_sd_present(void);
+WEB_IMPORT("js_sd_count") int js_sd_count(void);
+WEB_IMPORT("js_sd_entry") int js_sd_entry(int index, char *name, int cap, u32 *size);
+WEB_IMPORT("js_sd_read") int js_sd_read(const char *name, u32 off, u8 *dst, u32 len);
+WEB_IMPORT("js_sd_write") int js_sd_write(const char *name, const u8 *src, u32 len);
+
+static int web_sd_present(void *ctx) { (void)ctx; return js_sd_present(); }
+static int web_sd_count(void *ctx) { (void)ctx; return js_sd_count(); }
+static int web_sd_entry(void *ctx, int index, char *name, int cap, u32 *size)
+{
+    (void)ctx;
+    return js_sd_entry(index, name, cap, size);
+}
+static int web_sd_read(void *ctx, const char *name, u32 off, u8 *dst, u32 len)
+{
+    (void)ctx;
+    return js_sd_read(name, off, dst, len);
+}
+static int web_sd_write(void *ctx, const char *name, const u8 *src, u32 len)
+{
+    (void)ctx;
+    return js_sd_write(name, src, len);
+}
+static const mos_sd_ops g_sd_ops = {web_sd_present, web_sd_count, web_sd_entry, web_sd_read,
+                                    web_sd_write};
 
 #define PANEL_W 240
 #define PANEL_H 320
@@ -311,12 +338,14 @@ WEB_EXPORT("web_init") int web_init(void)
     mos_fb_attach(&g_fb, g_pixels, PANEL_W, PANEL_H);
     mos_audio_init();
     mos_shell_init(&g_shell);
+    mos_sd_set_ops(&g_sd_ops, MOS_NULL);
     g_have_image = 0;
     if (g_image_size > 0 && mos_image_parse(&g_img, g_image_bytes, g_image_size)) {
         g_have_image = 1;
         mos_shell_set_games(&g_shell, &g_img);
         mos_log("image: %u games\n", (unsigned)g_img.count);
     }
+    mos_shell_sd_changed(&g_shell);
     mos_ui_draw_splash(&g_fb, 100);
     set_status("ready", MOS_NULL);
     g_need_redraw = 1;
@@ -348,9 +377,76 @@ static int g_message_shown;
 
 static u32 g_now; /* set at the top of web_step, used for UI animations */
 
+static int vxp_start(u32 size, int year, int mon, int day, int hour, int min, int sec);
+
+/* Loading a .vxp the shell asked for (File manager or a Games shortcut): read
+ * it from the card in slices, one per frame, so the loading bar moves; start
+ * it once the shell's loading screen has been up long enough. */
+#define LOAD_SLICE (256u * 1024u)
+static int g_loading;
+static u32 g_load_off;
+static u32 g_load_size;
+static char g_load_name[MOS_SD_NAME_LEN];
+
+static void step_launch(void)
+{
+    char name[MOS_SD_NAME_LEN];
+    if (!mos_shell_launch_pending(&g_shell, name, sizeof(name))) {
+        g_loading = 0;                      /* idle, or the user cancelled */
+        return;
+    }
+    g_need_redraw = 2;
+    if (!g_loading || mos_strcmp(name, g_load_name) != 0) {
+        u32 size = 0;
+        if (!mos_sd_find(name, &size) || size == 0) {
+            mos_shell_launch_result(&g_shell, 0, "Không đọc được tệp trên thẻ nhớ");
+            return;
+        }
+        if (size > sizeof(g_vxp_file)) {
+            mos_shell_launch_result(&g_shell, 0, "Tệp quá lớn (tối đa 4 MB)");
+            return;
+        }
+        mos_strlcpy(g_load_name, name, sizeof(g_load_name));
+        g_load_size = size;
+        g_load_off = 0;
+        g_loading = 1;
+    }
+    if (g_load_off < g_load_size) {
+        const u32 want = g_load_size - g_load_off < LOAD_SLICE ? g_load_size - g_load_off : LOAD_SLICE;
+        const int got = mos_sd_read(name, g_load_off, g_vxp_file + g_load_off, want);
+        if (got <= 0) {
+            g_loading = 0;
+            mos_shell_launch_result(&g_shell, 0, "Không đọc được tệp trên thẻ nhớ");
+            return;
+        }
+        g_load_off += (u32)got;
+        mos_shell_launch_progress(&g_shell, (int)(g_load_off * 100u / g_load_size));
+        return;
+    }
+    if (!mos_shell_launch_ready(&g_shell)) {
+        return;
+    }
+    g_loading = 0;
+    mos_log("== card: %s (%u bytes) ==\n", name, (unsigned)g_load_size);
+    if (vxp_start(g_load_size, g_shell.year, g_shell.month, g_shell.day, g_shell.hour,
+                  g_shell.minute, g_shell.second) == 0) {
+        const mcr_container *c = mre_runtime_container(&g_mre);
+        mos_shell_launch_result(&g_shell, 1, c != MOS_NULL ? c->name : MOS_NULL);
+    } else {
+        mos_shell_launch_result(&g_shell, 0, mre_runtime_reason(&g_mre));
+    }
+}
+
 static void step_shell(void)
 {
     int key;
+    /* A game started from the card stopped on its own (a fault): back to the
+     * screen it was opened from. */
+    if (g_shell.launch_state == 2 && !g_mre_active) {
+        mos_shell_game_ended(&g_shell);
+        mos_shell_toast(&g_shell, "Game đã dừng");
+        g_need_redraw = 2;
+    }
     if (g_shell.second != g_last_second) {
         g_last_second = g_shell.second;
         if (g_shell.screen == MOS_SCREEN_HOME || g_shell.screen == MOS_SCREEN_CLOCK) {
@@ -377,6 +473,10 @@ static void step_shell(void)
             g_message_shown = 1;
         }
     }
+    step_launch();
+    if (g_shell.screen == MOS_SCREEN_LOADING || mos_shell_toast_active(&g_shell)) {
+        g_need_redraw = 2;                  /* moving dots, a note timing out */
+    }
     /* Redraw when something changed or while an open/close animation plays. */
     if (g_need_redraw == 2 || g_shell.anim_phase != 0) {
         if (mos_shell_draw_anim(&g_shell, &g_fb, g_now)) {
@@ -393,6 +493,7 @@ static void stop_mre(const char *why)
     g_mre_active = 0;
     mre_runtime_close(&g_mre);
     set_status("stopped: ", why);
+    mos_shell_game_ended(&g_shell);
     mos_shell_draw(&g_shell, &g_fb);
     g_need_redraw = 1;
 }
@@ -502,9 +603,9 @@ WEB_EXPORT("web_vxp_active") int web_vxp_active(void)
     return g_mre_active;
 }
 
-/* Returns 0 on success, otherwise an mcr_status; web_status() says why. */
-WEB_EXPORT("web_vxp_start") int web_vxp_start(u32 size, int year, int mon, int day,
-                                              int hour, int min, int sec)
+/* Opens and starts the .vxp in g_vxp_file. Returns 0 on success, otherwise an
+ * mcr_status; web_status() and mre_runtime_reason() say why. */
+static int vxp_start(u32 size, int year, int mon, int day, int hour, int min, int sec)
 {
     mcr_status st;
 
@@ -557,6 +658,21 @@ WEB_EXPORT("web_vxp_start") int web_vxp_start(u32 size, int year, int mon, int d
     g_mre_t0 = js_now();
     set_status("running", MOS_NULL);
     return 0;
+}
+
+WEB_EXPORT("web_vxp_start") int web_vxp_start(u32 size, int year, int mon, int day,
+                                              int hour, int min, int sec)
+{
+    return vxp_start(size, year, mon, day, hour, min, sec);
+}
+
+/* The page changed the card: inserted, removed, or files added/deleted. */
+WEB_EXPORT("web_sd_changed") void web_sd_changed(void)
+{
+    mos_shell_sd_changed(&g_shell);
+    if (!g_mre_active) {
+        g_need_redraw = 2;
+    }
 }
 
 WEB_EXPORT("web_vxp_stop") void web_vxp_stop(void)

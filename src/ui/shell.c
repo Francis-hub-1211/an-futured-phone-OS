@@ -30,14 +30,42 @@
  * original English format.
  */
 
-static const char *const k_app_names[MOS_SHELL_APPS] = {
-    "Trò chơi", "Máy tính", "Lịch", "Bấm giờ", "Đổi đơn vị", "Đồng hồ", "Cài đặt"};
-static const int k_app_icons[MOS_SHELL_APPS] = {MOS_ICON_GAMES,    MOS_ICON_CALC,  MOS_ICON_CALENDAR,
-                                                MOS_ICON_TIMER,    MOS_ICON_UNITS, MOS_ICON_CLOCK,
-                                                MOS_ICON_SETTINGS};
-static const u16 k_app_tints[MOS_SHELL_APPS] = {MOS_COL_APP0, MOS_COL_APP6, MOS_COL_APP4,
-                                                MOS_COL_APP5, MOS_COL_APP8, MOS_COL_APP2,
-                                                MOS_COL_APP3};
+/* Apps by id. The menu shows them in this order, but APP_FILES (File
+ * manager) only while a memory card is inserted; it then sits just before
+ * Settings, so every other app keeps its place. */
+enum {
+    APP_GAMES,
+    APP_CALC,
+    APP_CALENDAR,
+    APP_STOPWATCH,
+    APP_UNITS,
+    APP_CLOCK,
+    APP_FILES,
+    APP_SETTINGS,
+    APP_IDS
+};
+static const char *const k_app_names[APP_IDS] = {"Trò chơi", "Máy tính",   "Lịch",
+                                                 "Bấm giờ",  "Đổi đơn vị", "Đồng hồ",
+                                                 "Quản lý tệp", "Cài đặt"};
+static const int k_app_icons[APP_IDS] = {MOS_ICON_GAMES, MOS_ICON_CALC,   MOS_ICON_CALENDAR,
+                                         MOS_ICON_TIMER, MOS_ICON_UNITS,  MOS_ICON_CLOCK,
+                                         MOS_ICON_FOLDER, MOS_ICON_SETTINGS};
+static const u16 k_app_tints[APP_IDS] = {MOS_COL_APP0, MOS_COL_APP6, MOS_COL_APP4, MOS_COL_APP5,
+                                         MOS_COL_APP8, MOS_COL_APP2, MOS_COL_APP9, MOS_COL_APP3};
+
+int mos_shell_app_count(void)
+{
+    return mos_sd_present() ? MOS_SHELL_APPS_MAX : MOS_SHELL_APPS;
+}
+
+/* App id of menu button i (0..mos_shell_app_count()-1). */
+static int app_id(int i)
+{
+    if (i >= APP_FILES && !mos_sd_present()) {
+        return i + 1;   /* no card: Settings follows Clock */
+    }
+    return i;
+}
 
 /* sin(i * 6 degrees) * 1024, for the clock face and the stopwatch ring. */
 static const s16 k_sin60[60] = {
@@ -311,7 +339,7 @@ static void ensure_app_visible(mos_shell *sh)
 static int grid_down(int app)
 {
     const int next = app + MOS_SHELL_GRID_COLS;
-    return next < MOS_SHELL_APPS ? next : app % MOS_SHELL_GRID_COLS;
+    return next < mos_shell_app_count() ? next : app % MOS_SHELL_GRID_COLS;
 }
 
 static int grid_up(int app)
@@ -321,7 +349,7 @@ static int grid_up(int app)
         return prev;
     }
     int bottom = app % MOS_SHELL_GRID_COLS;
-    while (bottom + MOS_SHELL_GRID_COLS < MOS_SHELL_APPS) {
+    while (bottom + MOS_SHELL_GRID_COLS < mos_shell_app_count()) {
         bottom += MOS_SHELL_GRID_COLS;
     }
     return bottom;
@@ -338,19 +366,22 @@ static void draw_apps(const mos_shell *sh, const mos_fb *fb)
 
     /* The grid of tiles never changes while navigating (only the selection
      * highlight and the title move), so cache the unselected tiles + wallpaper
-     * + soft keys. Keyed by theme, style and the first visible row. */
-    const u32 key = scene_key(MOS_SCREEN_APPS, sh) | ((u32)sh->app_top << 24);
+     * + soft keys. Keyed by theme, style, the first visible row and whether
+     * the card's File manager button is there. */
+    const int napps = mos_shell_app_count();
+    const u32 key = scene_key(MOS_SCREEN_APPS, sh) | ((u32)sh->app_top << 24) |
+                    (napps > MOS_SHELL_APPS ? 1u << 30 : 0u);
     if (!scene_load(fb, key)) {
         mos_ui_wallpaper(fb);
         for (int k = 0; k < MOS_SHELL_GRID_COLS * MOS_SHELL_GRID_ROWS; k++) {
             const int i = sh->app_top + k;
-            if (i >= MOS_SHELL_APPS) {
+            if (i >= napps) {
                 break;
             }
             const int cx = (k % MOS_SHELL_GRID_COLS) * cell_w;
             const int cy = top + (k / MOS_SHELL_GRID_COLS) * cell_h;
             mos_ui_tile(fb, cx + (cell_w - tile) / 2, cy + (cell_h - tile) / 2, tile,
-                        k_app_icons[i], MOS_NULL, k_app_tints[i]);
+                        k_app_icons[app_id(i)], MOS_NULL, k_app_tints[app_id(i)]);
         }
         mos_ui_softkeys(fb, "Chọn", MOS_NULL, "Quay lại");
         scene_save(fb, key);
@@ -359,15 +390,16 @@ static void draw_apps(const mos_shell *sh, const mos_fb *fb)
      * title, and the selection highlight with the focused tile redrawn on top
      * (so the highlight sits behind it, exactly as a full redraw would). */
     mos_ui_status_bar(fb);
-    mos_ui_header(fb, k_app_names[sh->app], MOS_NULL);
+    const int id = app_id(sh->app < napps ? sh->app : napps - 1);
+    mos_ui_header(fb, k_app_names[id], MOS_NULL);
     const int k = sh->app - sh->app_top;
-    if (sh->app < MOS_SHELL_APPS && k >= 0 && k < MOS_SHELL_GRID_COLS * MOS_SHELL_GRID_ROWS) {
+    if (sh->app < napps && k >= 0 && k < MOS_SHELL_GRID_COLS * MOS_SHELL_GRID_ROWS) {
         const int cx = (k % MOS_SHELL_GRID_COLS) * cell_w;
         const int cy = top + (k / MOS_SHELL_GRID_COLS) * cell_h;
         mos_fb_round(fb, cx + 4, cy + 2, cell_w - 8, cell_h - 4, 20, pal->sel, 256);
         mos_fb_round_ring(fb, cx + 4, cy + 2, cell_w - 8, cell_h - 4, 20, 2, pal->sel_edge);
         mos_ui_tile(fb, cx + (cell_w - tile) / 2, cy + (cell_h - tile) / 2, tile,
-                    k_app_icons[sh->app], MOS_NULL, k_app_tints[sh->app]);
+                    k_app_icons[id], MOS_NULL, k_app_tints[id]);
     }
 }
 
@@ -659,6 +691,469 @@ static void draw_converter(const mos_shell *sh, const mos_fb *fb)
     mos_ui_softkeys(fb, "Xoá", MOS_NULL, "Quay lại");
 }
 
+/* ------------------------------------------------- memory card: files -- */
+
+/* The File manager lists the card's files, without the OS's own hidden ones
+ * (names starting with '.'). `k` counts visible files only. */
+static int files_visible_count(void)
+{
+    const int n = mos_sd_count();
+    char name[MOS_SD_NAME_LEN];
+    int visible = 0;
+    for (int i = 0; i < n; i++) {
+        if (mos_sd_entry(i, name, sizeof(name), MOS_NULL) && name[0] != '.' && name[0] != '\0') {
+            visible++;
+        }
+    }
+    return visible;
+}
+
+static int files_visible(int k, char *name, int cap, u32 *size)
+{
+    const int n = mos_sd_count();
+    for (int i = 0; i < n; i++) {
+        if (mos_sd_entry(i, name, cap, size) && name[0] != '.' && name[0] != '\0') {
+            if (k-- == 0) {
+                return 1;
+            }
+        }
+    }
+    name[0] = '\0';
+    return 0;
+}
+
+/* Rows of the file list: 40 px each between the title band and the soft keys. */
+#define FILES_ROW_H 40
+#define FILES_ROWS 5
+
+static void size_text(u32 bytes, char *out, int cap)
+{
+    if (bytes < 1024u) {
+        mos_snprintf(out, (size_t)cap, "%u B", (unsigned)bytes);
+    } else if (bytes < 1024u * 1024u) {
+        mos_snprintf(out, (size_t)cap, "%u KB", (unsigned)((bytes + 1023u) / 1024u));
+    } else {
+        const u32 tenths = (bytes / 1024u * 10u + 512u) / 1024u;
+        mos_snprintf(out, (size_t)cap, "%u.%u MB", (unsigned)(tenths / 10u), (unsigned)(tenths % 10u));
+    }
+}
+
+static void draw_files(const mos_shell *sh, const mos_fb *fb)
+{
+    const mos_palette *pal = pal_of(sh);
+    const int total = files_visible_count();
+    char note[24];
+    mos_snprintf(note, sizeof(note), "%d tệp", total);
+    mos_ui_wallpaper(fb);
+    mos_ui_status_bar(fb);
+    mos_ui_header(fb, "Quản lý tệp", note);
+
+    const int y0 = MOS_UI_HEADER_H + 4;
+    if (total == 0) {
+        mos_icon_draw_l(fb, fb->width / 2 - MOS_ICON_SIZE_L / 2, 120, MOS_ICON_FOLDER, pal->text_faint);
+        mos_text_center(fb, fb->width / 2, 176, "Thẻ nhớ trống", pal->text, MOS_FONT_M);
+        mos_text_center(fb, fb->width / 2, 200, "Chép tệp .vxp vào thẻ để chơi", pal->text_faint,
+                        MOS_FONT_S);
+        mos_ui_softkeys(fb, MOS_NULL, MOS_NULL, "Quay lại");
+        return;
+    }
+    for (int r = 0; r < FILES_ROWS; r++) {
+        const int k = sh->files_top + r;
+        char name[MOS_SD_NAME_LEN];
+        u32 size = 0;
+        if (k >= total || !files_visible(k, name, sizeof(name), &size)) {
+            break;
+        }
+        const int y = y0 + r * FILES_ROW_H;
+        const int vxp = mos_sd_is_vxp(name);
+        if (k == sh->files_sel) {
+            mos_ui_row_focus(fb, 6, y, fb->width - 12, FILES_ROW_H - 4);
+        }
+        mos_ui_tile(fb, 12, y + 4, 28, vxp ? MOS_ICON_GAMES : MOS_ICON_FILE, MOS_NULL,
+                    vxp ? MOS_COL_APP0 : MOS_COL_APP9);
+        char sz[16];
+        size_text(size, sz, sizeof(sz));
+        const int sz_w = mos_text_width(MOS_FONT_S, sz);
+        char fitted[MOS_SD_NAME_LEN + 4];
+        mos_text_fit(MOS_FONT_M, name, fb->width - 50 - sz_w - 16, fitted, sizeof(fitted));
+        mos_text_draw(fb, 48, y + (FILES_ROW_H - 4 - mos_font_m.height) / 2, fitted, pal->text,
+                      MOS_FONT_M);
+        mos_text_right(fb, fb->width - 14, y + (FILES_ROW_H - 4 - mos_font_s.height) / 2, sz,
+                       pal->text_faint, MOS_FONT_S);
+    }
+    mos_ui_softkeys(fb, "Mở", MOS_NULL, "Quay lại");
+}
+
+/* ------------------------------------------------- game shortcuts (card) -- */
+
+void mos_shell_game_label(const char *file, char *out, int cap)
+{
+    if (out == MOS_NULL || cap <= 0) {
+        return;
+    }
+    out[0] = '\0';
+    if (file == MOS_NULL) {
+        return;
+    }
+    int end = (int)mos_strlen(file);
+    for (int i = end - 1; i >= 0; i--) {   /* drop the extension */
+        if (file[i] == '.') {
+            if (i > 0) {
+                end = i;
+            }
+            break;
+        }
+    }
+    int len = 0;
+    int i = 0;
+    while (i < end) {
+        while (i < end && (file[i] == '_' || file[i] == '-' || file[i] == ' ')) {
+            i++;
+        }
+        const int start = i;
+        while (i < end && file[i] != '_' && file[i] != '-' && file[i] != ' ') {
+            i++;
+        }
+        if (i == start) {
+            break;
+        }
+        /* A screen-size word ("240x320") says nothing about the game. */
+        int digits_a = 0, digits_b = 0, x = 0, other = 0;
+        for (int j = start; j < i; j++) {
+            const char c = file[j];
+            if (c >= '0' && c <= '9') {
+                if (x) {
+                    digits_b++;
+                } else {
+                    digits_a++;
+                }
+            } else if ((c == 'x' || c == 'X') && !x) {
+                x = 1;
+            } else {
+                other = 1;
+            }
+        }
+        if (!other && x && digits_a > 0 && digits_b > 0) {
+            continue;
+        }
+        if (len > 0 && len < cap - 1) {
+            out[len++] = ' ';
+        }
+        for (int j = start; j < i && len < cap - 1; j++) {
+            out[len++] = file[j];
+        }
+        out[len] = '\0';
+    }
+    if (len == 0) {
+        mos_strlcpy(out, file, (size_t)cap);
+    }
+}
+
+/* Games = the image's entries, then one per shortcut. The selection is kept
+ * when it is still in range, so adding a shortcut does not move the focus. */
+static void rebuild_games(mos_shell *sh)
+{
+    const int sel = sh->games.selected;
+    const int top = sh->games.top;
+    mos_ui_set_games(&sh->games, sh->img);
+    sh->games_base = sh->games.count;
+    for (int i = 0; i < sh->shortcuts; i++) {
+        if (mos_ui_add_name(&sh->games, sh->shortcut_label[i]) < 0) {
+            break;
+        }
+    }
+    if (sel < sh->games.count) {
+        sh->games.selected = sel;
+        sh->games.top = top;
+    }
+}
+
+/* MOS_SD_SHORTCUTS holds one "file<TAB>label" line per shortcut. */
+static u8 g_shortcut_text[MOS_SHELL_SHORTCUTS * (MOS_SD_NAME_LEN + MOS_IMAGE_NAME_LEN + 2)];
+
+static void shortcuts_load(mos_shell *sh)
+{
+    sh->shortcuts = 0;
+    u32 size = 0;
+    if (!mos_sd_present() || !mos_sd_find(MOS_SD_SHORTCUTS, &size)) {
+        return;
+    }
+    if (size > sizeof(g_shortcut_text) - 1) {
+        size = sizeof(g_shortcut_text) - 1;
+    }
+    const int got = mos_sd_read(MOS_SD_SHORTCUTS, 0, g_shortcut_text, size);
+    if (got <= 0) {
+        return;
+    }
+    g_shortcut_text[got] = 0;
+    const char *p = (const char *)g_shortcut_text;
+    while (*p != '\0' && sh->shortcuts < MOS_SHELL_SHORTCUTS) {
+        char file[MOS_SD_NAME_LEN];
+        char label[MOS_IMAGE_NAME_LEN];
+        int n = 0;
+        while (*p != '\0' && *p != '\t' && *p != '\n' && *p != '\r') {
+            if (n < (int)sizeof(file) - 1) {
+                file[n++] = *p;
+            }
+            p++;
+        }
+        file[n] = '\0';
+        n = 0;
+        if (*p == '\t') {
+            p++;
+            while (*p != '\0' && *p != '\n' && *p != '\r') {
+                if (n < (int)sizeof(label) - 1) {
+                    label[n++] = *p;
+                }
+                p++;
+            }
+        }
+        label[n] = '\0';
+        while (*p == '\n' || *p == '\r') {
+            p++;
+        }
+        /* Only games still on the card: a deleted file loses its shortcut. */
+        if (file[0] == '\0' || !mos_sd_is_vxp(file) || !mos_sd_find(file, MOS_NULL)) {
+            continue;
+        }
+        if (label[0] == '\0') {
+            mos_shell_game_label(file, label, sizeof(label));
+        }
+        mos_strlcpy(sh->shortcut_file[sh->shortcuts], file, MOS_SD_NAME_LEN);
+        mos_strlcpy(sh->shortcut_label[sh->shortcuts], label, MOS_IMAGE_NAME_LEN);
+        sh->shortcuts++;
+    }
+}
+
+static void shortcuts_save(const mos_shell *sh)
+{
+    u32 len = 0;
+    for (int i = 0; i < sh->shortcuts; i++) {
+        const char *parts[3] = {sh->shortcut_file[i], "\t", sh->shortcut_label[i]};
+        for (int k = 0; k < 3; k++) {
+            for (const char *c = parts[k]; *c != '\0' && len < sizeof(g_shortcut_text) - 1; c++) {
+                g_shortcut_text[len++] = (u8)*c;
+            }
+        }
+        if (len < sizeof(g_shortcut_text)) {
+            g_shortcut_text[len++] = '\n';
+        }
+    }
+    (void)mos_sd_write(MOS_SD_SHORTCUTS, g_shortcut_text, len); /* read-only card: kept in RAM */
+}
+
+/* Adds (or renames) the shortcut for a card file. */
+static void shortcut_add(mos_shell *sh, const char *file, const char *label)
+{
+    int i = 0;
+    while (i < sh->shortcuts && mos_strcmp(sh->shortcut_file[i], file) != 0) {
+        i++;
+    }
+    if (i == sh->shortcuts) {
+        if (sh->shortcuts >= MOS_SHELL_SHORTCUTS) {
+            return;
+        }
+        sh->shortcuts++;
+        mos_strlcpy(sh->shortcut_file[i], file, MOS_SD_NAME_LEN);
+    }
+    mos_strlcpy(sh->shortcut_label[i], label, MOS_IMAGE_NAME_LEN);
+    shortcuts_save(sh);
+    rebuild_games(sh);
+}
+
+void mos_shell_sd_changed(mos_shell *sh)
+{
+    if (sh == MOS_NULL) {
+        return;
+    }
+    shortcuts_load(sh);
+    rebuild_games(sh);
+    const int napps = mos_shell_app_count();
+    if (sh->app >= napps) {
+        sh->app = napps - 1;
+    }
+    if (!mos_sd_present()) {
+        if (sh->screen == MOS_SCREEN_FILES) {
+            sh->screen = MOS_SCREEN_APPS;
+        }
+        /* With no File manager the menu shows Settings where it stood. */
+        if (sh->screen == MOS_SCREEN_APPS) {
+            ensure_app_visible(sh);
+        }
+    }
+    const int total = files_visible_count();
+    if (sh->files_sel >= total) {
+        sh->files_sel = total > 0 ? total - 1 : 0;
+    }
+    if (sh->files_top > sh->files_sel) {
+        sh->files_top = sh->files_sel;
+    }
+}
+
+/* ------------------------------------------------------- game launching -- */
+
+static void toast(mos_shell *sh, const char *text)
+{
+    sh->toast = text;
+    sh->toast_until = now_ms() + 2000u;
+}
+
+void mos_shell_toast(mos_shell *sh, const char *text)
+{
+    if (sh != MOS_NULL) {
+        toast(sh, text);
+    }
+}
+
+int mos_shell_toast_active(const mos_shell *sh)
+{
+    return sh != MOS_NULL && sh->toast != MOS_NULL && (s32)(now_ms() - sh->toast_until) < 0;
+}
+
+int mos_shell_open_vxp(mos_shell *sh, const char *file)
+{
+    if (sh == MOS_NULL || file == MOS_NULL || !mos_sd_present() || !mos_sd_find(file, MOS_NULL)) {
+        return 0;
+    }
+    sh->launch_from = sh->screen == MOS_SCREEN_GAMES ? MOS_SCREEN_GAMES : MOS_SCREEN_FILES;
+    sh->launch_state = 1;
+    sh->launch_percent = 0;
+    sh->launch_start_ms = now_ms();
+    sh->launch_error[0] = '\0';
+    mos_strlcpy(sh->launch_file, file, sizeof(sh->launch_file));
+    sh->launch_label[0] = '\0';
+    for (int i = 0; i < sh->shortcuts; i++) {
+        if (mos_strcmp(sh->shortcut_file[i], file) == 0) {
+            mos_strlcpy(sh->launch_label, sh->shortcut_label[i], sizeof(sh->launch_label));
+        }
+    }
+    if (sh->launch_label[0] == '\0') {
+        mos_shell_game_label(file, sh->launch_label, sizeof(sh->launch_label));
+    }
+    sh->screen = MOS_SCREEN_LOADING;
+    return 1;
+}
+
+int mos_shell_launch_pending(const mos_shell *sh, char *name, int cap)
+{
+    if (sh == MOS_NULL || sh->launch_state != 1) {
+        return 0;
+    }
+    if (name != MOS_NULL && cap > 0) {
+        mos_strlcpy(name, sh->launch_file, (size_t)cap);
+    }
+    return 1;
+}
+
+void mos_shell_launch_progress(mos_shell *sh, int percent)
+{
+    if (sh == MOS_NULL || sh->launch_state != 1) {
+        return;
+    }
+    sh->launch_percent = percent < 0 ? 0 : (percent > 100 ? 100 : percent);
+}
+
+int mos_shell_launch_ready(const mos_shell *sh)
+{
+    return sh != MOS_NULL && sh->launch_state == 1 && sh->launch_percent >= 100 &&
+           now_ms() - sh->launch_start_ms >= MOS_SHELL_LOADING_MIN_MS;
+}
+
+void mos_shell_launch_result(mos_shell *sh, int ok, const char *label_or_reason)
+{
+    if (sh == MOS_NULL || sh->launch_state != 1) {
+        return;
+    }
+    if (ok) {
+        if (label_or_reason != MOS_NULL && label_or_reason[0] != '\0') {
+            mos_strlcpy(sh->launch_label, label_or_reason, sizeof(sh->launch_label));
+        }
+        sh->launch_state = 2;
+        shortcut_add(sh, sh->launch_file, sh->launch_label);
+    } else {
+        sh->launch_state = 3;
+        mos_strlcpy(sh->launch_error,
+                    label_or_reason != MOS_NULL && label_or_reason[0] != '\0' ? label_or_reason
+                                                                              : "Lỗi không rõ",
+                    sizeof(sh->launch_error));
+    }
+}
+
+void mos_shell_game_ended(mos_shell *sh)
+{
+    if (sh == MOS_NULL || sh->launch_state == 0) {
+        return;
+    }
+    sh->launch_state = 0;
+    sh->screen = sh->launch_from;
+    if (sh->screen == MOS_SCREEN_GAMES) {
+        /* Focus the game that just ran. */
+        for (int i = 0; i < sh->shortcuts; i++) {
+            if (mos_strcmp(sh->shortcut_file[i], sh->launch_file) == 0 &&
+                sh->games_base + i < sh->games.count) {
+                sh->games.selected = sh->games_base + i;
+            }
+        }
+    }
+}
+
+static void draw_loading(const mos_shell *sh, const mos_fb *fb)
+{
+    const mos_palette *pal = pal_of(sh);
+    const int cx = fb->width / 2;
+    mos_ui_wallpaper(fb);
+    mos_ui_status_bar(fb);
+    char label[MOS_IMAGE_NAME_LEN + 4];
+    mos_text_fit(MOS_FONT_L, sh->launch_label, fb->width - 24, label, sizeof(label));
+
+    if (sh->launch_state == 3) {
+        mos_ui_header(fb, "Không mở được", MOS_NULL);
+        mos_ui_tile(fb, cx - 34, 92, 68, -1, sh->launch_label, MOS_COL_APP4);
+        mos_text_center(fb, cx, 176, label, pal->title, MOS_FONT_L);
+        char why[72];
+        mos_text_fit(MOS_FONT_S, sh->launch_error, fb->width - 24, why, sizeof(why));
+        mos_text_center(fb, cx, 208, why, pal->text_dim, MOS_FONT_S);
+        mos_ui_softkeys(fb, MOS_NULL, "OK", "Quay lại");
+        return;
+    }
+
+    mos_ui_header(fb, "Đang tải", MOS_NULL);
+    mos_ui_tile(fb, cx - 34, 92, 68, -1, sh->launch_label, MOS_COL_APP0);
+    mos_text_center(fb, cx, 176, label, pal->title, MOS_FONT_L);
+
+    /* The bar follows the bytes read; the dots move on their own so a slow
+     * card still looks alive. */
+    const int bar_w = 160;
+    const int bar_x = cx - bar_w / 2;
+    mos_fb_round(fb, bar_x, 220, bar_w, 6, 3, pal->panel_edge, 256);
+    const int filled = bar_w * sh->launch_percent / 100;
+    if (filled > 0) {
+        mos_fb_round(fb, bar_x, 220, filled < 6 ? 6 : filled, 6, 3, pal->accent, 256);
+    }
+    char pct[16];
+    mos_snprintf(pct, sizeof(pct), "%d%%", sh->launch_percent);
+    mos_text_center(fb, cx, 234, pct, pal->text_dim, MOS_FONT_S);
+    const int phase = (int)((now_ms() - sh->launch_start_ms) / 250u) % 4;
+    for (int i = 0; i < 3; i++) {
+        mos_fb_disc(fb, cx - 12 + i * 12, 206, 3, i < phase ? pal->accent : pal->panel_edge, 256);
+    }
+    mos_ui_softkeys(fb, MOS_NULL, MOS_NULL, "Huỷ");
+}
+
+static void draw_toast(const mos_shell *sh, const mos_fb *fb)
+{
+    if (sh->toast == MOS_NULL || (s32)(now_ms() - sh->toast_until) >= 0) {
+        return;
+    }
+    const mos_palette *pal = pal_of(sh);
+    const int w = mos_text_width(MOS_FONT_S, sh->toast) + 24;
+    const int x = (fb->width - w) / 2;
+    const int y = fb->height - MOS_UI_FOOTER_H - 34;
+    mos_fb_round(fb, x, y, w, 26, 13, pal->panel_edge, 240);
+    mos_text_center(fb, fb->width / 2, y + (26 - mos_font_s.height) / 2, sh->toast, pal->title,
+                    MOS_FONT_S);
+}
+
 /* ---------------------------------------------------------------- input -- */
 
 void mos_shell_init(mos_shell *sh)
@@ -684,7 +1179,8 @@ void mos_shell_init(mos_shell *sh)
 
 void mos_shell_set_games(mos_shell *sh, const mos_image *img)
 {
-    mos_ui_set_games(&sh->games, img);
+    sh->img = img;
+    rebuild_games(sh);
 }
 
 int mos_shell_add_name(mos_shell *sh, const char *name)
@@ -754,36 +1250,48 @@ void mos_shell_draw(const mos_shell *sh, const mos_fb *fb)
     case MOS_SCREEN_CONVERTER:
         draw_converter(sh, fb);
         break;
+    case MOS_SCREEN_FILES:
+        draw_files(sh, fb);
+        break;
+    case MOS_SCREEN_LOADING:
+        draw_loading(sh, fb);
+        break;
     default:
         draw_home(sh, fb);
         break;
     }
+    draw_toast(sh, fb);
 }
 
 static void open_app(mos_shell *sh)
 {
-    switch (sh->app) {
-    case 0:
+    switch (app_id(sh->app)) {
+    case APP_GAMES:
         sh->screen = MOS_SCREEN_GAMES;
         break;
-    case 1:
+    case APP_CALC:
         sh->screen = MOS_SCREEN_CALC;
         break;
-    case 2:
+    case APP_CALENDAR:
         if (sh->cal_today && sh->time_valid) {
             mos_cal_set(&sh->cal, sh->year, sh->month, sh->day);
         }
         sh->screen = MOS_SCREEN_CALENDAR;
         break;
-    case 3:
+    case APP_STOPWATCH:
         mos_stopwatch_reset(&sh->stopwatch, now_ms());
         sh->screen = MOS_SCREEN_STOPWATCH;
         break;
-    case 4:
+    case APP_UNITS:
         sh->screen = MOS_SCREEN_CONVERTER;
         break;
-    case 5:
+    case APP_CLOCK:
         sh->screen = MOS_SCREEN_CLOCK;
+        break;
+    case APP_FILES:
+        sh->files_sel = 0;
+        sh->files_top = 0;
+        sh->screen = MOS_SCREEN_FILES;
         break;
     default:
         mos_settings_app_open(&sh->setapp);
@@ -939,6 +1447,9 @@ static int shell_handle_key(mos_shell *sh, int key)
         return MOS_UI_NONE;
 
     case MOS_SCREEN_APPS:
+        if (sh->app >= mos_shell_app_count()) {   /* the card left with its button */
+            sh->app = mos_shell_app_count() - 1;
+        }
         if (key == MOS_KEY_UP) {
             sh->app = grid_up(sh->app);
             ensure_app_visible(sh);
@@ -946,15 +1457,15 @@ static int shell_handle_key(mos_shell *sh, int key)
             sh->app = grid_down(sh->app);
             ensure_app_visible(sh);
         } else if (key == MOS_KEY_LEFT) {
-            sh->app = wrap(sh->app - 1, MOS_SHELL_APPS);
+            sh->app = wrap(sh->app - 1, mos_shell_app_count());
             ensure_app_visible(sh);
         } else if (key == MOS_KEY_RIGHT) {
-            sh->app = wrap(sh->app + 1, MOS_SHELL_APPS);
+            sh->app = wrap(sh->app + 1, mos_shell_app_count());
             ensure_app_visible(sh);
         } else if (key >= MOS_KEY_1 && key <= MOS_KEY_9) {
             /* Number keys pick the button at that place on screen. */
             const int index = sh->app_top + (key - MOS_KEY_1);
-            if (index < MOS_SHELL_APPS) {
+            if (index < mos_shell_app_count()) {
                 sh->app = index;
             }
         } else if (key == MOS_KEY_BACK || key == MOS_KEY_SOFT_RIGHT) {
@@ -973,8 +1484,63 @@ static int shell_handle_key(mos_shell *sh, int key)
             return MOS_UI_NONE;
         }
         const int action = mos_ui_handle(&sh->games, key);
+        if (action == MOS_UI_PLAY && sh->games.selected >= sh->games_base &&
+            sh->games.selected < sh->games_base + sh->shortcuts) {
+            /* A shortcut: the game is a .vxp on the card, opened like the File
+             * manager opens it. */
+            if (!mos_shell_open_vxp(sh, sh->shortcut_file[sh->games.selected - sh->games_base])) {
+                toast(sh, "Không thấy tệp trên thẻ nhớ");
+            }
+            return MOS_UI_NONE;
+        }
         return action == MOS_UI_EXIT ? MOS_UI_NONE : action;
     }
+
+    case MOS_SCREEN_FILES: {
+        if (key == MOS_KEY_BACK || key == MOS_KEY_SOFT_RIGHT || !mos_sd_present()) {
+            sh->screen = MOS_SCREEN_APPS;
+            return MOS_UI_NONE;
+        }
+        const int total = files_visible_count();
+        if (total == 0) {
+            return MOS_UI_NONE;
+        }
+        if (key == MOS_KEY_UP) {
+            sh->files_sel = sh->files_sel > 0 ? sh->files_sel - 1 : total - 1;
+        } else if (key == MOS_KEY_DOWN) {
+            sh->files_sel = sh->files_sel + 1 < total ? sh->files_sel + 1 : 0;
+        } else if (key == MOS_KEY_OK || key == MOS_KEY_SOFT_LEFT) {
+            char name[MOS_SD_NAME_LEN];
+            if (files_visible(sh->files_sel, name, sizeof(name), MOS_NULL)) {
+                if (!mos_sd_is_vxp(name)) {
+                    toast(sh, "Chỉ mở được tệp .vxp");
+                } else if (!mos_shell_open_vxp(sh, name)) {
+                    toast(sh, "Không đọc được thẻ nhớ");
+                }
+            }
+            return MOS_UI_NONE;
+        }
+        if (sh->files_sel >= total) {
+            sh->files_sel = total - 1;
+        }
+        if (sh->files_sel < sh->files_top) {
+            sh->files_top = sh->files_sel;
+        } else if (sh->files_sel >= sh->files_top + FILES_ROWS) {
+            sh->files_top = sh->files_sel - FILES_ROWS + 1;
+        }
+        return MOS_UI_NONE;
+    }
+
+    case MOS_SCREEN_LOADING:
+        if (sh->launch_state == 1 && (key == MOS_KEY_BACK || key == MOS_KEY_SOFT_RIGHT)) {
+            sh->launch_state = 0;               /* cancel: the platform drops the read */
+            sh->screen = sh->launch_from;
+        } else if (sh->launch_state == 3 &&
+                   (key == MOS_KEY_BACK || key == MOS_KEY_SOFT_RIGHT || key == MOS_KEY_OK)) {
+            sh->launch_state = 0;
+            sh->screen = sh->launch_from;
+        }
+        return MOS_UI_NONE;
 
     case MOS_SCREEN_CLOCK:
         if (key == MOS_KEY_BACK || key == MOS_KEY_SOFT_RIGHT || key == MOS_KEY_OK) {

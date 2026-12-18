@@ -1671,6 +1671,258 @@ static void test_shell_anim(void)
 }
 
 
+/* ------------------------------------------------ memory card (mos_sd) -- */
+
+/* A small RAM card: up to 8 files of up to 4 KB. */
+typedef struct {
+    int inserted;
+    int count;
+    char name[8][MOS_SD_NAME_LEN];
+    u8 data[8][4096];
+    u32 size[8];
+    int writes;
+} test_card;
+
+static int tc_present(void *ctx) { return ((test_card *)ctx)->inserted; }
+static int tc_count(void *ctx) { return ((test_card *)ctx)->count; }
+static int tc_find(test_card *c, const char *name)
+{
+    for (int i = 0; i < c->count; i++) {
+        if (strcmp(c->name[i], name) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+static int tc_entry(void *ctx, int index, char *name, int cap, u32 *size)
+{
+    test_card *c = ctx;
+    if (index < 0 || index >= c->count) {
+        return 0;
+    }
+    snprintf(name, (size_t)cap, "%s", c->name[index]);
+    *size = c->size[index];
+    return 1;
+}
+static int tc_read(void *ctx, const char *name, u32 off, u8 *dst, u32 len)
+{
+    test_card *c = ctx;
+    const int i = tc_find(c, name);
+    if (i < 0) {
+        return -1;
+    }
+    if (off >= c->size[i]) {
+        return 0;
+    }
+    if (len > c->size[i] - off) {
+        len = c->size[i] - off;
+    }
+    memcpy(dst, c->data[i] + off, len);
+    return (int)len;
+}
+static int tc_write(void *ctx, const char *name, const u8 *src, u32 len)
+{
+    test_card *c = ctx;
+    int i = tc_find(c, name);
+    if (len > sizeof(c->data[0])) {
+        return -1;
+    }
+    if (i < 0) {
+        if (c->count >= 8) {
+            return -1;
+        }
+        i = c->count++;
+        snprintf(c->name[i], sizeof(c->name[i]), "%s", name);
+    }
+    memcpy(c->data[i], src, len);
+    c->size[i] = len;
+    c->writes++;
+    return 0;
+}
+static const mos_sd_ops k_test_card_ops = {tc_present, tc_count, tc_entry, tc_read, tc_write};
+
+static void tc_add(test_card *c, const char *name, const char *text)
+{
+    tc_write(c, name, (const u8 *)text, (u32)strlen(text));
+}
+
+/* File manager, the loading screen and Games shortcuts (src/ui/shell.c). */
+static void test_file_manager(void)
+{
+    static test_card card;
+    static mos_shell sh;
+    mos_fb fb;
+    char name[MOS_SD_NAME_LEN];
+    char label[MOS_IMAGE_NAME_LEN];
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+    memset(&card, 0, sizeof(card));
+
+    /* Display names. */
+    mos_shell_game_label("Tank_City_240x320.vxp", label, sizeof(label));
+    CHECK(strcmp(label, "Tank City") == 0);
+    mos_shell_game_label("Hello-World_128X160.VXP", label, sizeof(label));
+    CHECK(strcmp(label, "Hello World") == 0);
+    mos_shell_game_label("snake.vxp", label, sizeof(label));
+    CHECK(strcmp(label, "snake") == 0);
+    mos_shell_game_label("240x320.vxp", label, sizeof(label));
+    CHECK(strcmp(label, "240x320.vxp") == 0);   /* nothing left: the file name */
+    CHECK(mos_sd_is_vxp("a.VxP"));
+    CHECK(!mos_sd_is_vxp(".vxp"));
+    CHECK(!mos_sd_is_vxp("a.vxp.txt"));
+
+    /* No card reader at all: 7 apps, button 6 is Settings. */
+    mos_sd_set_ops(MOS_NULL, MOS_NULL);
+    mos_shell_init(&sh);
+    mos_shell_sd_changed(&sh);
+    CHECK_EQ(mos_shell_app_count(), MOS_SHELL_APPS);
+    mos_shell_handle(&sh, MOS_KEY_OK);          /* HOME -> APPS */
+    sh.app = 6;
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.screen, MOS_SCREEN_SETTINGS);
+    CHECK_EQ(mos_shell_open_vxp(&sh, "x.vxp"), 0);
+
+    /* A reader with no card inserted: still hidden. */
+    mos_sd_set_ops(&k_test_card_ops, &card);
+    CHECK_EQ(mos_shell_app_count(), MOS_SHELL_APPS);
+
+    /* Card in: File manager appears before Settings. */
+    card.inserted = 1;
+    tc_add(&card, "Tank_City_240x320.vxp", "VXP-bytes-0123456789");
+    tc_add(&card, "readme.txt", "hello");
+    tc_add(&card, ".hidden", "os file");
+    mos_shell_init(&sh);
+    mos_shell_sd_changed(&sh);
+    CHECK_EQ(mos_shell_app_count(), MOS_SHELL_APPS_MAX);
+    CHECK_EQ(sh.shortcuts, 0);
+    mos_shell_handle(&sh, MOS_KEY_OK);          /* HOME -> APPS */
+    sh.app = 7;
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.screen, MOS_SCREEN_SETTINGS);   /* Settings moved to 7 */
+    mos_shell_handle(&sh, MOS_KEY_BACK);
+    sh.anim_phase = 0;
+    sh.app = 6;
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.screen, MOS_SCREEN_FILES);
+    sh.anim_phase = 0;
+    mos_shell_draw(&sh, &fb);
+
+    /* Two visible files (".hidden" is not listed); Down wraps. */
+    CHECK_EQ(sh.files_sel, 0);
+    mos_shell_handle(&sh, MOS_KEY_DOWN);
+    CHECK_EQ(sh.files_sel, 1);
+    mos_shell_handle(&sh, MOS_KEY_DOWN);
+    CHECK_EQ(sh.files_sel, 0);
+    mos_shell_handle(&sh, MOS_KEY_UP);
+    CHECK_EQ(sh.files_sel, 1);
+
+    /* readme.txt is not a game: a note, no loading screen. */
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.screen, MOS_SCREEN_FILES);
+    CHECK(sh.toast != MOS_NULL);
+    CHECK_EQ(mos_shell_launch_pending(&sh, name, sizeof(name)), 0);
+
+    /* The .vxp: loading screen, then the platform reads it. */
+    mos_shell_handle(&sh, MOS_KEY_UP);
+    g_fake_millis = 10000;
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.screen, MOS_SCREEN_LOADING);
+    CHECK_EQ(mos_shell_launch_pending(&sh, name, sizeof(name)), 1);
+    CHECK(strcmp(name, "Tank_City_240x320.vxp") == 0);
+    CHECK(strcmp(sh.launch_label, "Tank City") == 0);
+    mos_shell_launch_progress(&sh, 40);
+    mos_shell_draw(&sh, &fb);
+    static u16 at40[FB_W * FB_H];
+    memcpy(at40, g_fb_pixels, sizeof(at40));
+    mos_shell_launch_progress(&sh, 100);
+    mos_shell_draw(&sh, &fb);
+    CHECK(memcmp(at40, g_fb_pixels, sizeof(at40)) != 0);   /* the bar moved */
+    CHECK_EQ(mos_shell_launch_ready(&sh), 0);   /* shown at least the minimum */
+    g_fake_millis = 10000 + MOS_SHELL_LOADING_MIN_MS;
+    CHECK_EQ(mos_shell_launch_ready(&sh), 1);
+
+    /* Started: a shortcut appears in Games and on the card. */
+    const int games_before = sh.games.count;
+    mos_shell_launch_result(&sh, 1, MOS_NULL);
+    CHECK_EQ(sh.launch_state, 2);
+    CHECK_EQ(mos_shell_launch_pending(&sh, name, sizeof(name)), 0);
+    CHECK_EQ(sh.shortcuts, 1);
+    CHECK_EQ(sh.games.count, games_before + 1);
+    CHECK(strcmp(sh.games.names[sh.games_base], "Tank City") == 0);
+    const int si = tc_find(&card, MOS_SD_SHORTCUTS);
+    CHECK(si >= 0);
+    CHECK(si >= 0 && card.size[si] == strlen("Tank_City_240x320.vxp\tTank City\n") &&
+          memcmp(card.data[si], "Tank_City_240x320.vxp\tTank City\n", card.size[si]) == 0);
+    mos_shell_game_ended(&sh);
+    CHECK_EQ(sh.screen, MOS_SCREEN_FILES);
+    CHECK_EQ(sh.launch_state, 0);
+
+    /* Launching it again with the game's own name renames, not duplicates. */
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    mos_shell_launch_progress(&sh, 100);
+    mos_shell_launch_result(&sh, 1, "Tank City 1990");
+    CHECK_EQ(sh.shortcuts, 1);
+    CHECK(strcmp(sh.games.names[sh.games_base], "Tank City 1990") == 0);
+    mos_shell_game_ended(&sh);
+
+    /* Reboot: the shortcut comes back from the card. */
+    mos_shell_init(&sh);
+    mos_shell_sd_changed(&sh);
+    CHECK_EQ(sh.shortcuts, 1);
+    CHECK(strcmp(sh.shortcut_label[0], "Tank City 1990") == 0);
+
+    /* From Games: the shortcut opens the loading screen; a failure shows the
+     * reason and OK returns to Games. */
+    mos_shell_handle(&sh, MOS_KEY_OK);          /* HOME -> APPS */
+    sh.app = 0;
+    mos_shell_handle(&sh, MOS_KEY_OK);          /* APPS -> GAMES */
+    sh.anim_phase = 0;
+    CHECK_EQ(sh.screen, MOS_SCREEN_GAMES);
+    sh.games.selected = sh.games_base;
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_OK), MOS_UI_NONE);
+    CHECK_EQ(sh.screen, MOS_SCREEN_LOADING);
+    CHECK_EQ(sh.launch_from, MOS_SCREEN_GAMES);
+    mos_shell_launch_progress(&sh, 100);
+    mos_shell_launch_result(&sh, 0, "thiếu API");
+    CHECK_EQ(sh.launch_state, 3);
+    CHECK(strcmp(sh.launch_error, "thiếu API") == 0);
+    mos_shell_draw(&sh, &fb);
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.screen, MOS_SCREEN_GAMES);
+    CHECK_EQ(sh.launch_state, 0);
+
+    /* Cancel while loading: back where it started, nothing pending. */
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.screen, MOS_SCREEN_LOADING);
+    mos_shell_handle(&sh, MOS_KEY_BACK);
+    CHECK_EQ(sh.screen, MOS_SCREEN_GAMES);
+    CHECK_EQ(mos_shell_launch_pending(&sh, name, sizeof(name)), 0);
+
+    /* A shortcut whose file was deleted is dropped on the next card scan. */
+    snprintf(card.name[tc_find(&card, "Tank_City_240x320.vxp")], MOS_SD_NAME_LEN, "gone.bin");
+    mos_shell_sd_changed(&sh);
+    CHECK_EQ(sh.shortcuts, 0);
+    CHECK_EQ(sh.games.count, sh.games_base);
+    snprintf(card.name[tc_find(&card, "gone.bin")], MOS_SD_NAME_LEN, "Tank_City_240x320.vxp");
+    mos_shell_sd_changed(&sh);
+    CHECK_EQ(sh.shortcuts, 1);
+
+    /* Card out while the File manager is open: back to the menu, which loses
+     * the button and the shortcuts. */
+    sh.screen = MOS_SCREEN_FILES;
+    sh.app = 7;
+    card.inserted = 0;
+    mos_shell_sd_changed(&sh);
+    CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
+    CHECK_EQ(mos_shell_app_count(), MOS_SHELL_APPS);
+    CHECK_EQ(sh.app, MOS_SHELL_APPS - 1);
+    CHECK_EQ(sh.shortcuts, 0);
+    CHECK_EQ(mos_shell_open_vxp(&sh, "Tank_City_240x320.vxp"), 0);
+
+    mos_sd_set_ops(MOS_NULL, MOS_NULL);
+    g_fake_millis = 41;
+}
+
+
 /* Scaled-alpha blit and the wallpaper cache (src/ui/text.c, launcher.c). */
 static void test_fb_ops_cache(void)
 {
@@ -2668,6 +2920,7 @@ int main(void)
     test_kpd_driver();
     test_lcd_driver();
     test_shell_anim();
+    test_file_manager();
     test_fb_ops_cache();
     test_clock_scene_cache();
     test_apps_scene_cache();
