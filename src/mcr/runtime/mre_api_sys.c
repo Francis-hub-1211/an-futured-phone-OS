@@ -495,17 +495,18 @@ static u32 h_find_next_ext(mre_runtime *rt, const u32 *a) { return (u32)mre_fs_f
  * heard wherever the platform has a sound output (web emulator; not the
  * TA-1272 yet). The callback's event codes are not in the headers we have, so
  * it is never called rather than called with invented values. A file the
- * player rejects still gets a handle, as before, and stays silent. */
-static u8 g_midi_stage[MOS_AUDIO_MIDI_CAP];
-
+ * player rejects still gets a handle, as before, and stays silent.
+ * The player copies the file into its own buffer, so it is read in place from
+ * guest memory (no 48 KB staging copy). */
 static u32 h_midi_play(mre_runtime *rt, const u32 *a)
 {
     const u32 len = a[1];
-    if (a[0] == 0 || len == 0 || len > sizeof(g_midi_stage) ||
-        !mcr_arm_read_bytes(&rt->cpu, a[0], g_midi_stage, len)) {
+    const u8 *smf = (a[0] == 0 || len == 0 || len > MOS_AUDIO_MIDI_CAP)
+                        ? MOS_NULL : mcr_arm_region_of(&rt->cpu, a[0], len);
+    if (smf == MOS_NULL) {
         return 1u;
     }
-    const int h = mos_audio_midi_play(g_midi_stage, len, (int)a[2]);
+    const int h = mos_audio_midi_play(smf, len, (int)a[2]);
     return h > 0 ? (u32)h : 1u;
 }
 
