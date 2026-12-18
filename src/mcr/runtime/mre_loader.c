@@ -95,6 +95,7 @@ static mcr_status map_and_prime(mre_runtime *rt)
         load_reason(rt, "guest regions refused");
         return MCR_ERR_NO_MEM;
     }
+    rt->cpu.null_page_size = MRE_NULL_PAGE;     /* see mre_runtime.h */
 
     /* The stack is left zeroed on purpose. The host harness fills it with 0xAB
      * to find the high-water mark; that pattern changed one branch in the guest

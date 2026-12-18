@@ -1137,6 +1137,56 @@ static void test_arm(void)
     CHECK_EQ(cpu.stop_addr, STACK_BASE + sizeof(g_stack) - 1);
     CHECK_EQ(g_data[0], 0);            /* nothing written past the region */
 
+    /* 8c. null page: off by default (the load at [r0 + 12] faults); on, a
+     * load below its size reads 0 and is counted, a store there still
+     * faults, a load past it still faults, and host reads of 0 still fail. */
+    arm_setup(&cpu);
+    put_insn(0, 0xE590100Cu);          /* ldr r1, [r0, #12]  r0 = 0      */
+    put_insn(1, 0xEAFFFFFEu);
+    cpu.r[0] = 0;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 4), MCR_ARM_ERR_MEMORY);
+    CHECK_EQ(cpu.stop_addr, 12);
+    arm_setup(&cpu);
+    cpu.null_page_size = 0x1000;
+    put_insn(0, 0xE590100Cu);          /* ldr r1, [r0, #12]  -> 0        */
+    put_insn(1, 0xE5D02FFFu);          /* ldrb r2, [r0, #0xfff] last byte */
+    put_insn(2, 0xE3A03001u);          /* mov r3, #1  (runs)             */
+    put_insn(3, 0xEAFFFFFEu);
+    cpu.r[0] = 0;
+    cpu.r[1] = 0x55;
+    cpu.r[2] = 0x66;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 12), MCR_ARM_OK);
+    CHECK_EQ(cpu.r[1], 0);
+    CHECK_EQ(cpu.r[2], 0);
+    CHECK_EQ(cpu.r[3], 1);
+    CHECK_EQ(cpu.null_reads, 2);
+    CHECK_EQ(cpu.null_first_addr, 12);
+    CHECK_EQ(cpu.null_first_pc, CODE_BASE);
+    {
+        u8 b = 0;
+        CHECK_EQ(mcr_arm_read_bytes(&cpu, 12, &b, 1), 0);  /* host: still refused */
+        CHECK(mcr_arm_region_of(&cpu, 0, 4) == MOS_NULL);
+    }
+    arm_setup(&cpu);
+    cpu.null_page_size = 0x1000;
+    put_insn(0, 0xE580100Cu);          /* str r1, [r0, #12]: still a fault */
+    put_insn(1, 0xEAFFFFFEu);
+    cpu.r[0] = 0;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 4), MCR_ARM_ERR_MEMORY);
+    CHECK_EQ(cpu.stop_addr, 12);
+    arm_setup(&cpu);
+    cpu.null_page_size = 0x1000;
+    put_insn(0, 0xE5901FFEu);          /* ldr r1, [r0, #0xffe]: crosses the end */
+    put_insn(1, 0xEAFFFFFEu);
+    cpu.r[0] = 0;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 4), MCR_ARM_ERR_MEMORY);
+    CHECK_EQ(cpu.stop_addr, 0xFFE);
+    CHECK_EQ(cpu.null_reads, 0);
+
     /* 9. instruction MCR does not implement stops with the opcode */
     arm_setup(&cpu);
     put_insn(0, 0xEE000000u);          /* mcr p0, 0, r0, c0, c0, 0    */
@@ -2253,6 +2303,9 @@ static void test_mre_batch_apis(void)
     static mre_runtime rt;
     CHECK_EQ(mre_runtime_init(&rt), MCR_OK);
     CHECK_EQ(mre_runtime_open(&rt, zf_pack, sizeof(zf_pack), g_backing, sizeof(g_backing)), MCR_OK);
+
+    /* MRE apps run with the null page on (mre_runtime.h MRE_NULL_PAGE). */
+    CHECK_EQ(rt.cpu.null_page_size, MRE_NULL_PAGE);
 
     /* Fonts: medium by default; the three sizes differ (Gmobi checks that);
      * vm_font_set_font_style does not change the size. */

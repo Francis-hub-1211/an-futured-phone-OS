@@ -52,6 +52,10 @@ void mcr_arm_reset(mcr_arm *cpu)
         cpu->regions[i].executable = 0;
     }
     cpu->insns = 0;
+    cpu->null_page_size = 0;
+    cpu->null_reads = 0;
+    cpu->null_first_addr = 0;
+    cpu->null_first_pc = 0;
     cpu->stop_pc = 0;
     cpu->stop_addr = 0;
     cpu->last_opcode = 0;
@@ -169,6 +173,20 @@ const u8 *mcr_arm_x_fetch_miss(mcr_arm *cpu, u32 pc, u32 size)
     cpu->code_span = span_of(cpu->regions[i].size);
     cpu->code_host = cpu->regions[i].bytes;
     return cpu->regions[i].bytes + (pc - cpu->regions[i].base);
+}
+
+int mcr_arm_x_load_unmapped(mcr_arm *cpu, u32 addr, u32 size, u32 *out)
+{
+    if (addr < cpu->null_page_size && size <= cpu->null_page_size - addr) {
+        if (cpu->null_reads++ == 0) {
+            cpu->null_first_addr = addr;
+            cpu->null_first_pc = cpu->r[15];
+        }
+        *out = 0;
+        return 1;
+    }
+    cpu->stop_addr = addr;
+    return 0;
 }
 
 /* The caches are not state: filling them through a const pointer changes no

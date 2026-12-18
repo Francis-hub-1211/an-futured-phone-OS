@@ -83,6 +83,14 @@ mcr_status mre_event_call(mre_runtime *rt, u32 addr, u32 a0, u32 a1, u32 a2,
 
     st = mcr_arm_run(&rt->cpu, budget, MRE_IDLE_ADDR);
     rt->ev.delivered++;
+    /* Statistics outlive the register restore below. */
+    if (rt->cpu.null_reads != saved.null_reads) {
+        if (saved.null_reads == 0) {
+            saved.null_first_addr = rt->cpu.null_first_addr;
+            saved.null_first_pc = rt->cpu.null_first_pc;
+        }
+        saved.null_reads = rt->cpu.null_reads;
+    }
     /* vm_exit_app stops the guest mid-call through the SVC handler; that is
      * a clean end, not a fault. */
     if (rt->exit_requested) {

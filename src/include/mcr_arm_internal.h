@@ -179,13 +179,16 @@ static inline u32 mcr_arm_x_adc(mcr_arm *cpu, u32 a, u32 b, u32 carry_in, int se
 u32 mcr_arm_x_shift_reg(u32 value, u32 type, u32 amount, u32 *carry);
 
 
+/* Unmapped load: 0 from the null page if it is on (see mcr_arm.h), else a
+ * fault with stop_addr set. Out of line: only reached on a miss. */
+int mcr_arm_x_load_unmapped(mcr_arm *cpu, u32 addr, u32 size, u32 *out);
+
 /* Guest memory access; on failure stop_addr holds the address. */
 static inline int mcr_arm_x_load(mcr_arm *cpu, u32 addr, u32 size, u32 *out)
 {
     const u8 *p = mcr_arm_x_rd(cpu, addr, size);
     if (p == MOS_NULL) {
-        cpu->stop_addr = addr;
-        return 0;
+        return mcr_arm_x_load_unmapped(cpu, addr, size, out);
     }
     *out = size == 4u ? mcr_arm_x_ld32(p) : (size == 2u ? mcr_arm_x_ld16(p) : p[0]);
     return 1;

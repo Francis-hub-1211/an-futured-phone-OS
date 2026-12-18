@@ -100,6 +100,16 @@ struct mcr_arm {
      * miss (code that alternates between, say, stack and heap). Hints only:
      * each is checked like any table entry. */
     u8 hint0, hint1;
+    /* Null page (off unless the host sets null_page_size): a guest LOAD from
+     * [0, null_page_size) that no region holds reads 0 instead of stopping.
+     * Stores there still stop, and host reads (mcr_arm_region_of,
+     * read_bytes) still refuse address 0. Kept apart from the regions so the
+     * fast paths never see it; each such load is counted, with the first one's
+     * address and pc, so a hidden bug stays visible. */
+    u32 null_page_size;
+    u32 null_reads;
+    u32 null_first_addr;
+    u32 null_first_pc;
 };
 
 void mcr_arm_reset(mcr_arm *cpu);

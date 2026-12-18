@@ -91,20 +91,44 @@ These JPEG paths have no test file yet:
 - restart intervals;
 - 16-bit quantisation tables.
 
-### Open issue: Gmobi games
+### Gmobi games: NULL reads (fixed with a null page)
 
-Gangnam Puzzle and Sexygirl Puzzle stop with a memory fault on the key-up that
-follows the OK press on their title screen. Their own log reads
-`_handle_keyevt 2, -5` (down), then `1, -5` (up). Then a GUI routine is reached
-with a NULL widget, and reads `[NULL + 0xc]`.
+**The fault.** Gangnam Puzzle and Sexygirl Puzzle stopped with a memory fault
+on the key-up that follows OK on their title screen. Their log reads
+`_handle_keyevt 2, -5` (down), then `1, -5` (up). After that, a GUI routine
+reads `[NULL + 0xc]` for a widget the new screen has not built yet. The very
+next instructions are `cmp r5, #0; bne ...`: the game handles a 0 there itself.
 
-What has been ruled out:
+Ruled out before the fix:
 
 | Cause | How it was ruled out |
 |---|---|
-| A missing import | None is unanswered |
+| A missing import | None was unanswered |
 | Key timing | Held 20 ms to 2.5 s, the same fault |
 | The ACTIVE system event at start | Removed in an experiment, the same fault |
 | Today's interpreter changes | The interpreter of `7e94e5a` faults at the same pc |
 
-The cause is still unknown.
+So the read is the game's own latent bug, one that real phones do not trap.
+fpmre runs MRE games natively on SC6531, which has no MMU trap for such a read.
+
+**The fix.** `mcr_arm.null_page_size`, set to `MRE_NULL_PAGE` (4 KB) for MRE
+apps:
+
+- A guest load below 4 KB that no region holds reads 0.
+- Stores there still stop the app.
+- A load that crosses the end still stops the app.
+- Host reads of address 0 (`mcr_arm_region_of`, `read_bytes`) are still
+  refused, so API handlers keep rejecting NULL.
+
+The check is only on the miss path, so the fast path is unchanged (irbench
+204.4 M).
+
+Every such load is counted, with the first address and pc. `mrerun` prints
+them as `null page: N load(s) ...`. In the 41 local VXPs only the two Gmobi
+games read it: 4 loads in 5 s, first `[0xc]`.
+
+**Result.** Both now reach their sound prompt, the main menu and the
+difficulty screen.
+
+**Still UNKNOWN.** What a real MRE phone returns at those addresses (0, or ROM
+bytes). 0 is what the games' own check expects.

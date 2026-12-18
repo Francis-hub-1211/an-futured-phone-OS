@@ -69,6 +69,12 @@
 #define MRE_HEAP_MIN      (512u * 1024u)
 #define MRE_HEAP_LIMIT    (32u * 1024u * 1024u)
 #define MRE_STUB_SZ       0x4000u
+/* Loads below this address read 0 instead of stopping the app (stores still
+ * stop). Gmobi's GUI reads [NULL + 0xc] after a key-up and checks the result
+ * for 0; fpmre runs these games natively on SC6531, where such a read does not
+ * trap. What a real MRE phone returns there is UNKNOWN (0 or ROM bytes); 0 is
+ * the value the game's own check expects. Counted in cpu.null_reads. */
+#define MRE_NULL_PAGE     0x1000u
 /* RGB565 screen, kept in the backing block so an idle runtime owns no pixels. */
 #define MRE_SCREEN_BYTES  ((u32)MRE_SCREEN_W * MRE_SCREEN_H * 2u)
 

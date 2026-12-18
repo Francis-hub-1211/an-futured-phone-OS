@@ -349,6 +349,11 @@ int main(int argc, char **argv)
            (unsigned)g_rt.gfx.images, (unsigned)g_rt.gfx.images_refused,
            (unsigned)(g_rt.mem.in_use / 1024u), (unsigned)(g_rt.mem.peak / 1024u),
            mre_runtime_reason(&g_rt), mre_runtime_exit_requested(&g_rt) ? " (exit)" : "");
+    if (g_rt.cpu.null_reads != 0) {
+        printf("null page: %u load(s) below 0x%x read as 0; first [0x%x] at pc 0x%08x\n",
+               (unsigned)g_rt.cpu.null_reads, (unsigned)g_rt.cpu.null_page_size,
+               (unsigned)g_rt.cpu.null_first_addr, (unsigned)g_rt.cpu.null_first_pc);
+    }
     {
         u32 k, files = 0, canv = 0, lay = 0;
         for (k = 0; k < MRE_FS_FILES; k++) files += g_rt.fs.files[k].used;
