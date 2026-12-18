@@ -147,11 +147,11 @@ $PY tools/mkdhtb.py build/masstelos.bin build/masstelos.dhtb
 
 echo "== game image =="
 # SNAKE is the one game written for this VM's subset (static ints + natives).
-$PY tools/mkgame.py --out build/games/snake.class
-$PY tools/mkimage.py --out build/games.img \
-    --game "SNAKE:build/games/snake.class" \
-    --game "SAMPLE:tests/data/sample.class" \
-    --game "NOENTRY:tests/data/noentry.class"
+# Ship an empty game image: a fresh phone has no games, the user adds their
+# own. The launcher and both engines (Java and VXP) stay in the build; only the
+# bundled demo games (SNAKE/SAMPLE/NOENTRY) were dropped. tools/mkgame.py and
+# the test fixtures under tests/data remain for tests.
+$PY tools/mkimage.py --out build/games.img
 
 echo "== tests =="
 ./build/mostest
