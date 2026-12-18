@@ -212,7 +212,18 @@ void mos_ui_set_status_time(const char *text)
 
 /* Wallpapers are drawn from primitives, so there is no image to load or store:
  * a vertical gradient plus soft glows in the theme's accent and two icon tints. */
-void mos_ui_wallpaper(const mos_fb *fb)
+/* The wallpaper (dithered gradient + radial glows) is the most expensive part
+ * of a frame and changes only with the theme, the style and the size. It is
+ * rendered once into this cache and memcpy'd on every later frame, which turns
+ * a ~0.5 ms software render on the phone into a ~150 KB copy. The clock and the
+ * stopwatch, which redraw often, benefit the most. */
+static u16 g_wp_cache[240 * 320];
+static const mos_palette *g_wp_pal;
+static int g_wp_valid;
+static int g_wp_style = -1;
+static int g_wp_w, g_wp_h;
+
+static void render_wallpaper(const mos_fb *fb)
 {
     const mos_palette *p = pal();
     const int w = fb->width;
@@ -242,6 +253,29 @@ void mos_ui_wallpaper(const mos_fb *fb)
         mos_fb_glow(fb, 0, 330, 170, MOS_COL_APP3, 36);
         break;
     }
+}
+
+void mos_ui_wallpaper(const mos_fb *fb)
+{
+    const int w = fb->width;
+    const int h = fb->height;
+    const int n = w * h;
+    if (fb->pixels == MOS_NULL || n > (int)(sizeof(g_wp_cache) / sizeof(g_wp_cache[0]))) {
+        render_wallpaper(fb); /* bigger than the cache: just draw it */
+        return;
+    }
+    if (g_wp_valid && g_wp_pal == pal() && g_wp_style == g_wallpaper && g_wp_w == w &&
+        g_wp_h == h) {
+        mos_memcpy(fb->pixels, g_wp_cache, (u32)n * sizeof(g_wp_cache[0]));
+        return;
+    }
+    render_wallpaper(fb);
+    mos_memcpy(g_wp_cache, fb->pixels, (u32)n * sizeof(g_wp_cache[0]));
+    g_wp_valid = 1;
+    g_wp_pal = pal();
+    g_wp_style = g_wallpaper;
+    g_wp_w = w;
+    g_wp_h = h;
 }
 
 void mos_ui_status_bar(const mos_fb *fb)

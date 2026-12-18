@@ -68,7 +68,6 @@ int main(int argc, char **argv)
     mcr_meta meta;
     mcr_container c;
     mcr_status st;
-    u32 bad = 0;
     mcr_backend be_elf, be_test, be_none;
     mcr_backend_registry reg;
     const mcr_backend *pick;
