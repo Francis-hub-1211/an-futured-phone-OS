@@ -73,6 +73,10 @@ u16 mos_mix565(u16 a, u16 b, int t);
 
 /* Blends color over a rectangle with alpha 0..256. */
 void mos_fb_blend(const mos_fb *fb, int x, int y, int w, int h, u16 color, int alpha);
+/* fb = src blended toward color by alpha, whole frame, in one pass. Same result
+ * as copying src into fb and then mos_fb_blend over the full frame. src must be
+ * fb->width * fb->height pixels and must not alias fb->pixels. */
+void mos_fb_copy_blend(const mos_fb *fb, const u16 *src, u16 color, int alpha);
 
 /* Filled rounded rectangle with anti-aliased corners, alpha 0..256. */
 void mos_fb_round(const mos_fb *fb, int x, int y, int w, int h, int r, u16 color, int alpha);

@@ -1733,6 +1733,81 @@ static void test_clock_scene_cache(void)
     CHECK(memcmp(a, g_fb_pixels, sizeof(a)) != 0);
 }
 
+/* Draws sh after evicting the shared scene cache (by drawing another cached
+ * screen first), so the result is a full render with no cached layer. */
+static void draw_cold(mos_shell *sh, const mos_fb *fb)
+{
+    const int screen = sh->screen;
+    sh->screen = MOS_SCREEN_CLOCK;
+    mos_shell_draw(sh, fb);
+    sh->screen = screen;
+    mos_fb_clear(fb, 0x4444);
+    mos_shell_draw(sh, fb);
+}
+
+/* HOME and stopwatch cache their static layer (shell.c). A frame drawn over a
+ * warm cache after the dynamic parts changed must equal a full render of the
+ * same state, and a change to anything in the static layer must not be served
+ * from a stale cache. */
+static void test_home_stopwatch_scene_cache(void)
+{
+    mos_fb fb;
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+    static u16 warm[FB_W * FB_H];
+    mos_shell sh;
+    mos_shell_init(&sh);
+    sh.screen = MOS_SCREEN_HOME;
+
+    /* Warm cache, new time: clock/date redrawn over the cached layer. */
+    mos_shell_set_time(&sh, 2026, 12, 18, 10, 8, 30);
+    draw_cold(&sh, &fb);
+    mos_shell_set_time(&sh, 2026, 12, 19, 23, 59, 59);
+    mos_fb_clear(&fb, 0x4444);
+    mos_shell_draw(&sh, &fb);
+    memcpy(warm, g_fb_pixels, sizeof(warm));
+    draw_cold(&sh, &fb);
+    CHECK_EQ(memcmp(warm, g_fb_pixels, sizeof(warm)), 0);
+
+    /* Game count is part of the static card: a warm cache from count 0 must
+     * not leak into the frame for count 2. */
+    mos_shell_add_name(&sh, "a");
+    mos_shell_add_name(&sh, "b");
+    CHECK_EQ(sh.games.count, 2);
+    mos_shell_draw(&sh, &fb);
+    memcpy(warm, g_fb_pixels, sizeof(warm));
+    draw_cold(&sh, &fb);
+    CHECK_EQ(memcmp(warm, g_fb_pixels, sizeof(warm)), 0);
+
+    /* Theme change over a warm HOME cache. */
+    sh.cfg.theme = 3;
+    mos_shell_draw(&sh, &fb);
+    memcpy(warm, g_fb_pixels, sizeof(warm));
+    draw_cold(&sh, &fb);
+    CHECK_EQ(memcmp(warm, g_fb_pixels, sizeof(warm)), 0);
+    sh.cfg.theme = 0;
+
+    /* Stopwatch, stopped (elapsed fixed by base_ms, so frames are exact). */
+    sh.screen = MOS_SCREEN_STOPWATCH;
+    sh.stopwatch.running = 0;
+    sh.stopwatch.base_ms = 0;
+    draw_cold(&sh, &fb);
+    sh.stopwatch.base_ms = 37250; /* 37 lit dots, "00:37.25" */
+    mos_fb_clear(&fb, 0x4444);
+    mos_shell_draw(&sh, &fb);
+    memcpy(warm, g_fb_pixels, sizeof(warm));
+    draw_cold(&sh, &fb);
+    CHECK_EQ(memcmp(warm, g_fb_pixels, sizeof(warm)), 0);
+
+    /* running is part of the static layer (pill text, centre softkey): the
+     * stopped layer must not be reused for a running stopwatch. */
+    sh.stopwatch.running = 1;
+    mos_shell_draw(&sh, &fb);
+    CHECK(memcmp(warm, g_fb_pixels, sizeof(warm)) != 0);
+    sh.stopwatch.running = 0;
+    mos_shell_draw(&sh, &fb);
+    CHECK_EQ(memcmp(warm, g_fb_pixels, sizeof(warm)), 0);
+}
+
 /* Menu tile cache: unselected tiles cached, selection + title drawn each frame. */
 static void test_apps_scene_cache(void)
 {
@@ -2369,6 +2444,7 @@ int main(void)
     test_fb_ops_cache();
     test_clock_scene_cache();
     test_apps_scene_cache();
+    test_home_stopwatch_scene_cache();
 
     printf("%d checks, %d failure(s)\n", g_checks, g_failures);
     if (g_halted) {

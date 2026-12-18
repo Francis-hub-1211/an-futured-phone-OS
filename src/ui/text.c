@@ -148,6 +148,25 @@ void mos_fb_blend(const mos_fb *fb, int x, int y, int w, int h, u16 color, int a
     }
 }
 
+void mos_fb_copy_blend(const mos_fb *fb, const u16 *src, u16 color, int alpha)
+{
+    const u32 n = (u32)fb->width * (u32)fb->height;
+    const u32 a = alpha >= 256 ? 32u : (alpha <= 0 ? 0u : alpha32(alpha));
+    if (a == 0) {
+        mos_memcpy(fb->pixels, src, n * 2u);
+        return;
+    }
+    if (alpha >= 256) {
+        mos_fb_fill(fb, 0, 0, fb->width, fb->height, color);
+        return;
+    }
+    const u32 sc = spread565(color);
+    u16 *p = fb->pixels;
+    for (u32 i = 0; i < n; i++) {
+        p[i] = blend_spread(src[i], sc, a);
+    }
+}
+
 /* ------------------------------------------------------- rounded shapes -- */
 
 static const int k_sub[4] = {1, 3, 5, 7};

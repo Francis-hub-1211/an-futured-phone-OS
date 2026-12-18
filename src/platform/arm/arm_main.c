@@ -113,12 +113,22 @@ static const mos_platform g_platform = {
 };
 const mos_platform *mos_plat = &g_platform;
 
+/* There is no timer driver yet and g_ticks advances once per main-loop pass,
+ * not once per millisecond. Feeding it to the transition would stretch the
+ * MOS_SHELL_ANIM_MS animation over that many frames (each frame is a full
+ * redraw plus an SPI push). Instead the transition gets its own clock that
+ * moves a fixed step per drawn frame, so it always takes about
+ * MOS_SHELL_ANIM_MS / ANIM_FRAME_MS frames. Replace with a real timer once a
+ * verified one exists. */
+#define ANIM_FRAME_MS 33u
+static u32 g_anim_clock;
+
 /* Draws one frame, playing any app open/close transition. Returns 1 while the
- * transition is still running, so the main loop keeps redrawing. The clock is
- * the loop counter (no timer driver yet), so the animation runs at loop rate. */
+ * transition is still running, so the main loop keeps redrawing. */
 static int draw_frame(void)
 {
-    const int more = mos_shell_draw_anim(&g_ui, &g_fb, g_ticks);
+    const int more = mos_shell_draw_anim(&g_ui, &g_fb, g_anim_clock);
+    g_anim_clock += ANIM_FRAME_MS;
     if (mos_plat->panel_present != MOS_NULL) {
         mos_plat->panel_present(g_fb.pixels, g_fb.width, g_fb.height);
     }

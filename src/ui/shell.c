@@ -135,22 +135,26 @@ static const mos_palette *pal_of(const mos_shell *sh)
 #define SCENE_CAP (240 * 320)
 static u16 g_scene[SCENE_CAP];
 static u32 g_scene_key;
+static u32 g_scene_extra;
+static int g_scene_w;
+static int g_scene_h;
 static int g_scene_valid;
 
 /* Try to serve fb from the cache. Returns 1 on a hit (fb filled), 0 on a miss
  * (the caller renders the static layer, then calls scene_save with the same
  * key). key must be nonzero and encode everything the static layer depends on. */
-static int scene_load(const mos_fb *fb, u32 key)
+static int scene_load_x(const mos_fb *fb, u32 key, u32 extra)
 {
     const int n = fb->width * fb->height;
-    if (!g_scene_valid || g_scene_key != key || n > SCENE_CAP) {
+    if (!g_scene_valid || g_scene_key != key || g_scene_extra != extra ||
+        g_scene_w != fb->width || g_scene_h != fb->height || n > SCENE_CAP) {
         return 0;
     }
     mos_memcpy(fb->pixels, g_scene, (u32)n * 2u);
     return 1;
 }
 
-static void scene_save(const mos_fb *fb, u32 key)
+static void scene_save_x(const mos_fb *fb, u32 key, u32 extra)
 {
     const int n = fb->width * fb->height;
     if (n > SCENE_CAP) {
@@ -158,7 +162,22 @@ static void scene_save(const mos_fb *fb, u32 key)
     }
     mos_memcpy(g_scene, fb->pixels, (u32)n * 2u);
     g_scene_key = key;
+    g_scene_extra = extra;
+    g_scene_w = fb->width;
+    g_scene_h = fb->height;
     g_scene_valid = 1;
+}
+
+/* Most layers depend only on the key; extra carries a value that does not fit
+ * in its bits (the game count on HOME). */
+static int scene_load(const mos_fb *fb, u32 key)
+{
+    return scene_load_x(fb, key, 0);
+}
+
+static void scene_save(const mos_fb *fb, u32 key)
+{
+    scene_save_x(fb, key, 0);
 }
 
 /* Key for a screen's static layer: screen id, theme and wallpaper style, which
@@ -216,11 +235,35 @@ static void soft_card(const mos_fb *fb, const mos_palette *pal, int x, int y, in
     mos_fb_round_ring(fb, x, y, w, h, 18, 1, pal->panel_edge);
 }
 
+/* HOME is the idle screen and is redrawn every second. Its wallpaper, games
+ * card and softkeys only change with theme, wallpaper or game count, so they
+ * are cached; the status bar, clock and date are drawn over the cached layer.
+ * The two groups do not overlap (status y<20, clock/date y 61..150, card from
+ * y 212), so drawing order between them does not change any pixel. */
 static void draw_home(const mos_shell *sh, const mos_fb *fb)
 {
     const mos_palette *pal = pal_of(sh);
     const int cx = fb->width / 2;
-    mos_ui_wallpaper(fb);
+    const u32 key = scene_key(MOS_SCREEN_HOME, sh);
+    const u32 extra = (u32)sh->games.count + 1u;
+    if (!scene_load_x(fb, key, extra)) {
+        mos_ui_wallpaper(fb);
+        /* Games card. */
+        const int card_y = 212;
+        soft_card(fb, pal, 14, card_y, fb->width - 28, 62);
+        mos_ui_tile(fb, 26, card_y + 12, 38, MOS_ICON_GAMES, MOS_NULL, MOS_COL_APP0);
+        char line[40];
+        if (sh->games.count > 0) {
+            mos_snprintf(line, sizeof(line), "%d trò chơi", sh->games.count);
+        } else {
+            mos_snprintf(line, sizeof(line), "Chưa có trò chơi");
+        }
+        mos_text_draw(fb, 76, card_y + 13, line, pal->text, MOS_FONT_M);
+        mos_text_draw(fb, 76, card_y + 33, "Nhấn OK để mở menu", pal->text_faint, MOS_FONT_S);
+        mos_icon_draw(fb, fb->width - 46, card_y + 21, MOS_ICON_CHEVRON, pal->text_faint);
+        mos_ui_softkeys(fb, "Menu", "Mở", "Thoát");
+        scene_save_x(fb, key, extra);
+    }
     mos_ui_status_bar(fb);
 
     if (sh->cfg.show_clock) {
@@ -243,22 +286,6 @@ static void draw_home(const mos_shell *sh, const mos_fb *fb)
         date_vi(sh, date, sizeof(date));
         mos_text_center(fb, cx, 130, date, pal->text_dim, MOS_FONT_M);
     }
-
-    /* Games card. */
-    const int card_y = 212;
-    soft_card(fb, pal, 14, card_y, fb->width - 28, 62);
-    mos_ui_tile(fb, 26, card_y + 12, 38, MOS_ICON_GAMES, MOS_NULL, MOS_COL_APP0);
-    char line[40];
-    if (sh->games.count > 0) {
-        mos_snprintf(line, sizeof(line), "%d trò chơi", sh->games.count);
-    } else {
-        mos_snprintf(line, sizeof(line), "Chưa có trò chơi");
-    }
-    mos_text_draw(fb, 76, card_y + 13, line, pal->text, MOS_FONT_M);
-    mos_text_draw(fb, 76, card_y + 33, "Nhấn OK để mở menu", pal->text_faint, MOS_FONT_S);
-    mos_icon_draw(fb, fb->width - 46, card_y + 21, MOS_ICON_CHEVRON, pal->text_faint);
-
-    mos_ui_softkeys(fb, "Menu", "Mở", "Thoát");
 }
 
 /* The menu grid scrolls by whole rows; app_top is the first app of the top
@@ -517,19 +544,35 @@ static void draw_calendar(const mos_shell *sh, const mos_fb *fb)
     mos_ui_softkeys(fb, "Hôm nay", MOS_NULL, "Quay lại");
 }
 
+/* Redrawn every frame while running. Wallpaper, header, dial panel, state
+ * pill and softkeys depend only on theme, wallpaper and running, so they are
+ * cached; status bar, the 60 ring dots and the time are drawn over them. The
+ * dots (y 69..227) stay outside the panel disc and above the pill (y 240), so
+ * the order change keeps every pixel the same. */
 static void draw_stopwatch(const mos_shell *sh, const mos_fb *fb)
 {
     const mos_palette *pal = pal_of(sh);
-    mos_ui_wallpaper(fb);
-    mos_ui_status_bar(fb);
-    mos_ui_header(fb, "Bấm giờ", MOS_NULL);
-
     const u32 ms = mos_stopwatch_elapsed(&sh->stopwatch, now_ms());
     const int cx = fb->width / 2;
     const int cy = 148;
     const int r = 76;
     const int lit = (int)((ms / 1000u) % 60u);
-    mos_fb_disc(fb, cx, cy, r - 12, pal->panel, 150);
+    const u32 key = scene_key(MOS_SCREEN_STOPWATCH, sh) | (sh->stopwatch.running ? 1u << 24 : 0u);
+    if (!scene_load(fb, key)) {
+        mos_ui_wallpaper(fb);
+        mos_ui_header(fb, "Bấm giờ", MOS_NULL);
+        mos_fb_disc(fb, cx, cy, r - 12, pal->panel, 150);
+        const char *state = sh->stopwatch.running ? "Đang chạy" : "Đã dừng";
+        const int pw = mos_text_width(MOS_FONT_S, state) + 26;
+        const u16 dot = sh->stopwatch.running ? MOS_COL_OK : pal->text_faint;
+        mos_fb_round(fb, cx - pw / 2, 240, pw, 22, 11, pal->panel, 220);
+        mos_fb_disc(fb, cx - pw / 2 + 11, 250, 3, dot, 256);
+        mos_text_draw(fb, cx - pw / 2 + 19, 240 + (22 - mos_font_s.height) / 2, state, pal->text,
+                      MOS_FONT_S);
+        mos_ui_softkeys(fb, "Đặt lại", sh->stopwatch.running ? "Dừng" : "Bắt đầu", "Quay lại");
+        scene_save(fb, key);
+    }
+    mos_ui_status_bar(fb);
     for (int i = 0; i < 60; i++) {
         const int x = cx + sin60(i) * r / 1024;
         const int y = cy - cos60(i) * r / 1024;
@@ -544,16 +587,6 @@ static void draw_stopwatch(const mos_shell *sh, const mos_fb *fb)
     mos_stopwatch_text(ms, text, sizeof(text));
     const mos_font *f = mos_text_width(MOS_FONT_XL, text) <= 2 * (r - 18) ? MOS_FONT_XL : MOS_FONT_L;
     mos_text_center(fb, cx, cy - f->height / 2, text, pal->title, f);
-
-    const char *state = sh->stopwatch.running ? "Đang chạy" : "Đã dừng";
-    const int pw = mos_text_width(MOS_FONT_S, state) + 26;
-    const u16 dot = sh->stopwatch.running ? MOS_COL_OK : pal->text_faint;
-    mos_fb_round(fb, cx - pw / 2, 240, pw, 22, 11, pal->panel, 220);
-    mos_fb_disc(fb, cx - pw / 2 + 11, 250, 3, dot, 256);
-    mos_text_draw(fb, cx - pw / 2 + 19, 240 + (22 - mos_font_s.height) / 2, state, pal->text,
-                  MOS_FONT_S);
-
-    mos_ui_softkeys(fb, "Đặt lại", sh->stopwatch.running ? "Dừng" : "Bắt đầu", "Quay lại");
 }
 
 /* "25 CM" -> number "25" and unit "cm". */
@@ -869,8 +902,7 @@ int mos_shell_draw_anim(mos_shell *sh, const mos_fb *fb, u32 now_ms)
     const u16 *menu = open ? g_anim_from : g_anim_to;
 
     /* Background: the menu, dimmed as the app grows over it. */
-    mos_memcpy(fb->pixels, menu, (u32)n * 2u);
-    mos_fb_blend(fb, 0, 0, W, H, MOS_COL_STATUS, prog / 2);
+    mos_fb_copy_blend(fb, menu, MOS_COL_STATUS, prog / 2);
 
     /* Foreground: the app, scaling between icon size and full screen, fading. */
     const int rw = lerp_i(66, W, prog);
