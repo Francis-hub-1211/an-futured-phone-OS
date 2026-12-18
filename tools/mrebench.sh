@@ -20,8 +20,13 @@ cd "$(dirname "$0")/.."
 CC=${CC:-clang}
 OBJCOPY=${OBJCOPY:-llvm-objcopy}
 READELF=${READELF:-llvm-readelf}
-OUT=$(mktemp -d)
-trap 'rm -rf "$OUT"' EXIT
+# KEEP=dir keeps the build there (for a profiler); otherwise a temp dir.
+if [ -n "${KEEP:-}" ]; then
+    OUT="$KEEP"; rm -rf "$OUT"; mkdir -p "$OUT"
+else
+    OUT=$(mktemp -d)
+    trap 'rm -rf "$OUT"' EXIT
+fi
 G="$OUT/guest"
 mkdir -p "$G"
 
@@ -64,7 +69,7 @@ print(' '.join(common.replace('$MCR_SRC', mcr).replace('\\', ' ').split()))
 EOF
 )
 for f in $FILES; do
-    $CC -std=c11 -O2 -ffreestanding -fno-builtin -fno-vectorize -fno-slp-vectorize -Isrc/include \
+    $CC -std=c11 -O2 ${EXTRA_CFLAGS:-} -ffreestanding -fno-builtin -fno-vectorize -fno-slp-vectorize -Isrc/include \
         -c "$f" -o "$OUT/$(echo "$f" | tr / _).o" &
 done
 wait

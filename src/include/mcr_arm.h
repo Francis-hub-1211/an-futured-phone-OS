@@ -83,11 +83,16 @@ struct mcr_arm {
     void *svc_user;
     mcr_arm_trace_fn trace;
     void *trace_user;
-    /* Lookup caches (not state): the region of the last data access, and the
-     * executable span the PC was last fetched from. Both are reset by
-     * mcr_arm_reset/mcr_arm_map. */
-    u8 hint;
-    u32 code_lo, code_hi;
+    /* Lookup caches (not state): the region of the last read, of the last
+     * write (writable regions only) and of the last instruction fetch, each as
+     * start address, length and host bytes. A length of 0 is an empty cache.
+     * Regions never overlap, so a hit gives exactly what the table scan would.
+     * Reset by mcr_arm_reset and mcr_arm_map. */
+    u32 rd_lo, rd_len;
+    const u8 *rd_host;
+    u32 wr_lo, wr_len;
+    u8 *wr_host;
+    u32 code_lo, code_len;
     const u8 *code_host;
 };
 

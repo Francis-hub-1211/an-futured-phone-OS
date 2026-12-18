@@ -18,22 +18,18 @@
  */
 #include "mcr_arm_internal.h"
 
-static u32 ld32(const u8 *p)
-{
-    return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
-}
+#define ld32 mcr_arm_x_ld32
+#define ld16 mcr_arm_x_ld16
+#define st32 mcr_arm_x_st32
 
-static u16 ld16(const u8 *p)
+static void cache_clear(mcr_arm *cpu)
 {
-    return (u16)((u32)p[0] | ((u32)p[1] << 8));
-}
-
-static void st32(u8 *p, u32 v)
-{
-    p[0] = (u8)(v & 0xFF);
-    p[1] = (u8)((v >> 8) & 0xFF);
-    p[2] = (u8)((v >> 16) & 0xFF);
-    p[3] = (u8)((v >> 24) & 0xFF);
+    cpu->rd_lo = cpu->rd_len = 0;
+    cpu->rd_host = MOS_NULL;
+    cpu->wr_lo = cpu->wr_len = 0;
+    cpu->wr_host = MOS_NULL;
+    cpu->code_lo = cpu->code_len = 0;
+    cpu->code_host = MOS_NULL;
 }
 
 void mcr_arm_reset(mcr_arm *cpu)
@@ -64,10 +60,7 @@ void mcr_arm_reset(mcr_arm *cpu)
     cpu->svc_user = MOS_NULL;
     cpu->trace = MOS_NULL;
     cpu->trace_user = MOS_NULL;
-    cpu->hint = 0;
-    cpu->code_lo = 0;
-    cpu->code_hi = 0;
-    cpu->code_host = MOS_NULL;
+    cache_clear(cpu);
 }
 
 mcr_arm_status mcr_arm_map(mcr_arm *cpu, u32 base, u32 size, u8 *bytes,
@@ -101,9 +94,7 @@ mcr_arm_status mcr_arm_map(mcr_arm *cpu, u32 base, u32 size, u8 *bytes,
     cpu->regions[slot].writable = (u8)(writable ? 1 : 0);
     cpu->regions[slot].executable = (u8)(executable ? 1 : 0);
     cpu->regions[slot].used = 1;
-    cpu->code_lo = 0;
-    cpu->code_hi = 0;
-    cpu->code_host = MOS_NULL;
+    cache_clear(cpu);
     return MCR_ARM_OK;
 }
 
@@ -112,70 +103,70 @@ static int region_has(const mcr_arm_region *r, u32 addr, u32 size)
     return r->used && addr >= r->base && size <= r->size && addr - r->base <= r->size - size;
 }
 
-/* The region a guest access lands in. The last hit is tried first: an app
- * spends nearly all of its accesses in the stack, data and heap regions, so
- * the scan rarely runs (it was 17% of the run time before the hint). */
 static int region_index(const mcr_arm *cpu, u32 addr, u32 size)
 {
     int i;
-    if (cpu->hint < MCR_ARM_REGIONS && region_has(&cpu->regions[cpu->hint], addr, size)) {
-        return cpu->hint;
-    }
     for (i = 0; i < MCR_ARM_REGIONS; i++) {
         if (region_has(&cpu->regions[i], addr, size)) {
-            /* The hint is a cache, not state: updating it through a const
-             * pointer changes no observable result. */
-            ((mcr_arm *)(void *)(size_t)cpu)->hint = (u8)i;
             return i;
         }
     }
     return -1;
 }
 
+/* Cache misses: scan the table, refill the cache with the whole region. */
+const u8 *mcr_arm_x_rd_miss(mcr_arm *cpu, u32 addr, u32 size)
+{
+    const int i = region_index(cpu, addr, size);
+    if (i < 0) {
+        return MOS_NULL;
+    }
+    cpu->rd_lo = cpu->regions[i].base;
+    cpu->rd_len = cpu->regions[i].size;
+    cpu->rd_host = cpu->regions[i].bytes;
+    return cpu->regions[i].bytes + (addr - cpu->regions[i].base);
+}
+
+u8 *mcr_arm_x_wr_miss(mcr_arm *cpu, u32 addr, u32 size)
+{
+    const int i = region_index(cpu, addr, size);
+    if (i < 0 || !cpu->regions[i].writable) {
+        return MOS_NULL;
+    }
+    cpu->wr_lo = cpu->regions[i].base;
+    cpu->wr_len = cpu->regions[i].size;
+    cpu->wr_host = cpu->regions[i].bytes;
+    return cpu->regions[i].bytes + (addr - cpu->regions[i].base);
+}
+
+const u8 *mcr_arm_x_fetch_miss(mcr_arm *cpu, u32 pc, u32 size)
+{
+    const int i = region_index(cpu, pc, size);
+    if (i < 0) {
+        return MOS_NULL;
+    }
+    cpu->code_lo = cpu->regions[i].base;
+    cpu->code_len = cpu->regions[i].size;
+    cpu->code_host = cpu->regions[i].bytes;
+    return cpu->regions[i].bytes + (pc - cpu->regions[i].base);
+}
+
+/* The caches are not state: filling them through a const pointer changes no
+ * observable result, so the const host API can use them too. */
 const u8 *mcr_arm_region_of(const mcr_arm *cpu, u32 addr, u32 size)
 {
-    int i;
     if (cpu == MOS_NULL) {
         return MOS_NULL;
     }
-    i = region_index(cpu, addr, size);
-    return i < 0 ? MOS_NULL : cpu->regions[i].bytes + (addr - cpu->regions[i].base);
+    return mcr_arm_x_rd((mcr_arm *)(void *)(size_t)cpu, addr, size);
 }
 
 u8 *mcr_arm_region_rw(mcr_arm *cpu, u32 addr, u32 size)
 {
-    int i;
     if (cpu == MOS_NULL) {
         return MOS_NULL;
     }
-    i = region_index(cpu, addr, size);
-    if (i < 0 || !cpu->regions[i].writable) {
-        return MOS_NULL;
-    }
-    return cpu->regions[i].bytes + (addr - cpu->regions[i].base);
-}
-
-/* Host pointer to 'size' bytes of code at pc, from the executable span the
- * PC was last fetched from (refilled from the region table on a miss). */
-const u8 *mcr_arm_x_fetch(mcr_arm *cpu, u32 pc, u32 size)
-{
-    if (pc >= cpu->code_lo && pc - cpu->code_lo + size <= cpu->code_hi - cpu->code_lo &&
-        cpu->code_host != MOS_NULL) {
-        return cpu->code_host + (pc - cpu->code_lo);
-    }
-    {
-        int i;
-        for (i = 0; i < MCR_ARM_REGIONS; i++) {
-            const mcr_arm_region *r = &cpu->regions[i];
-            if (region_has(r, pc, size)) {
-                cpu->code_lo = r->base;
-                cpu->code_hi = r->base + r->size;
-                cpu->code_host = r->bytes;
-                return r->bytes + (pc - r->base);
-            }
-        }
-    }
-    return MOS_NULL;
+    return mcr_arm_x_wr(cpu, addr, size);
 }
 
 int mcr_arm_read_bytes(const mcr_arm *cpu, u32 addr, void *dst, u32 size)
@@ -248,16 +239,6 @@ int mcr_arm_read_cstr(const mcr_arm *cpu, u32 addr, char *out, u32 cap)
 }
 
 /* ------------------------------------------------------------- helpers -- */
-
-u32 mcr_arm_x_ld32(const u8 *p)
-{
-    return ld32(p);
-}
-
-u16 mcr_arm_x_ld16(const u8 *p)
-{
-    return ld16(p);
-}
 
 static u32 ror32(u32 v, u32 n)
 {
@@ -468,41 +449,6 @@ static u32 sat_sub(mcr_arm *cpu, u32 a, u32 b)
 }
 
 /* ---------------------------------------------------------- transfers -- */
-
-int mcr_arm_x_load(mcr_arm *cpu, u32 addr, u32 size, u32 *out)
-{
-    const u8 *p = mcr_arm_region_of(cpu, addr, size);
-    if (p == MOS_NULL) {
-        cpu->stop_addr = addr;
-        return 0;
-    }
-    if (size == 1) {
-        *out = p[0];
-    } else if (size == 2) {
-        *out = ld16(p);
-    } else {
-        *out = ld32(p);
-    }
-    return 1;
-}
-
-int mcr_arm_x_store(mcr_arm *cpu, u32 addr, u32 size, u32 value)
-{
-    u8 *p = mcr_arm_region_rw(cpu, addr, size);
-    if (p == MOS_NULL) {
-        cpu->stop_addr = addr;
-        return 0;
-    }
-    p[0] = (u8)value;
-    if (size >= 2u) {
-        p[1] = (u8)(value >> 8);
-    }
-    if (size == 4u) {
-        p[2] = (u8)(value >> 16);
-        p[3] = (u8)(value >> 24);
-    }
-    return 1;
-}
 
 /* ------------------------------------------------------------ decode --- */
 

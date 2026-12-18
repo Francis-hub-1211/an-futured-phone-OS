@@ -176,8 +176,10 @@ int main(void)
     ok &= bench_mode("arm", guest_arm, sizeof(guest_arm), GUEST_ARM_INIT, GUEST_ARM_FRAME, frames);
     ok &= bench_mode("thumb", guest_thumb, sizeof(guest_thumb), GUEST_THUMB_INIT, GUEST_THUMB_FRAME,
                      frames);
-    printf("runtime graphics:\n");
-    bench_gfx();
+    if (getenv("NOGFX") == NULL) {
+        printf("runtime graphics:\n");
+        bench_gfx();
+    }
     if (!ok) {
         printf("FAIL\n");
         return 1;
