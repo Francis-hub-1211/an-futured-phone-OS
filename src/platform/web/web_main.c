@@ -370,12 +370,27 @@ WEB_EXPORT("web_set_time") void web_set_time(int y, int mo, int d, int h, int mi
 }
 
 /* down = 1 press, 0 release, 2 auto-repeat. */
+/* Leaving a game: Back held for EXIT_HOLD_MS stops it, the way a Nokia's
+ * End key leaves an app. A short press still goes to the game, so games that
+ * use Back keep working; a game with no Exit of its own cannot trap the
+ * user. While Back is held a bar grows across the top of the screen. */
+#define EXIT_HOLD_MS 1500u
+#define EXIT_HINT_MS 300u
+static int g_back_held;
+static u32 g_back_since;
+
 WEB_EXPORT("web_key") void web_key(int down, int key)
 {
     if (key <= MOS_KEY_NONE || key > MOS_KEY_HASH) {
         return;
     }
     if (g_mre_active) {
+        if (key == MOS_KEY_BACK && down == 1) {
+            g_back_held = 1;
+            g_back_since = js_now();
+        } else if (key == MOS_KEY_BACK && down == 0) {
+            g_back_held = 0;
+        }
         push_mre_ev(down == 0 ? (int)MRE_KEY_UP : (down == 2 ? (int)MRE_KEY_REPEAT : (int)MRE_KEY_DOWN),
                     key);
         return;
@@ -510,7 +525,57 @@ static void stop_mre(const char *why)
     g_need_redraw = 1;
 }
 
+/* Back held long enough: leave the game. Returns 1 when it did. Runs before
+ * the limit-mode check, so even a game that keeps the CPU busy can be left. */
+static int exit_by_hold(u32 now)
+{
+    if (!g_back_held) {
+        return 0;
+    }
+    if (now - g_back_since < EXIT_HOLD_MS) {
+        return 0;
+    }
+    g_back_held = 0;
+    g_mre_head = g_mre_tail = 0;            /* the held Back is not delivered */
+    stop_mre("Back held");
+    mos_shell_toast(&g_shell, "Đã thoát game");
+    g_need_redraw = 2;
+    return 1;
+}
+
+/* While Back is held: a 4 px bar across the top, over the game's frame. */
+static void draw_exit_hint(u32 now)
+{
+    if (!g_back_held || now - g_back_since < EXIT_HINT_MS) {
+        return;
+    }
+    u32 held = now - g_back_since;
+    if (held > EXIT_HOLD_MS) {
+        held = EXIT_HOLD_MS;
+    }
+    const u32 w = PANEL_W * (held - EXIT_HINT_MS) / (EXIT_HOLD_MS - EXIT_HINT_MS);
+    for (u32 y = 0; y < 4u; y++) {
+        for (u32 x = 0; x < PANEL_W; x++) {
+            g_pixels[y * PANEL_W + x] = x < w ? MOS_RGB565(64, 156, 255) : MOS_RGB565(20, 28, 40);
+        }
+    }
+    g_need_redraw = 1;
+}
+
+static void step_mre_body(u32 now);
+
 static void step_mre(u32 now)
+{
+    if (exit_by_hold(now)) {
+        return;
+    }
+    step_mre_body(now);
+    if (g_mre_active) {
+        draw_exit_hint(now);
+    }
+}
+
+static void step_mre_body(u32 now)
 {
     int action;
     int key;
@@ -629,6 +694,7 @@ static int vxp_start(u32 size, int year, int mon, int day, int hour, int min, in
         return (int)MCR_ERR_ARG;
     }
     g_mre_head = g_mre_tail = 0;
+    g_back_held = 0;
     g_backing_used = g_limit ? LIM_BACKING_BYTES : (u32)sizeof(g_mre_backing);
     st = mre_runtime_init(&g_mre);
     if (st == MCR_OK) {
