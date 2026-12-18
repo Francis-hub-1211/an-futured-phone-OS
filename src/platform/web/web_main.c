@@ -344,6 +344,8 @@ WEB_EXPORT("web_key") void web_key(int down, int key)
 
 static int g_message_shown;
 
+static u32 g_now; /* set at the top of web_step, used for UI animations */
+
 static void step_shell(void)
 {
     int key;
@@ -373,8 +375,11 @@ static void step_shell(void)
             g_message_shown = 1;
         }
     }
-    if (g_need_redraw == 2) {
-        mos_shell_draw(&g_shell, &g_fb);
+    /* Redraw when something changed or while an open/close animation plays. */
+    if (g_need_redraw == 2 || g_shell.anim_phase != 0) {
+        if (mos_shell_draw_anim(&g_shell, &g_fb, g_now)) {
+            g_need_redraw = 2; /* keep the frame loop running until it finishes */
+        }
         if (g_message_shown) {
             draw_message("NOT ON WEB", "Java games run in a", "blocking loop. Use .vxp.");
         }
@@ -461,6 +466,7 @@ static int g_splash_done;
 WEB_EXPORT("web_step") int web_step(u32 now)
 {
     int changed;
+    g_now = now;
     if (!g_splash_done) {
         if (g_splash_until == 0) {
             g_splash_until = now + SPLASH_MS;

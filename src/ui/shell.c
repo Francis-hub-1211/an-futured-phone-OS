@@ -695,7 +695,130 @@ static void open_app(mos_shell *sh)
     }
 }
 
+/* ------------------------------------------------------- open/close anim -- */
+
+/* Two scratch frames: the menu and the app, each rendered once when a
+ * transition starts, then composited cheaply every frame. 240x320 RGB565. */
+#define ANIM_CAP (240 * 320)
+static u16 g_anim_from[ANIM_CAP];
+static u16 g_anim_to[ANIM_CAP];
+
+/* An app screen (not HOME, not the menu). */
+static int is_app_screen(int screen)
+{
+    return screen >= MOS_SCREEN_GAMES;
+}
+
+/* smoothstep(t/dur) scaled to 0..256. */
+static int anim_ease(u32 elapsed, u32 dur)
+{
+    if (elapsed >= dur) {
+        return 256;
+    }
+    const s64 t = (s64)elapsed * 256 / dur; /* 0..256 linear */
+    return (int)((t * t * (3 * 256 - 2 * t)) / (256 * 256));
+}
+
+static int lerp_i(int a, int b, int t256)
+{
+    return a + (b - a) * t256 / 256;
+}
+
+/* Centre of the focused menu tile, matching draw_apps's grid layout. */
+static void menu_icon_center(const mos_shell *sh, const mos_fb *fb, int *cx, int *cy)
+{
+    const int cell_w = fb->width / MOS_SHELL_GRID_COLS;
+    const int cell_h = 76;
+    const int top = MOS_UI_HEADER_H + 2;
+    const int k = sh->app - sh->app_top;
+    *cx = (k % MOS_SHELL_GRID_COLS) * cell_w + cell_w / 2;
+    *cy = top + (k / MOS_SHELL_GRID_COLS) * cell_h + cell_h / 2;
+}
+
+static int shell_handle_key(mos_shell *sh, int key);
+
 int mos_shell_handle(mos_shell *sh, int key)
+{
+    /* While a transition is on screen, swallow input so a second press cannot
+     * start another one mid-flight. The animation is short (MOS_SHELL_ANIM_MS). */
+    if (sh->anim_phase == 2) {
+        return MOS_UI_NONE;
+    }
+    const int from = sh->screen;
+    const int action = shell_handle_key(sh, key);
+    const int to = sh->screen;
+    /* Arm an open (menu -> app) or close (app -> menu) transition. */
+    if (from == MOS_SCREEN_APPS && is_app_screen(to)) {
+        sh->anim_phase = 1;
+        sh->anim_dir = 1;
+    } else if (is_app_screen(from) && to == MOS_SCREEN_APPS) {
+        sh->anim_phase = 1;
+        sh->anim_dir = 2;
+    } else {
+        return action;
+    }
+    sh->anim_from_screen = from;
+    sh->anim_to_screen = to;
+    return action;
+}
+
+int mos_shell_draw_anim(mos_shell *sh, const mos_fb *fb, u32 now_ms)
+{
+    if (sh == MOS_NULL || fb == MOS_NULL || fb->pixels == MOS_NULL) {
+        return 0;
+    }
+    const int n = fb->width * fb->height;
+    /* Too big for the scratch frames, or no transition: just draw. */
+    if (sh->anim_phase == 0 || n > ANIM_CAP) {
+        if (sh->anim_phase != 0) {
+            sh->anim_phase = 0;
+        }
+        mos_shell_draw(sh, fb);
+        return 0;
+    }
+
+    if (sh->anim_phase == 1) {
+        /* Render both endpoints once. The shell is at anim_to_screen now. */
+        menu_icon_center(sh, fb, &sh->anim_icon_cx, &sh->anim_icon_cy);
+        mos_shell_draw(sh, fb);
+        mos_memcpy(g_anim_to, fb->pixels, (u32)n * 2u);
+        sh->screen = sh->anim_from_screen;
+        mos_shell_draw(sh, fb);
+        mos_memcpy(g_anim_from, fb->pixels, (u32)n * 2u);
+        sh->screen = sh->anim_to_screen;
+        sh->anim_start_ms = now_ms;
+        sh->anim_phase = 2;
+    }
+
+    const int e = anim_ease(now_ms - sh->anim_start_ms, MOS_SHELL_ANIM_MS);
+    if (e >= 256) {
+        sh->anim_phase = 0;
+        mos_shell_draw(sh, fb);
+        return 0;
+    }
+
+    const int W = fb->width;
+    const int H = fb->height;
+    const int open = sh->anim_dir == 1;
+    /* prog = how fully the app covers the screen: 256 = full, 0 = icon size. */
+    const int prog = open ? e : 256 - e;
+    const u16 *app = open ? g_anim_to : g_anim_from;
+    const u16 *menu = open ? g_anim_from : g_anim_to;
+
+    /* Background: the menu, dimmed as the app grows over it. */
+    mos_memcpy(fb->pixels, menu, (u32)n * 2u);
+    mos_fb_blend(fb, 0, 0, W, H, MOS_COL_STATUS, prog / 2);
+
+    /* Foreground: the app, scaling between icon size and full screen, fading. */
+    const int rw = lerp_i(66, W, prog);
+    const int rh = lerp_i(88, H, prog);
+    const int cx = lerp_i(sh->anim_icon_cx, W / 2, prog);
+    const int cy = lerp_i(sh->anim_icon_cy, H / 2, prog);
+    mos_fb_blit_scaled_alpha(fb, app, W, H, cx - rw / 2, cy - rh / 2, rw, rh, prog);
+    return 1;
+}
+
+static int shell_handle_key(mos_shell *sh, int key)
 {
     switch (sh->screen) {
     case MOS_SCREEN_HOME:

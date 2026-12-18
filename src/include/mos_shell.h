@@ -67,6 +67,17 @@ typedef struct {
     int time_valid;
     int year, month, day;
     int hour, minute, second;
+    /* App open/close transition. anim_phase: 0 none, 1 pending (a transition
+     * was just made, the next animated draw starts it), 2 running. dir: 1 open
+     * (menu -> app), 2 close (app -> menu). The icon centre is where the app
+     * zooms from / collapses to. Only animated draws (mos_shell_draw_anim) use
+     * these; mos_shell_draw ignores them, so the host and tests are unchanged. */
+    int anim_phase;
+    int anim_dir;
+    int anim_from_screen;
+    int anim_to_screen;
+    u32 anim_start_ms;
+    int anim_icon_cx, anim_icon_cy;
 } mos_shell;
 
 void mos_shell_init(mos_shell *sh);
@@ -77,6 +88,16 @@ int mos_shell_add_name(mos_shell *sh, const char *name);
 void mos_shell_set_time(mos_shell *sh, int year, int month, int day, int hour, int minute,
                         int second);
 void mos_shell_draw(const mos_shell *sh, const mos_fb *fb);
+
+/* Draws the shell, playing an app open/close transition when one is pending or
+ * running (see the anim_* fields). Returns 1 while a transition is still in
+ * progress and the caller should keep drawing frames, 0 once the screen is
+ * static. Platforms with a frame loop (web, ARM) call this; a one-shot caller
+ * can keep using mos_shell_draw. now_ms is a free-running millisecond clock. */
+int mos_shell_draw_anim(mos_shell *sh, const mos_fb *fb, u32 now_ms);
+
+/* Duration of the open/close transition. */
+#define MOS_SHELL_ANIM_MS 220u
 /* Returns MOS_UI_PLAY when the selected game should start, MOS_UI_EXIT only
  * from the home screen. */
 int mos_shell_handle(mos_shell *sh, int key);

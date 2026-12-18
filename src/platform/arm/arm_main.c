@@ -113,12 +113,16 @@ static const mos_platform g_platform = {
 };
 const mos_platform *mos_plat = &g_platform;
 
-static void draw_frame(void)
+/* Draws one frame, playing any app open/close transition. Returns 1 while the
+ * transition is still running, so the main loop keeps redrawing. The clock is
+ * the loop counter (no timer driver yet), so the animation runs at loop rate. */
+static int draw_frame(void)
 {
-    mos_shell_draw(&g_ui, &g_fb);
+    const int more = mos_shell_draw_anim(&g_ui, &g_fb, g_ticks);
     if (mos_plat->panel_present != MOS_NULL) {
         mos_plat->panel_present(g_fb.pixels, g_fb.width, g_fb.height);
     }
+    return more;
 }
 
 static void play_selected(const mos_image *img)
@@ -188,8 +192,9 @@ int kmain(void)
 
     for (;;) {
         if (g_need_redraw) {
-            draw_frame();
-            g_need_redraw = 0;
+            /* draw_frame returns 1 while a transition is still animating; keep
+             * redrawing until it settles. */
+            g_need_redraw = draw_frame();
         }
         const int key = arm_key_poll();
         if (key != MOS_KEY_NONE) {

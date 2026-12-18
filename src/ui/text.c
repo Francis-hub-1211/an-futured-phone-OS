@@ -360,6 +360,45 @@ void mos_fb_mask4_alpha(const mos_fb *fb, int x, int y, int w, int h, const u8 *
     }
 }
 
+void mos_fb_blit_scaled_alpha(const mos_fb *dst, const u16 *src, int sw, int sh, int dx, int dy,
+                              int dw, int dh, int alpha)
+{
+    if (dst == MOS_NULL || dst->pixels == MOS_NULL || src == MOS_NULL || sw <= 0 || sh <= 0 ||
+        dw <= 0 || dh <= 0 || alpha <= 0) {
+        return;
+    }
+    /* Fixed-point source step per destination pixel (16.16). */
+    const u32 step_x = ((u32)sw << 16) / (u32)dw;
+    const u32 step_y = ((u32)sh << 16) / (u32)dh;
+    int x0 = dx < 0 ? 0 : dx;
+    int y0 = dy < 0 ? 0 : dy;
+    int x1 = dx + dw;
+    int y1 = dy + dh;
+    if (x1 > dst->width) {
+        x1 = dst->width;
+    }
+    if (y1 > dst->height) {
+        y1 = dst->height;
+    }
+    for (int oy = y0; oy < y1; oy++) {
+        const u32 sy = ((u32)(oy - dy) * step_y) >> 16;
+        const u16 *srow = src + (sy < (u32)sh ? sy : (u32)sh - 1) * (u32)sw;
+        u16 *drow = dst->pixels + oy * dst->width;
+        u32 sx_fp = (u32)(x0 - dx) * step_x;
+        if (alpha >= 256) {
+            for (int ox = x0; ox < x1; ox++) {
+                drow[ox] = srow[sx_fp >> 16];
+                sx_fp += step_x;
+            }
+        } else {
+            for (int ox = x0; ox < x1; ox++) {
+                drow[ox] = mos_mix565(drow[ox], srow[sx_fp >> 16], alpha);
+                sx_fp += step_x;
+            }
+        }
+    }
+}
+
 /* ---------------------------------------------------------------- text -- */
 
 u32 mos_utf8_next(const char **p)

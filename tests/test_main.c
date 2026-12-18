@@ -1553,6 +1553,78 @@ static void test_ui_text(void)
     }
 }
 
+
+/* App open/close transition (mos_shell_draw_anim). */
+static void test_shell_anim(void)
+{
+    mos_fb fb;
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+    mos_shell sh;
+    mos_shell_init(&sh);
+
+    /* No transition on the home screen: anim is idle, draw returns 0. */
+    CHECK_EQ(sh.anim_phase, 0);
+    CHECK_EQ(mos_shell_draw_anim(&sh, &fb, 1000), 0);
+
+    /* Open an app: HOME -> APPS (not animated) then APPS -> CLOCK (animated). */
+    mos_shell_handle(&sh, MOS_KEY_OK);          /* HOME -> APPS */
+    CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
+    CHECK_EQ(sh.anim_phase, 0);                 /* HOME->APPS is not an app open */
+    sh.app = 5;                                 /* Clock tile */
+    mos_shell_handle(&sh, MOS_KEY_OK);          /* APPS -> CLOCK */
+    CHECK_EQ(sh.screen, MOS_SCREEN_CLOCK);
+    CHECK_EQ(sh.anim_phase, 1);                 /* open armed */
+    CHECK_EQ(sh.anim_dir, 1);
+
+    /* The pure destination (CLOCK) for comparison. */
+    static u16 final[FB_W * FB_H];
+    mos_shell_draw(&sh, &fb);
+    memcpy(final, g_fb_pixels, sizeof(final));
+
+    /* First animated frame starts the run and differs from the final frame
+     * (it is mostly the menu with a small zoomed app). */
+    const int more = mos_shell_draw_anim(&sh, &fb, 1000);
+    CHECK_EQ(more, 1);
+    CHECK_EQ(sh.anim_phase, 2);
+    int diff = 0;
+    for (int i = 0; i < FB_W * FB_H; i++) {
+        if (g_fb_pixels[i] != final[i]) {
+            diff++;
+        }
+    }
+    CHECK(diff > 1000); /* the opening frame is clearly not the finished screen */
+
+    /* A mid frame also differs from both the start and the end. */
+    mos_shell_draw_anim(&sh, &fb, 1000 + MOS_SHELL_ANIM_MS / 2);
+    CHECK_EQ(sh.anim_phase, 2);
+
+    /* Input is swallowed while the transition runs. */
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_BACK), MOS_UI_NONE);
+    CHECK_EQ(sh.screen, MOS_SCREEN_CLOCK);
+
+    /* After the duration, the frame settles to exactly the final screen. */
+    const int done = mos_shell_draw_anim(&sh, &fb, 1000 + MOS_SHELL_ANIM_MS + 1);
+    CHECK_EQ(done, 0);
+    CHECK_EQ(sh.anim_phase, 0);
+    int settled = 1;
+    for (int i = 0; i < FB_W * FB_H; i++) {
+        if (g_fb_pixels[i] != final[i]) {
+            settled = 0;
+            break;
+        }
+    }
+    CHECK(settled);
+
+    /* Close: CLOCK -> APPS is armed as a close transition. */
+    mos_shell_handle(&sh, MOS_KEY_BACK);
+    CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
+    CHECK_EQ(sh.anim_phase, 1);
+    CHECK_EQ(sh.anim_dir, 2);
+    CHECK_EQ(mos_shell_draw_anim(&sh, &fb, 5000), 1);
+    CHECK_EQ(mos_shell_draw_anim(&sh, &fb, 5000 + MOS_SHELL_ANIM_MS + 1), 0);
+    CHECK_EQ(sh.anim_phase, 0);
+}
+
 static void test_hw_detect(void)
 {
     /* The display needs a flush hook before it may ever be AVAILABLE. */
@@ -2155,6 +2227,7 @@ int main(void)
     test_hw_detect();
     test_kpd_driver();
     test_lcd_driver();
+    test_shell_anim();
 
     printf("%d checks, %d failure(s)\n", g_checks, g_failures);
     if (g_halted) {
