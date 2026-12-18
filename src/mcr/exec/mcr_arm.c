@@ -286,7 +286,7 @@ u32 mcr_arm_x_shift_reg(u32 value, u32 type, u32 amount, u32 *carry)
     return mcr_arm_x_shift_imm(value, type, amount, carry);
 }
 
-static u32 operand2(const mcr_arm *cpu, u32 insn, int immediate, u32 *carry)
+static inline __attribute__((always_inline)) u32 operand2(const mcr_arm *cpu, u32 insn, int immediate, u32 *carry)
 {
     if (immediate) {
         const u32 imm = insn & 0xFF;
@@ -584,13 +584,15 @@ static int op_data_processing(mcr_arm *cpu, u32 insn)
     default:  result = ~b; break;                                   /* MVN */
     }
 
-    /* Logical results take the shifter carry; arithmetic set it themselves. */
-    if (set_flags && (opcode == 0x0 || opcode == 0x1 || opcode == 0x8 || opcode == 0x9 ||
-                      opcode == 0xC || opcode == 0xD || opcode == 0xE || opcode == 0xF)) {
-        mcr_arm_x_set_c(cpu, (int)carry);
-    }
     if (set_flags) {
-        mcr_arm_x_set_nz(cpu, result);
+        /* Logical results (AND EOR TST TEQ ORR MOV BIC MVN: bit set in
+         * 0xF303) take the shifter carry; arithmetic ones set it themselves.
+         * N, Z and that carry go in in one CPSR update. */
+        u32 f = cpu->cpsr & ~(MCR_ARM_CPSR_N | MCR_ARM_CPSR_Z);
+        if ((0xF303u >> opcode) & 1u) {
+            f = (f & ~MCR_ARM_CPSR_C) | (carry ? MCR_ARM_CPSR_C : 0u);
+        }
+        cpu->cpsr = f | (result & MCR_ARM_CPSR_N) | (result == 0 ? MCR_ARM_CPSR_Z : 0u);
     }
     if (write) {
         if (rd == 15) {
