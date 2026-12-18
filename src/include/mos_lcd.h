@@ -11,9 +11,9 @@
  *
  * Only standard MIPI DCS commands are sent (see the MOS_DCS_* list): the GC9305
  * family is a DCS-style controller (INFERRED from its 240x320 siblings GC9306 /
- * GC9307). The vendor tuning sequence (gamma, power) that the stock driver
- * sends is UNKNOWN and is not guessed; a panel that needs it may still show a
- * wrong-looking picture after mos_lcd_init until that sequence is recovered.
+ * GC9307). The vendor tuning sequence (gamma, power) is not guessed:
+ * mos_lcd_init_seq runs one given as data (mos_lcd_gc9305_seq, from fpdoom,
+ * public domain, recorded there for the Nokia 225 4G TA-1276).
  */
 #ifndef MOS_LCD_H
 #define MOS_LCD_H
@@ -73,6 +73,35 @@ typedef struct {
  * panel that answers all 0x00/0xFF (nothing on the bus). width/height must be
  * 1..320. */
 int mos_lcd_init(mos_lcd *lcd, const mos_lcd_bus *bus, int width, int height, u8 madctl);
+
+/* Vendor init sequences, in fpdoom's encoding (ums9117/syscode.c lcm_exec):
+ *   MOS_LCD_SEQ_CMD(cmd, n), n data bytes   command then n data bytes
+ *   MOS_LCD_SEQ_DATA(n), n data bytes       data only
+ *   MOS_LCD_SEQ_DELAY(ms)                   wait (ms < 8192)
+ *   MOS_LCD_SEQ_END                         0
+ * n is 0..31. */
+#define MOS_LCD_SEQ_CMD(cmd, n) (0x80 | (n)), (cmd)
+#define MOS_LCD_SEQ_DATA(n) (n)
+#define MOS_LCD_SEQ_DELAY(ms) (0x40 | (((ms) >> 8) & 0x1f)), ((ms) & 0xff)
+#define MOS_LCD_SEQ_END 0
+
+/* Runs a sequence on lcd's bus. MOS_LCD_ERR_ARG for a malformed sequence. */
+int mos_lcd_exec(mos_lcd *lcd, const u8 *seq);
+
+/* Like mos_lcd_init, but after reset and the ID check it runs `vendor` (which
+ * must wake the panel and turn it on, as vendor sequences do) instead of the
+ * generic SLPOUT/COLMOD/NORON/DISPON, then sends MADCTL and a full-panel
+ * window. vendor NULL is mos_lcd_init. `want_id` nonzero refuses a panel whose
+ * ID differs (MOS_LCD_ERR_NO_PANEL), so a sequence is never sent to a panel
+ * it was not written for; it needs a bus with `read`. */
+int mos_lcd_init_seq(mos_lcd *lcd, const mos_lcd_bus *bus, int width, int height, u8 madctl,
+                     const u8 *vendor, u32 want_id);
+
+/* GlaxyCore GC9305 init for Nokia feature phones (240x320, RGB565), from
+ * fpdoom ums9117/lcd_config.h cmd9305_nokia_init (public domain). */
+extern const u8 mos_lcd_gc9305_seq[];
+#define MOS_LCD_GC9305_ID 0x009305u
+#define MOS_LCD_GC9305_MADCTL 0x48u
 
 /* RDDID: the three ID bytes as 0xAABBCC. Needs a bus with `read`. */
 int mos_lcd_read_id(mos_lcd *lcd, u32 *id);

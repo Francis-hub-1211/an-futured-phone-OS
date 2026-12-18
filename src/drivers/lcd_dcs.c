@@ -61,7 +61,48 @@ int mos_lcd_read_id(mos_lcd *lcd, u32 *id)
     return MOS_LCD_OK;
 }
 
+int mos_lcd_exec(mos_lcd *lcd, const u8 *seq)
+{
+    if (lcd == MOS_NULL || seq == MOS_NULL) {
+        return MOS_LCD_ERR_ARG;
+    }
+    for (u32 guard = 0; guard < 4096u; guard++) {
+        const u32 a = *seq++;
+        if (a == 0) {
+            return MOS_LCD_OK;
+        }
+        const u32 len = a & 0x1fu;
+        const u32 kind = a >> 5;
+        int rc = MOS_LCD_OK;
+        if (kind == 4) {                    /* command, then len data bytes */
+            rc = bus_cmd(lcd, *seq++);
+            if (rc == MOS_LCD_OK && len != 0) {
+                rc = lcd->bus.data(lcd->bus.ctx, seq, len) == 0 ? MOS_LCD_OK : MOS_LCD_ERR_BUS;
+            }
+            seq += len;
+        } else if (kind == 0) {             /* data only */
+            rc = lcd->bus.data(lcd->bus.ctx, seq, len) == 0 ? MOS_LCD_OK : MOS_LCD_ERR_BUS;
+            seq += len;
+        } else if (kind == 2) {             /* delay */
+            delay(lcd, len << 8 | *seq++);
+        } else {
+            return MOS_LCD_ERR_ARG;
+        }
+        if (rc != MOS_LCD_OK) {
+            lcd->bus_errors++;
+            return rc;
+        }
+    }
+    return MOS_LCD_ERR_ARG;                 /* no END marker */
+}
+
 int mos_lcd_init(mos_lcd *lcd, const mos_lcd_bus *bus, int width, int height, u8 madctl)
+{
+    return mos_lcd_init_seq(lcd, bus, width, height, madctl, MOS_NULL, 0);
+}
+
+int mos_lcd_init_seq(mos_lcd *lcd, const mos_lcd_bus *bus, int width, int height, u8 madctl,
+                     const u8 *vendor, u32 want_id)
 {
     if (lcd == MOS_NULL || bus == MOS_NULL || bus->cmd == MOS_NULL || bus->data == MOS_NULL ||
         width < 1 || width > 320 || height < 1 || height > 320) {
@@ -92,8 +133,34 @@ int mos_lcd_init(mos_lcd *lcd, const mos_lcd_bus *bus, int width, int height, u8
         }
         lcd->id = id;
     }
+    if (want_id != 0 && lcd->id != want_id) {
+        return MOS_LCD_ERR_NO_PANEL;        /* not the panel the sequence is for */
+    }
 
-    int rc = bus_cmd(lcd, MOS_DCS_SLPOUT);
+    int rc;
+    if (vendor != MOS_NULL) {
+        u8 win[4];
+        if ((rc = mos_lcd_exec(lcd, vendor)) != MOS_LCD_OK ||
+            (rc = send(lcd, MOS_DCS_MADCTL, &lcd->madctl, 1)) != MOS_LCD_OK) {
+            return rc;
+        }
+        win[0] = 0;
+        win[1] = 0;
+        win[2] = (u8)((width - 1) >> 8);
+        win[3] = (u8)(width - 1);
+        if ((rc = send(lcd, MOS_DCS_CASET, win, 4)) != MOS_LCD_OK) {
+            return rc;
+        }
+        win[2] = (u8)((height - 1) >> 8);
+        win[3] = (u8)(height - 1);
+        if ((rc = send(lcd, MOS_DCS_RASET, win, 4)) != MOS_LCD_OK) {
+            return rc;
+        }
+        lcd->ready = 1;
+        return MOS_LCD_OK;
+    }
+
+    rc = bus_cmd(lcd, MOS_DCS_SLPOUT);
     if (rc != MOS_LCD_OK) {
         return rc;
     }

@@ -70,7 +70,7 @@ MCR_SRC="src/mcr/core/mcr_core.c src/mcr/core/mcr_time.c \
 COMMON="src/core/mos_string.c src/core/mos_printf.c src/core/mos_log.c src/audio/mos_audio.c src/audio/mos_audio_feed.c \
         src/core/mos_settings.c src/core/mos_sd.c \
         src/core/mos_hw.c src/core/mos_cap.c src/board/board_ta1272.c \
-        src/board/ta1272_drivers.c src/drivers/kpd_matrix.c src/drivers/lcd_dcs.c src/drivers/audio_vbc.c \
+        src/board/ta1272_drivers.c src/drivers/kpd_matrix.c src/drivers/lcd_dcs.c src/drivers/lcd_gc9305.c src/drivers/audio_vbc.c \
         src/ui/fb.c src/ui/font5x7.c src/ui/image.c src/ui/launcher.c src/ui/shell.c \
         src/ui/settings.c src/ui/apps.c \
         src/ui/text.c src/ui/font_data.c src/ui/icon_data.c src/ui/i18n.c \
@@ -136,11 +136,16 @@ $ZIG $CFLAGS -o build/mrerun $COMMON tools/mre_run.c
 $ZIG $CFLAGS -o build/driver_sim $COMMON tools/driver_sim.c
 
 echo "== ARM payload =="
+# The phone's own pin table, if given (PINMAP=path/to/pinmap.bin): it comes
+# from the user's firmware and is never committed (tools/mkpinmap.py).
+mkdir -p build
+$PY tools/mkpinmap.py ${PINMAP:+"$PINMAP"} build/t117_pinmap.c
 ARMFLAGS="$ARM_TARGET -marm -mfloat-abi=soft \
           -ffreestanding -fno-builtin -fno-pic -fno-stack-protector \
           -nostdlib -DMOS_FREESTANDING -O2 -Isrc/include"
 $ZIG $ARMFLAGS -Wl,-T,src/boot/link.ld -Wl,--gc-sections \
-     -o build/masstelos.elf src/boot/start_arm.S $COMMON src/platform/arm/arm_main.c
+     -o build/masstelos.elf src/boot/start_arm.S $COMMON src/platform/arm/arm_main.c \
+     src/platform/arm/t117_hw.c build/t117_pinmap.c
 $PY tools/elf2bin.py build/masstelos.elf build/masstelos.bin
 # The phone's loaders expect a 0x200-byte DHTB header and enter at +0x200.
 $PY tools/mkdhtb.py build/masstelos.bin build/masstelos.dhtb

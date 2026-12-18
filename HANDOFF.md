@@ -27,8 +27,9 @@ Toàn bộ nhánh J2ME (Flint JVM, MIDP, `play.sh`, `j2me/`) đã bị xoá.
 | Lưu cài đặt | ✅ blob 29 byte qua `settings_read/write` (host+emulator = file, ARM = RAM) |
 | Launcher 240×320 | ✅ render ra `build/frame.png` |
 | Ảnh ARM | ✅ `build/masstelos.elf` / `.bin` / `.dhtb` (link tại `0x80100000`) |
-| Chạy trên điện thoại | ❌ chưa ai thử; panel tối vì driver còn stub |
-| Driver UART / LCD / keypad | ❌ stub — **thiếu dump firmware, không được đoán địa chỉ** |
+| Chạy trên điện thoại | ❌ chưa ai thử. Cách nạp vào RAM qua FDL: `docs/hardware/TA1272_FPDOOM_BRINGUP.md` |
+| Driver LCD / đèn nền / keypad | 🟡 (2026-12-18) CODE + BUILD theo fpdoom (public domain), chưa DEVICE VERIFIED; xem `docs/hardware/TA1272_FPDOOM_BRINGUP.md` |
+| Driver UART | ❌ chưa có |
 | MCR (MRE/VXP) trên host | ✅ chạy `Tank City 240x320.vxp` dưới Unicorn, xuất PNG (Phase 4) |
 
 ## 3. Cây file (để khỏi mò)

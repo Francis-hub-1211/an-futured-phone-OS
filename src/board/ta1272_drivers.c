@@ -63,14 +63,16 @@ int ta1272_lcd_hw_init(void)
         mos_log("lcd: no SPI backend (controller registers UNKNOWN)\n");
         return MOS_HW_WHY_NO_CHANNEL;
     }
-    const int rc = mos_lcd_init(&g_lcd, &g_lcd_bus, TA1272_PANEL_W, TA1272_PANEL_H,
-                                TA1272_PANEL_MADCTL);
+    /* GC9305 vendor sequence (fpdoom, see lcd_gc9305.c), sent only to a panel
+     * that answers id 0x009305: the TA-1272 firmware lists that panel alone. */
+    const int rc = mos_lcd_init_seq(&g_lcd, &g_lcd_bus, TA1272_PANEL_W, TA1272_PANEL_H,
+                                    TA1272_PANEL_MADCTL, mos_lcd_gc9305_seq, MOS_LCD_GC9305_ID);
     switch (rc) {
     case MOS_LCD_OK:
         mos_log("lcd: ready, id 0x%06x\n", (unsigned)g_lcd.id);
         return 0;
     case MOS_LCD_ERR_NO_PANEL:
-        mos_log("lcd: no panel answered RDDID\n");
+        mos_log("lcd: no GC9305 answered (id 0x%06x)\n", (unsigned)g_lcd.id);
         return MOS_HW_WHY_SELF_TEST_FAILED;
     case MOS_LCD_ERR_BUS:
         mos_log("lcd: bus error during init\n");

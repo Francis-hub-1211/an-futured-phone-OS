@@ -1,14 +1,12 @@
-/* MasstelOS ARM platform: what runs on the phone today.
+/* MasstelOS ARM platform: what runs on the phone.
  *
- * The panel and keypad hooks go through the real drivers (src/drivers via
- * src/board/ta1272_drivers.c), but no bus backend is attached: the UMS9117
- * SPI and KPD controller register layouts are still UNKNOWN, and no peripheral
- * register address in this file is guessed. Until a backend exists the payload
- * boots, builds its UI in RAM, logs to an in-RAM ring buffer that a debugger
- * can read, and draws nothing on the panel.
- *
- * What this buys us: the launcher and the JVM are exercised on real ARM code
- * with the real memory layout, so the only missing pieces are the drivers.
+ * Panel: the GC9305 driver (src/drivers) on the UMS9117 SPI1 bus from
+ * src/platform/arm/t117_hw.c (after fpdoom, public domain), with the vendor
+ * init sequence, then the backlight. Timer: the chip's 1 ms system timer.
+ * None of it has run on a TA-1272 yet (CODE IMPLEMENTED, BUILD PASSED; see
+ * docs/hardware/TA1272_FPDOOM_BRINGUP.md). Keypad: the chip's scanning
+ * controller under the mos_kpd driver, same source. The log stays in an
+ * in-RAM ring buffer (no UART driver).
  */
 #include "mos_fb.h"
 #include "mos_audio_vbc.h"
@@ -20,6 +18,7 @@
 #include "mos_platform.h"
 #include "mos_string.h"
 #include "mos_ta1272.h"
+#include "mos_t117.h"
 
 #define MOS_PANEL_W 240
 #define MOS_PANEL_H 320
@@ -59,7 +58,7 @@ static int arm_key_poll(void)
     if (g_key_tail == g_key_head) {
         /* Matrix keypad driver: returns MOS_KEY_NONE until a KPD backend is
          * attached (none on the phone yet, see mos_ta1272.h). */
-        return ta1272_key_poll(g_ticks);
+        return ta1272_key_poll(t117_millis());
     }
     const int key = g_key_queue[g_key_tail];
     g_key_tail = (g_key_tail + 1u) % KEY_QUEUE_LEN;
@@ -87,9 +86,7 @@ static void arm_panel_present(const u16 *pixels, int width, int height)
 
 static u32 arm_millis(void)
 {
-    /* No timer driver yet: the counter only advances on each main-loop pass so
-     * that game code polling ticks() still makes progress. */
-    return g_ticks;
+    return t117_millis();       /* UMS9117 system timer, 1 ms per step */
 }
 
 static void arm_halt(void)
@@ -180,9 +177,18 @@ int kmain(void)
      * today, so nothing reaches AVAILABLE - that is the truth, not a failure.
      * The summary lands in the in-RAM log ring, which a debugger can read while
      * there is still no UART driver. */
+    /* Pins and SPI1 first, then the registry runs the GC9305 init through the
+     * attached bus; the backlight comes on only if the panel answered. */
+    t117_board_init();
+    ta1272_attach_lcd_bus(t117_lcd_bus());
+    ta1272_attach_kpd_backend(t117_kpd_backend());
     mos_hw_note_platform(&g_platform);
     mos_hw_init(&mos_board_ta1272);
     mos_hw_log_summary();
+    if (ta1272_lcd()->ready) {
+        t117_backlight_on(60);
+        g_need_redraw = 1;
+    }
 
     mos_image img;
     const u32 declared = *(const u32 *)(MOS_IMAGE_BASE + 20);

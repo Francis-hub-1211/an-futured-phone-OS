@@ -20,9 +20,11 @@
 
 #define TA1272_PANEL_W 240
 #define TA1272_PANEL_H 320
-/* MADCTL sent at init: 0x00 = top-left origin, RGB order. Whether the TA-1272
- * panel is mounted rotated or BGR is UNKNOWN until seen on the device. */
-#define TA1272_PANEL_MADCTL 0x00
+/* MADCTL sent after the GC9305 vendor sequence: 0x48 (MX | BGR), the value
+ * fpdoom uses for the GC9305 on the Nokia 225 4G (TA-1276), a UMS9117 sibling
+ * with the same panel. STRONGLY_SUPPORTED for the TA-1272; a mirrored or
+ * swapped-colour picture on the device would mean it differs. */
+#define TA1272_PANEL_MADCTL 0x48
 /* Debounce: 3 equal scans. Repeat: 500 ms, then every 120 ms (OS choice). */
 #define TA1272_KPD_DEBOUNCE 3
 #define TA1272_KPD_REPEAT_DELAY 500u

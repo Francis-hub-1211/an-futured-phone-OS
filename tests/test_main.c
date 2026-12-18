@@ -2829,6 +2829,92 @@ static void panel_power_on(u32 id)
     g_panel.sleeping = 1;
 }
 
+/* Vendor init sequences (mos_lcd_exec / mos_lcd_init_seq) and the GC9305
+ * table taken from fpdoom. */
+static void test_lcd_vendor_seq(void)
+{
+    mos_lcd lcd;
+
+    /* The encoding: command + data, data only, delay, end. */
+    {
+        static const u8 seq[] = {
+            MOS_LCD_SEQ_CMD(0xfe, 0),
+            MOS_LCD_SEQ_CMD(MOS_DCS_COLMOD, 1), 0x05,
+            MOS_LCD_SEQ_DELAY(300),
+            MOS_LCD_SEQ_CMD(MOS_DCS_CASET, 2), 0x00, 0x10,
+            MOS_LCD_SEQ_DATA(2), 0x00, 0x20,      /* the CASET's last two bytes */
+            MOS_LCD_SEQ_END};
+        panel_power_on(0x009305);
+        memset(&lcd, 0, sizeof(lcd));
+        lcd.bus = k_mock_bus;
+        CHECK_EQ(mos_lcd_exec(&lcd, seq), MOS_LCD_OK);
+        CHECK_EQ(g_panel.log_len, 3);
+        CHECK_EQ(g_panel.log[0], 0xfe);
+        CHECK_EQ(g_panel.log[1], MOS_DCS_COLMOD);
+        CHECK_EQ(g_panel.colmod, 0x05);
+        CHECK_EQ(g_panel.delay_total, 300);
+        CHECK_EQ(g_panel.x0, 0x10);
+        CHECK_EQ(g_panel.x1, 0x20);
+        /* an unknown kind (0x60) is refused */
+        static const u8 bad[] = {0x61, 0x00, MOS_LCD_SEQ_END};
+        CHECK_EQ(mos_lcd_exec(&lcd, bad), MOS_LCD_ERR_ARG);
+    }
+
+    /* GC9305 table: wakes the panel, 16-bit pixels, display on; the driver
+     * then sends MADCTL and a full-screen window, and drawing works. */
+    panel_power_on(0x009305);
+    CHECK_EQ(mos_lcd_init_seq(&lcd, &k_mock_bus, 240, 320, MOS_LCD_GC9305_MADCTL,
+                              mos_lcd_gc9305_seq, MOS_LCD_GC9305_ID),
+             MOS_LCD_OK);
+    CHECK(lcd.ready);
+    CHECK_EQ(lcd.id, 0x009305);
+    CHECK_EQ(g_panel.resets, 1);
+    CHECK_EQ(g_panel.sleeping, 0);
+    CHECK(g_panel.display_on);
+    CHECK_EQ(g_panel.colmod, MOS_DCS_PIXFMT_16);
+    CHECK_EQ(g_panel.madctl, 0x48);
+    CHECK(g_panel.delay_total >= 120);
+    CHECK_EQ(g_panel.x1, 239);
+    CHECK_EQ(g_panel.y1, 319);
+    {
+        /* order: ... SLPOUT, DISPON (end of the table), MADCTL, CASET, RASET */
+        const int n = g_panel.log_len;
+        CHECK(n >= 5);
+        CHECK_EQ(g_panel.log[n - 5], MOS_DCS_SLPOUT);
+        CHECK_EQ(g_panel.log[n - 4], MOS_DCS_DISPON);
+        CHECK_EQ(g_panel.log[n - 3], MOS_DCS_MADCTL);
+        CHECK_EQ(g_panel.log[n - 2], MOS_DCS_CASET);
+        CHECK_EQ(g_panel.log[n - 1], MOS_DCS_RASET);
+    }
+    {
+        static u16 px[240 * 320];
+        mos_fb fb;
+        for (int i = 0; i < 240 * 320; i++) {
+            px[i] = (u16)(i * 7);
+        }
+        mos_fb_attach(&fb, px, 240, 320);
+        CHECK_EQ(mos_lcd_flush(&lcd, &fb, 0, 0, 240, 320), MOS_LCD_OK);
+        CHECK(memcmp(g_panel.gram, px, sizeof(px)) == 0);
+    }
+
+    /* Another panel: the GC9305 table is not sent to it. */
+    panel_power_on(0x009306);
+    CHECK_EQ(mos_lcd_init_seq(&lcd, &k_mock_bus, 240, 320, MOS_LCD_GC9305_MADCTL,
+                              mos_lcd_gc9305_seq, MOS_LCD_GC9305_ID),
+             MOS_LCD_ERR_NO_PANEL);
+    CHECK(!lcd.ready);
+    CHECK_EQ(g_panel.log_len, 0);
+    CHECK(!g_panel.display_on);
+
+    /* A bus failure in the middle of the table is reported. */
+    panel_power_on(0x009305);
+    g_panel.fail_after = 20;
+    CHECK_EQ(mos_lcd_init_seq(&lcd, &k_mock_bus, 240, 320, MOS_LCD_GC9305_MADCTL,
+                              mos_lcd_gc9305_seq, MOS_LCD_GC9305_ID),
+             MOS_LCD_ERR_BUS);
+    CHECK(!lcd.ready);
+}
+
 static void test_lcd_driver(void)
 {
     static mos_lcd lcd;
@@ -3188,6 +3274,7 @@ int main(void)
     test_hw_detect();
     test_kpd_driver();
     test_lcd_driver();
+    test_lcd_vendor_seq();
     test_shell_anim();
     test_file_manager();
     test_file_options();
