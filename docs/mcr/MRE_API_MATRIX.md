@@ -177,14 +177,14 @@ Tổng: 180 hàm.
 | `vm_find_next_ext` | file | CONFIRMED | vmio.h |
 | `vm_find_close_ext` | file | CONFIRMED | vmio.h |
 | `vm_set_volume` | sound | INFERRED | vmmm.h: no audio driver yet; no effect |
-| `vm_midi_play_by_bytes` | sound | INFERRED | vmmm.h: silent, returns handle 1 (no audio driver yet) |
-| `vm_midi_play_by_bytes_ex` | sound | INFERRED | vmmm.h: silent, handle 1 |
-| `vm_midi_play` | sound | INFERRED | vmmm.h: silent, handle 1 |
-| `vm_midi_stop` | sound | INFERRED | vmmm.h |
-| `vm_midi_stop_all` | sound | INFERRED | vmmm.h |
+| `vm_midi_play_by_bytes` | sound | INFERRED | vmmm.h: OS MIDI player (src/audio); handle >= 1, callback never called |
+| `vm_midi_play_by_bytes_ex` | sound | INFERRED | vmmm.h: same as vm_midi_play_by_bytes |
+| `vm_midi_play` | sound | INFERRED | vmmm.h: arguments unknown, silent, handle 1 |
+| `vm_midi_stop` | sound | INFERRED | vmmm.h: stops that handle |
+| `vm_midi_stop_all` | sound | INFERRED | vmmm.h: stops all sound |
 | `vm_midi_pause` | sound | INFERRED | vmmm.h: 0 |
 | `vm_midi_resume` | sound | INFERRED | vmmm.h: 0 |
-| `vm_midi_get_time` | sound | INFERRED | vmmm.h: (handle, *ms) writes 0 |
+| `vm_midi_get_time` | sound | INFERRED | vmmm.h: (handle, *ms) writes ms played |
 | `vm_audio_play_bytes` | sound | INFERRED | vmmm.h: VM_AUDIO_SUCCEED (0), silent |
 | `vm_audio_play_file` | sound | INFERRED | vmmm.h: VM_AUDIO_SUCCEED (0), silent |
 | `vm_audio_stop` | sound | INFERRED | vmmm.h: 0 |

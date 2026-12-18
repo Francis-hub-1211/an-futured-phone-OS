@@ -126,6 +126,10 @@ pre{overflow:auto;max-height:240px;margin:0;font:13px/1.45 ui-monospace,Menlo,mo
       <button id="modeFree" aria-pressed="true">Không giới hạn<small>Nhanh như trình duyệt</small></button>
       <button id="modeLimit" aria-pressed="false">Nokia 215 4G<small>Giới hạn phần cứng thật</small></button>
     </div>
+    <div class="seg" role="group" aria-label="Âm thanh">
+      <button id="soundOn" aria-pressed="true">Âm thanh bật<small>Tiếng phím, nhạc MIDI của game</small></button>
+      <button id="soundOff" aria-pressed="false">Tắt tiếng<small>Như máy thật hiện nay: chưa có driver loa</small></button>
+    </div>
     <div class="meters">
       <div><b id="mCpu">0%</b><span>Tải CPU máy 215</span><div class="bar"><i id="bCpu"></i></div></div>
       <div><b id="mFps">0</b><span>Khung hình/giây</span></div>
@@ -272,9 +276,46 @@ function loop() {
   requestAnimationFrame(loop);
 }
 
+// Sound: the OS mixes 16-bit mono at web_audio_rate(); this pulls it from a
+// ScriptProcessor callback (same thread as the wasm, so no locking). Browsers
+// only start audio after a user gesture, so it starts on the first key press.
+let actx = null, soundOn = true;
+try { soundOn = localStorage.getItem('fos-sound') !== '0'; } catch (e) {}
+function audioStart() {
+  if (!soundOn || !w) return;
+  if (!actx) {
+    const rate = w.web_audio_rate();
+    try { actx = new AudioContext({ sampleRate: rate }); } catch (e) {
+      try { actx = new AudioContext(); } catch (e2) { return; }
+    }
+    const node = actx.createScriptProcessor(1024, 0, 1);
+    node.onaudioprocess = e => {
+      const out = e.outputBuffer.getChannelData(0), n = out.length;
+      const m = Math.max(1, Math.min(4096, Math.round(n * rate / actx.sampleRate)));
+      const src = new Int16Array(mem.buffer, w.web_audio_render(m), m);
+      for (let i = 0; i < n; i++) out[i] = src[Math.min(m - 1, Math.floor(i * m / n))] / 32768;
+    };
+    node.connect(actx.destination);
+  }
+  if (actx.state === 'suspended') actx.resume();
+  w.web_audio_output(1);
+}
+function setSound(on) {
+  soundOn = on;
+  $('soundOn').setAttribute('aria-pressed', on);
+  $('soundOff').setAttribute('aria-pressed', !on);
+  try { localStorage.setItem('fos-sound', on ? '1' : '0'); } catch (e) {}
+  if (!w) return;
+  if (on) audioStart();
+  else { w.web_audio_output(0); if (actx) actx.suspend(); }
+}
+$('soundOn').addEventListener('click', () => setSound(true));
+$('soundOff').addEventListener('click', () => setSound(false));
+
 // Keypad: press and release, so held keys stay down inside games.
 const held = new Map();
 function press(k, down, el) {
+  if (down === 1) audioStart();
   w.web_key(down, k);
   if (el) el.classList.toggle('on', down === 1);
 }
@@ -369,6 +410,7 @@ function renderLibrary() {
   }
 }
 async function play(name) {
+  audioStart();
   if (!w) return;
   let data = mem_games.get(name);
   if (!data) {
@@ -418,6 +460,7 @@ WebAssembly.instantiate(bytes(WASM_B64), { env }).then(({ instance }) => {
   let saved = false;
   try { saved = localStorage.getItem('fos-limit') === '1'; } catch (e) {}
   setMode(saved);
+  setSound(soundOn);
   setTime();
   draw();
   showInfo(true);

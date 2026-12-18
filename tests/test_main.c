@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "mos_audio.h"
 #include "mos_board.h"
 #include "mos_cap.h"
 #include "mos_classfile.h"
@@ -2421,6 +2422,139 @@ static void test_lcd_driver(void)
     CHECK_EQ(ta1272_key_poll(400), MOS_KEY_NONE);
 }
 
+
+/* ------------------------------------------------------------- audio -- */
+
+static int audio_peak(int frames)
+{
+    static s16 buf[4096];
+    int peak = 0;
+    while (frames > 0) {
+        const int n = frames < 4096 ? frames : 4096;
+        mos_audio_render(buf, n);
+        for (int i = 0; i < n; i++) {
+            const int a = buf[i] < 0 ? -buf[i] : buf[i];
+            if (a > peak) {
+                peak = a;
+            }
+        }
+        frames -= n;
+    }
+    return peak;
+}
+
+/* Format 0, 96 ticks per quarter, default tempo (0.5 s per quarter): one A4
+ * from tick 0 to 96 (8000 samples), end of track at tick 192 (16000). */
+static const u8 k_smf[] = {
+    'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 96,
+    'M', 'T', 'r', 'k', 0, 0, 0, 13,
+    0x00, 0x90, 69, 100,
+    0x60, 0x80, 69, 0,
+    0x60, 0xFF, 0x2F, 0x00,
+    0x00,
+};
+
+static void test_audio(void)
+{
+    mos_audio_init();
+    mos_audio_set_master(256);
+    CHECK_EQ(audio_peak(512), 0);
+    CHECK_EQ(mos_audio_active(), 0);
+
+    /* A 100 ms tone sounds, then releases to silence. */
+    CHECK(mos_audio_tone(1000, 100, 200, MOS_WAVE_SQUARE) >= 0);
+    CHECK(audio_peak(1600) > 2000);
+    audio_peak(400);
+    CHECK_EQ(mos_audio_active(), 0);
+    CHECK_EQ(audio_peak(256), 0);
+
+    CHECK_EQ(mos_audio_tone(5, 100, 200, MOS_WAVE_SQUARE), -1);
+    CHECK_EQ(mos_audio_tone(1000, 0, 200, MOS_WAVE_SQUARE), -1);
+    CHECK_EQ(mos_audio_tone(1000, 10, 300, MOS_WAVE_SQUARE), -1);
+    CHECK_EQ(mos_audio_tone(1000, 10, 100, 9), -1);
+
+    /* Master volume 0 silences without dropping voices. */
+    mos_audio_set_master(0);
+    mos_audio_tone(440, 50, 255, MOS_WAVE_TRIANGLE);
+    CHECK_EQ(audio_peak(320), 0);
+    CHECK(mos_audio_active() > 0);
+    audio_peak(800);
+    mos_audio_set_master(256);
+
+    /* Eight loud voices clip at full scale instead of wrapping. The mixer
+     * clamps to [-32768, 32767], so the largest magnitude is 32768. */
+    for (int i = 0; i < MOS_AUDIO_VOICES; i++) {
+        mos_audio_tone(200 + i * 7, 40, 255, MOS_WAVE_SQUARE);
+    }
+    const int loud = audio_peak(320);
+    CHECK(loud > 20000 && loud <= 32768);
+    audio_peak(800);
+
+    /* MIDI: the note sounds for its 8000 samples, then silence, then the
+     * player ends at tick 192 (16000 samples). */
+    const int h = mos_audio_midi_play(k_smf, sizeof(k_smf), 1);
+    CHECK(h > 0);
+    CHECK(audio_peak(7800) > 1000);
+    audio_peak(400);
+    CHECK_EQ(audio_peak(3800), 0);
+    CHECK(mos_audio_midi_playing(h));
+    const u32 ms = mos_audio_midi_time_ms(h);
+    CHECK(ms >= 740 && ms <= 760);
+    audio_peak(4100);
+    CHECK(!mos_audio_midi_playing(h));
+
+    /* repeat = 2 plays the file twice. */
+    const int h2 = mos_audio_midi_play(k_smf, sizeof(k_smf), 2);
+    audio_peak(17000);
+    CHECK(mos_audio_midi_playing(h2));
+    CHECK(audio_peak(4000) > 1000);
+    audio_peak(12000);
+    CHECK(!mos_audio_midi_playing(h2));
+
+    /* Stop releases the note at once. */
+    const int h3 = mos_audio_midi_play(k_smf, sizeof(k_smf), 1);
+    audio_peak(1000);
+    mos_audio_midi_stop(h3);
+    audio_peak(400);
+    CHECK_EQ(audio_peak(1000), 0);
+    CHECK(!mos_audio_midi_playing(h3));
+
+    /* Rejected: not SMF, SMPTE timing, format 2, too big. */
+    static u8 bad[sizeof(k_smf)];
+    memcpy(bad, k_smf, sizeof(bad));
+    bad[0] = 'X';
+    CHECK_EQ(mos_audio_midi_play(bad, sizeof(bad), 1), 0);
+    memcpy(bad, k_smf, sizeof(bad));
+    bad[12] = 0xE7;
+    CHECK_EQ(mos_audio_midi_play(bad, sizeof(bad), 1), 0);
+    memcpy(bad, k_smf, sizeof(bad));
+    bad[9] = 2;
+    CHECK_EQ(mos_audio_midi_play(bad, sizeof(bad), 1), 0);
+    CHECK_EQ(mos_audio_midi_play(k_smf, MOS_AUDIO_MIDI_CAP + 1, 1), 0);
+
+    /* Corrupt files never read past their end or hang the render loop:
+     * truncations and random byte flips, each rendered for 2.5 s. */
+    for (u32 cut = 14; cut < sizeof(k_smf); cut++) {
+        mos_audio_midi_play(k_smf, cut, 1);
+        audio_peak(40000);
+    }
+    u32 seed = 12345;
+    for (int round = 0; round < 300; round++) {
+        memcpy(bad, k_smf, sizeof(bad));
+        for (int k = 0; k < 3; k++) {
+            seed = seed * 1103515245u + 12345u;
+            const u32 at = 14 + (seed >> 8) % (sizeof(bad) - 14);
+            seed = seed * 1103515245u + 12345u;
+            bad[at] = (u8)(seed >> 16);
+        }
+        mos_audio_midi_play(bad, sizeof(bad), 1);
+        audio_peak(40000);
+    }
+    mos_audio_stop_all();
+    audio_peak(400);
+    CHECK_EQ(mos_audio_active(), 0);
+}
+
 int main(void)
 {
     printf("MasstelOS host tests\n");
@@ -2445,6 +2579,7 @@ int main(void)
     test_clock_scene_cache();
     test_apps_scene_cache();
     test_home_stopwatch_scene_cache();
+    test_audio();
 
     printf("%d checks, %d failure(s)\n", g_checks, g_failures);
     if (g_halted) {

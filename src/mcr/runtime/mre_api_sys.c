@@ -7,6 +7,8 @@
  */
 #include "mre_internal.h"
 
+#include "mos_audio.h"
+
 #define S32(x) ((int)(s32)(x))
 
 static u32 h_zero(mre_runtime *rt, const u32 *a) { (void)rt; (void)a; return 0; }
@@ -488,12 +490,61 @@ static u32 h_find_next_ext(mre_runtime *rt, const u32 *a) { return (u32)mre_fs_f
 
 /* No audio driver yet: playback calls succeed silently, so games run on.
  * MIDI returns handle 1; the end-of-play callback is never called. */
-static u32 h_midi_play(mre_runtime *rt, const u32 *a) { (void)rt; (void)a; return 1u; }
+/* vmmm.h: vm_midi_play_by_bytes(midibuf, len, repeat, cb). The file is copied
+ * out of guest memory and handed to the OS MIDI player (src/audio), which is
+ * heard wherever the platform has a sound output (web emulator; not the
+ * TA-1272 yet). The callback's event codes are not in the headers we have, so
+ * it is never called rather than called with invented values. A file the
+ * player rejects still gets a handle, as before, and stays silent. */
+static u8 g_midi_stage[MOS_AUDIO_MIDI_CAP];
+
+static u32 h_midi_play(mre_runtime *rt, const u32 *a)
+{
+    const u32 len = a[1];
+    if (a[0] == 0 || len == 0 || len > sizeof(g_midi_stage) ||
+        !mcr_arm_read_bytes(&rt->cpu, a[0], g_midi_stage, len)) {
+        return 1u;
+    }
+    const int h = mos_audio_midi_play(g_midi_stage, len, (int)a[2]);
+    return h > 0 ? (u32)h : 1u;
+}
+
+/* vm_midi_play's arguments are not in the headers read: stays silent. */
+static u32 h_midi_silent(mre_runtime *rt, const u32 *a) { (void)rt; (void)a; return 1u; }
+
+static u32 h_midi_stop(mre_runtime *rt, const u32 *a)
+{
+    (void)rt;
+    mos_audio_midi_stop((int)a[0]);
+    return 0;
+}
+
+static u32 h_midi_stop_all(mre_runtime *rt, const u32 *a)
+{
+    (void)rt;
+    (void)a;
+    mos_audio_stop_all();
+    return 0;
+}
+
+static u32 h_midi_pause(mre_runtime *rt, const u32 *a)
+{
+    (void)rt;
+    mos_audio_midi_pause((int)a[0], 1);
+    return 0;
+}
+
+static u32 h_midi_resume(mre_runtime *rt, const u32 *a)
+{
+    (void)rt;
+    mos_audio_midi_pause((int)a[0], 0);
+    return 0;
+}
 
 static u32 h_midi_get_time(mre_runtime *rt, const u32 *a)
 {
     if (a[1] != 0) {
-        mcr_arm_write_u32(&rt->cpu, a[1], 0);
+        mcr_arm_write_u32(&rt->cpu, a[1], mos_audio_midi_time_ms((int)a[0]));
     }
     return 0;
 }
@@ -601,14 +652,14 @@ const mre_row mre_rows_sys[] = {
     MRE_ROW("vm_find_close_ext", FI, C, h_zero, "vmio.h"),
 
     MRE_ROW("vm_set_volume", SO, I, h_zero, "vmmm.h: no audio driver yet; no effect"),
-    MRE_ROW("vm_midi_play_by_bytes", SO, I, h_midi_play, "vmmm.h: silent, returns handle 1 (no audio driver yet)"),
-    MRE_ROW("vm_midi_play_by_bytes_ex", SO, I, h_midi_play, "vmmm.h: silent, handle 1"),
-    MRE_ROW("vm_midi_play", SO, I, h_midi_play, "vmmm.h: silent, handle 1"),
-    MRE_ROW("vm_midi_stop", SO, I, h_zero, "vmmm.h"),
-    MRE_ROW("vm_midi_stop_all", SO, I, h_zero, "vmmm.h"),
-    MRE_ROW("vm_midi_pause", SO, I, h_zero, "vmmm.h: 0"),
-    MRE_ROW("vm_midi_resume", SO, I, h_zero, "vmmm.h: 0"),
-    MRE_ROW("vm_midi_get_time", SO, I, h_midi_get_time, "vmmm.h: (handle, *ms) writes 0"),
+    MRE_ROW("vm_midi_play_by_bytes", SO, I, h_midi_play, "vmmm.h: OS MIDI player (src/audio); handle >= 1, callback never called"),
+    MRE_ROW("vm_midi_play_by_bytes_ex", SO, I, h_midi_play, "vmmm.h: same as vm_midi_play_by_bytes"),
+    MRE_ROW("vm_midi_play", SO, I, h_midi_silent, "vmmm.h: arguments unknown, silent, handle 1"),
+    MRE_ROW("vm_midi_stop", SO, I, h_midi_stop, "vmmm.h: stops that handle"),
+    MRE_ROW("vm_midi_stop_all", SO, I, h_midi_stop_all, "vmmm.h: stops all sound"),
+    MRE_ROW("vm_midi_pause", SO, I, h_midi_pause, "vmmm.h: 0"),
+    MRE_ROW("vm_midi_resume", SO, I, h_midi_resume, "vmmm.h: 0"),
+    MRE_ROW("vm_midi_get_time", SO, I, h_midi_get_time, "vmmm.h: (handle, *ms) writes ms played"),
     MRE_ROW("vm_audio_play_bytes", SO, I, h_zero, "vmmm.h: VM_AUDIO_SUCCEED (0), silent"),
     MRE_ROW("vm_audio_play_file", SO, I, h_zero, "vmmm.h: VM_AUDIO_SUCCEED (0), silent"),
     MRE_ROW("vm_audio_stop", SO, I, h_zero, "vmmm.h: 0"),

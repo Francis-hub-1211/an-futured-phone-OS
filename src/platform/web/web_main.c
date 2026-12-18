@@ -23,6 +23,7 @@
  *
  * Freestanding like the payload: no libc, the build passes -DMOS_FREESTANDING.
  */
+#include "mos_audio.h"
 #include "mos_fb.h"
 #include "mos_image.h"
 #include "mos_launcher.h"
@@ -308,6 +309,7 @@ WEB_EXPORT("web_images_buffer") u8 *web_images_buffer(u32 size)
 WEB_EXPORT("web_init") int web_init(void)
 {
     mos_fb_attach(&g_fb, g_pixels, PANEL_W, PANEL_H);
+    mos_audio_init();
     mos_shell_init(&g_shell);
     g_have_image = 0;
     if (g_image_size > 0 && mos_image_parse(&g_img, g_image_bytes, g_image_size)) {
@@ -561,6 +563,35 @@ WEB_EXPORT("web_vxp_stop") void web_vxp_stop(void)
 {
     if (g_mre_active) {
         stop_mre("closed");
+    }
+}
+
+/* ---------------------------------------------------------------- audio -- */
+
+/* The page pulls mono 16-bit samples at MOS_AUDIO_RATE from its audio
+ * callback; the OS mixes tones and MIDI into them (src/audio). */
+#define WEB_AUDIO_CAP 4096
+static s16 g_audio_buf[WEB_AUDIO_CAP];
+
+WEB_EXPORT("web_audio_rate") int web_audio_rate(void) { return MOS_AUDIO_RATE; }
+
+WEB_EXPORT("web_audio_render") s16 *web_audio_render(int frames)
+{
+    if (frames < 0) {
+        frames = 0;
+    } else if (frames > WEB_AUDIO_CAP) {
+        frames = WEB_AUDIO_CAP;
+    }
+    mos_audio_render(g_audio_buf, frames);
+    return g_audio_buf;
+}
+
+/* 1 when the page has a running audio output (sound on), 0 when muted. */
+WEB_EXPORT("web_audio_output") void web_audio_output(int on)
+{
+    mos_audio_set_output(on);
+    if (!on) {
+        mos_audio_stop_all();
     }
 }
 

@@ -1,7 +1,8 @@
 # Nghiên cứu loa / âm thanh — Nokia 215 4G (TA-1272, UMS9117/T117)
 
-Ngày: 2026-12-18. Trạng thái tổng: **RESEARCHED** (chưa có code driver, chưa
-DEVICE VERIFIED). Không có địa chỉ thanh ghi nào trong tài liệu này: chưa có
+Ngày: 2026-12-18. Trạng thái: dịch vụ âm thanh của OS **OS INTEGRATED** (giả lập
+web + host test); driver loa TA-1272 **RESEARCHED**, chưa có code, chưa DEVICE
+VERIFIED. Không có địa chỉ thanh ghi nào trong tài liệu này: chưa có
 nguồn đáng tin, và repo cấm tự đặt.
 
 ## 1. Phần cứng âm thanh đã biết (nguồn công khai)
@@ -86,3 +87,27 @@ Pha A–B làm được ngay và không giả định gì về phần cứng; ph
 - techinfodepot, Unisoc: https://techinfodepot.shoutwiki.com/wiki/Unisoc
 - Linux, sprd,sc2731.yaml: https://kernel.org/doc/Documentation/devicetree/bindings/mfd/sprd%2Csc2731.yaml
 - fpdoom: https://github.com/ilyakurdyukov/fpdoom (và `ums9117/README.md`)
+
+## 6. Đã làm (pha A + B, 2026-12-18)
+
+- `src/audio/mos_audio.c`, `src/include/mos_audio.h`: bộ trộn 8 giọng, số
+  nguyên (không cần FPU, không cần phép chia 64-bit), PCM 16-bit mono 16 kHz.
+  Sóng vuông / tam giác / nhiễu, envelope 2 ms lên – 10 ms xuống để không có
+  tiếng "tách". Trình phát MIDI chuẩn (SMF 0/1, tempo, âm lượng kênh, kênh 10
+  là trống bằng nhiễu), kiểm tra biên đầy đủ với file hỏng.
+- Game VXP: `vm_midi_play_by_bytes(_ex)`, `vm_midi_stop`, `stop_all`, `pause`,
+  `resume`, `get_time` nối vào trình phát MIDI. `vm_midi_play` (chưa rõ tham
+  số) và `vm_audio_play_bytes` (MP3/AAC — không có bộ giải mã) vẫn im lặng.
+  Callback MIDI không được gọi vì chưa biết mã sự kiện. Đóng app thì tắt tiếng.
+- Shell: tiếng phím ngắn 1400 Hz khi nền tảng có loa (`mos_audio_output()`).
+- Web: `web_audio_render/rate/output`, trang có nút Bật/Tắt tiếng; âm thanh
+  bắt đầu ở lần bấm phím đầu tiên (quy định của trình duyệt).
+- ARM/TA-1272: không gọi render, `output = 0` → máy thật vẫn im lặng; bảng
+  phần cứng giữ `AUDIO = UNKNOWN`. Chỉ cần thêm một driver đẩy
+  `mos_audio_render()` vào VBC/DMA khi có địa chỉ đã xác minh.
+
+Bằng chứng: mostest 29 kiểm tra âm thanh (tone, im lặng sau release, kẹp biên,
+thời gian MIDI ±10 ms, repeat, stop, file từ chối, 300 file hỏng ngẫu nhiên +
+cắt cụt không treo/không đọc lố) — thử đột biến sai tempo thì test FAIL;
+mcrtest nhóm `mre-audio` (15 kiểm tra) gọi qua bảng API với dữ liệu trong bộ
+nhớ game; chạy wasm bằng Node: tiếng phím có đỉnh 2880, im lặng khi tắt tiếng.

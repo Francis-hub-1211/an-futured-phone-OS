@@ -12,6 +12,8 @@
  */
 #include "mre_internal.h"
 
+#include "mos_audio.h"
+
 u32 mre_rd32(const u8 *p)
 {
     return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
@@ -189,6 +191,7 @@ void mre_runtime_close(mre_runtime *rt)
         return;
     }
     mre_loader_release(rt);
+    mos_audio_stop_all(); /* a closed app must not keep playing */
     rt->cpu.svc = MOS_NULL;
     rt->cpu.svc_user = MOS_NULL;
     rt->api.count = 0;

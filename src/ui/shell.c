@@ -1,3 +1,4 @@
+#include "mos_audio.h"
 #include "mos_shell.h"
 
 #include "mos_apps.h"
@@ -839,6 +840,10 @@ int mos_shell_handle(mos_shell *sh, int key)
      * start another one mid-flight. The animation is short (MOS_SHELL_ANIM_MS). */
     if (sh->anim_phase == 2) {
         return MOS_UI_NONE;
+    }
+    /* Short key tone, like a Nokia keypad, only where a speaker exists. */
+    if (mos_audio_output()) {
+        mos_audio_tone(1400, 18, 90, MOS_WAVE_SQUARE);
     }
     const int from = sh->screen;
     const int action = shell_handle_key(sh, key);

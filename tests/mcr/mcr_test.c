@@ -24,6 +24,7 @@
 #include "mcr_vxp.h"
 #include "mre_internal.h"
 #include "mre_runtime.h"
+#include "mos_audio.h"
 #include "mos_fb.h"
 #include "mos_platform.h"
 #include "armprog/prog.h"
@@ -1837,6 +1838,79 @@ static void test_armprog(void)
     }
 }
 
+/* vm_midi_* go through the API table to the OS MIDI player (src/audio): the
+ * file is read out of guest memory, sounds, reports its time back into guest
+ * memory, and stops on vm_midi_stop and when the app closes. */
+static u32 call_row(mre_runtime *rt, const char *name, u32 a0, u32 a1, u32 a2, u32 a3)
+{
+    const u32 a[4] = { a0, a1, a2, a3 };
+    for (u16 i = 0; i < mre_rows_sys_count; i++) {
+        if (strcmp(mre_rows_sys[i].desc.name, name) == 0 && mre_rows_sys[i].fn) {
+            return mre_rows_sys[i].fn(rt, a);
+        }
+    }
+    CHECK(0 && "row not found");
+    return 0;
+}
+
+static int pcm_peak(int frames)
+{
+    static s16 buf[1024];
+    int peak = 0;
+    while (frames > 0) {
+        const int n = frames < 1024 ? frames : 1024;
+        mos_audio_render(buf, n);
+        for (int i = 0; i < n; i++) {
+            const int v = buf[i] < 0 ? -buf[i] : buf[i];
+            peak = v > peak ? v : peak;
+        }
+        frames -= n;
+    }
+    return peak;
+}
+
+static void test_mre_audio(void)
+{
+    static mre_runtime rt;
+    /* format 0, 96 ticks/quarter: A4 for 96 ticks (0.5 s), end at tick 192 */
+    static const u8 smf[] = {
+        'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 96,
+        'M', 'T', 'r', 'k', 0, 0, 0, 13,
+        0x00, 0x90, 69, 100, 0x60, 0x80, 69, 0, 0x60, 0xFF, 0x2F, 0x00, 0x00,
+    };
+    mos_audio_init();
+    CHECK_EQ(mre_runtime_init(&rt), MCR_OK);
+    CHECK_EQ(mre_runtime_open(&rt, zf_pack, sizeof(zf_pack), g_backing, sizeof(g_backing)), MCR_OK);
+    const u32 buf = mre_mem_alloc(&rt, sizeof(smf));
+    const u32 out = mre_mem_alloc(&rt, 4);
+    CHECK(buf != 0 && out != 0);
+    mcr_arm_write_bytes(&rt.cpu, buf, smf, sizeof(smf));
+
+    const u32 h = call_row(&rt, "vm_midi_play_by_bytes", buf, sizeof(smf), 1, 0);
+    CHECK(h >= 1);
+    CHECK(mos_audio_midi_playing((int)h));
+    CHECK(pcm_peak(4000) > 1000);                 /* 250 ms in: the note sounds */
+    call_row(&rt, "vm_midi_get_time", h, out, 0, 0);
+    CHECK_EQ(guest32(&rt, out), 250u);
+    call_row(&rt, "vm_midi_stop", h, 0, 0, 0);
+    pcm_peak(400);
+    CHECK_EQ(pcm_peak(800), 0);
+    CHECK(!mos_audio_midi_playing((int)h));
+
+    /* a bad pointer or a rejected file still returns a handle, silently */
+    CHECK_EQ(call_row(&rt, "vm_midi_play_by_bytes", 0, sizeof(smf), 1, 0), 1u);
+    CHECK_EQ(call_row(&rt, "vm_midi_play_by_bytes", buf, 4, 1, 0), 1u);
+    CHECK_EQ(pcm_peak(800), 0);
+
+    /* closing the app silences it */
+    const u32 h2 = call_row(&rt, "vm_midi_play_by_bytes", buf, sizeof(smf), 1, 0);
+    CHECK(pcm_peak(800) > 1000);
+    mre_runtime_close(&rt);
+    pcm_peak(400);
+    CHECK_EQ(pcm_peak(800), 0);
+    CHECK(!mos_audio_midi_playing((int)h2));
+}
+
 int main(void)
 {
     /* One line per group: when a check fails, the last printed group is the
@@ -1859,6 +1933,7 @@ int main(void)
         { "thumb", test_thumb },
         { "arm-programs", test_armprog },
         { "mre-services", test_mre_services },
+        { "mre-audio", test_mre_audio },
         { "profiles", test_profiles }
     };
     int i;
