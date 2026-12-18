@@ -240,63 +240,9 @@ int mcr_arm_read_cstr(const mcr_arm *cpu, u32 addr, char *out, u32 cap)
 
 /* ------------------------------------------------------------- helpers -- */
 
-static u32 ror32(u32 v, u32 n)
-{
-    n &= 31;
-    if (n == 0) {
-        return v;
-    }
-    return (v >> n) | (v << (32 - n));
-}
+#define ror32 mcr_arm_x_ror32
 
-int mcr_arm_x_cond(const mcr_arm *cpu, u32 cond)
-{
-    const int n = (cpu->cpsr & MCR_ARM_CPSR_N) != 0;
-    const int z = (cpu->cpsr & MCR_ARM_CPSR_Z) != 0;
-    const int c = (cpu->cpsr & MCR_ARM_CPSR_C) != 0;
-    const int v = (cpu->cpsr & MCR_ARM_CPSR_V) != 0;
-    switch (cond) {
-    case 0x0: return z;
-    case 0x1: return !z;
-    case 0x2: return c;
-    case 0x3: return !c;
-    case 0x4: return n;
-    case 0x5: return !n;
-    case 0x6: return v;
-    case 0x7: return !v;
-    case 0x8: return c && !z;
-    case 0x9: return !c || z;
-    case 0xA: return n == v;
-    case 0xB: return n != v;
-    case 0xC: return !z && (n == v);
-    case 0xD: return z || (n != v);
-    case 0xE: return 1;
-    default:  return 0;   /* 0xF is the unconditional space, decoded apart */
-    }
-}
-
-void mcr_arm_x_set_nz(mcr_arm *cpu, u32 result)
-{
-    cpu->cpsr &= ~(MCR_ARM_CPSR_N | MCR_ARM_CPSR_Z);
-    if (result & 0x80000000u) {
-        cpu->cpsr |= MCR_ARM_CPSR_N;
-    }
-    if (result == 0) {
-        cpu->cpsr |= MCR_ARM_CPSR_Z;
-    }
-}
-
-void mcr_arm_x_set_c(mcr_arm *cpu, int carry)
-{
-    cpu->cpsr = carry ? (cpu->cpsr | MCR_ARM_CPSR_C)
-                      : (cpu->cpsr & ~MCR_ARM_CPSR_C);
-}
-
-static void set_v(mcr_arm *cpu, int overflow)
-{
-    cpu->cpsr = overflow ? (cpu->cpsr | MCR_ARM_CPSR_V)
-                         : (cpu->cpsr & ~MCR_ARM_CPSR_V);
-}
+#define set_v mcr_arm_x_set_v
 
 static void set_q(mcr_arm *cpu)
 {
@@ -306,55 +252,6 @@ static void set_q(mcr_arm *cpu)
 static u32 reg_read(const mcr_arm *cpu, u32 idx)
 {
     return idx == 15 ? (cpu->r[15] + 8) : cpu->r[idx];
-}
-
-u32 mcr_arm_x_shift_imm(u32 value, u32 type, u32 amount, u32 *carry)
-{
-    switch (type) {
-    case 0: /* LSL */
-        if (amount == 0) {
-            return value;
-        }
-        if (amount < 32) {
-            *carry = (value >> (32 - amount)) & 1;
-            return value << amount;
-        }
-        *carry = amount == 32 ? value & 1 : 0;
-        return 0;
-    case 1: /* LSR */
-        if (amount == 0) {
-            return value;
-        }
-        if (amount < 32) {
-            *carry = (value >> (amount - 1)) & 1;
-            return value >> amount;
-        }
-        *carry = amount == 32 ? (value >> 31) & 1 : 0;
-        return 0;
-    case 2: /* ASR */
-        if (amount == 0) {
-            return value;
-        }
-        if (amount < 32) {
-            *carry = (value >> (amount - 1)) & 1;
-            return (u32)((s32)value >> amount);
-        }
-        *carry = (value >> 31) & 1;
-        return (value & 0x80000000u) ? 0xFFFFFFFFu : 0;
-    default: /* ROR; amount 0 is RRX in the immediate form */
-        if (amount == 0) {
-            const u32 in = *carry ? 0x80000000u : 0;
-            *carry = value & 1;
-            return (value >> 1) | in;
-        }
-        amount &= 31;
-        if (amount == 0) {               /* ROR by 32, 64, ...: value kept */
-            *carry = (value >> 31) & 1;
-            return value;
-        }
-        *carry = (value >> (amount - 1)) & 1;
-        return ror32(value, amount);
-    }
 }
 
 u32 mcr_arm_x_shift_reg(u32 value, u32 type, u32 amount, u32 *carry)
@@ -395,18 +292,6 @@ static u32 operand2(const mcr_arm *cpu, u32 insn, int immediate, u32 *carry)
             return mcr_arm_x_shift_imm(value, type, amount, carry);
         }
     }
-}
-
-u32 mcr_arm_x_adc(mcr_arm *cpu, u32 a, u32 b, u32 carry_in, int set_flags)
-{
-    const u64 sum = (u64)a + (u64)b + (u64)carry_in;
-    const u32 result = (u32)sum;
-    if (set_flags) {
-        const u32 overflow = (~(a ^ b) & (a ^ result)) >> 31;
-        mcr_arm_x_set_c(cpu, (sum >> 32) != 0);
-        set_v(cpu, (int)(overflow & 1u));
-    }
-    return result;
 }
 
 void mcr_arm_x_bx(mcr_arm *cpu, u32 target)
