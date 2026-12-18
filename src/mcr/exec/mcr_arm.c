@@ -24,11 +24,11 @@
 
 static void cache_clear(mcr_arm *cpu)
 {
-    cpu->rd_lo = cpu->rd_len = 0;
+    cpu->rd_lo = cpu->rd_len = cpu->rd_span = 0;
     cpu->rd_host = MOS_NULL;
-    cpu->wr_lo = cpu->wr_len = 0;
+    cpu->wr_lo = cpu->wr_len = cpu->wr_span = 0;
     cpu->wr_host = MOS_NULL;
-    cpu->code_lo = cpu->code_len = 0;
+    cpu->code_lo = cpu->code_len = cpu->code_span = 0;
     cpu->code_host = MOS_NULL;
 }
 
@@ -114,6 +114,11 @@ static int region_index(const mcr_arm *cpu, u32 addr, u32 size)
     return -1;
 }
 
+static u32 span_of(u32 size)
+{
+    return size >= 4u ? size - 3u : 0u;
+}
+
 /* Cache misses: scan the table, refill the cache with the whole region. */
 const u8 *mcr_arm_x_rd_miss(mcr_arm *cpu, u32 addr, u32 size)
 {
@@ -123,6 +128,7 @@ const u8 *mcr_arm_x_rd_miss(mcr_arm *cpu, u32 addr, u32 size)
     }
     cpu->rd_lo = cpu->regions[i].base;
     cpu->rd_len = cpu->regions[i].size;
+    cpu->rd_span = span_of(cpu->regions[i].size);
     cpu->rd_host = cpu->regions[i].bytes;
     return cpu->regions[i].bytes + (addr - cpu->regions[i].base);
 }
@@ -135,6 +141,7 @@ u8 *mcr_arm_x_wr_miss(mcr_arm *cpu, u32 addr, u32 size)
     }
     cpu->wr_lo = cpu->regions[i].base;
     cpu->wr_len = cpu->regions[i].size;
+    cpu->wr_span = span_of(cpu->regions[i].size);
     cpu->wr_host = cpu->regions[i].bytes;
     return cpu->regions[i].bytes + (addr - cpu->regions[i].base);
 }
@@ -147,6 +154,7 @@ const u8 *mcr_arm_x_fetch_miss(mcr_arm *cpu, u32 pc, u32 size)
     }
     cpu->code_lo = cpu->regions[i].base;
     cpu->code_len = cpu->regions[i].size;
+    cpu->code_span = span_of(cpu->regions[i].size);
     cpu->code_host = cpu->regions[i].bytes;
     return cpu->regions[i].bytes + (pc - cpu->regions[i].base);
 }
@@ -158,7 +166,14 @@ const u8 *mcr_arm_region_of(const mcr_arm *cpu, u32 addr, u32 size)
     if (cpu == MOS_NULL) {
         return MOS_NULL;
     }
-    return mcr_arm_x_rd((mcr_arm *)(void *)(size_t)cpu, addr, size);
+    {
+        mcr_arm *c = (mcr_arm *)(void *)(size_t)cpu;
+        const u32 off = addr - c->rd_lo;
+        if (off < c->rd_len && c->rd_len - off >= size) {
+            return c->rd_host + off;
+        }
+        return mcr_arm_x_rd_miss(c, addr, size);
+    }
 }
 
 u8 *mcr_arm_region_rw(mcr_arm *cpu, u32 addr, u32 size)
@@ -166,7 +181,13 @@ u8 *mcr_arm_region_rw(mcr_arm *cpu, u32 addr, u32 size)
     if (cpu == MOS_NULL) {
         return MOS_NULL;
     }
-    return mcr_arm_x_wr(cpu, addr, size);
+    {
+        const u32 off = addr - cpu->wr_lo;
+        if (off < cpu->wr_len && cpu->wr_len - off >= size) {
+            return cpu->wr_host + off;
+        }
+        return mcr_arm_x_wr_miss(cpu, addr, size);
+    }
 }
 
 int mcr_arm_read_bytes(const mcr_arm *cpu, u32 addr, void *dst, u32 size)

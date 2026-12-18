@@ -1109,6 +1109,32 @@ static void test_arm(void)
     CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 4), MCR_ARM_ERR_MEMORY);
     CHECK_EQ(cpu.stop_addr, 0);
 
+    /* 8b. a word that crosses the end of a region faults even when that
+     * region is the cached one and the next region starts right after it
+     * (stack ends at 0x3000 where data begins; regions never merge) */
+    arm_setup(&cpu);
+    put_insn(0, 0xE5912000u);          /* ldr r2, [r1]       (fills cache) */
+    put_insn(1, 0xE591300Cu);          /* ldr r3, [r1, #12]  last word, ok */
+    put_insn(2, 0xE591400Eu);          /* ldr r4, [r1, #14]  crosses end   */
+    put_insn(3, 0xEAFFFFFEu);
+    g_stack[sizeof(g_stack) - 4] = 0x5A;
+    cpu.r[1] = STACK_BASE + sizeof(g_stack) - 16;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 12), MCR_ARM_ERR_MEMORY);
+    CHECK_EQ(cpu.r[3], 0x5A);
+    CHECK_EQ(cpu.stop_addr, STACK_BASE + sizeof(g_stack) - 2);
+    CHECK_EQ(cpu.stop_pc, CODE_BASE + 8);
+    /* the same through a store, and a halfword fetch at a region end */
+    arm_setup(&cpu);
+    put_insn(0, 0xE5812000u);          /* str r2, [r1]       (fills cache) */
+    put_insn(1, 0xE581200Fu);          /* str r2, [r1, #15]  crosses end   */
+    put_insn(2, 0xEAFFFFFEu);
+    cpu.r[1] = STACK_BASE + sizeof(g_stack) - 16;
+    cpu.r[15] = CODE_BASE;
+    CHECK_EQ(mcr_arm_run(&cpu, 16, CODE_BASE + 8), MCR_ARM_ERR_MEMORY);
+    CHECK_EQ(cpu.stop_addr, STACK_BASE + sizeof(g_stack) - 1);
+    CHECK_EQ(g_data[0], 0);            /* nothing written past the region */
+
     /* 9. instruction MCR does not implement stops with the opcode */
     arm_setup(&cpu);
     put_insn(0, 0xEE000000u);          /* mcr p0, 0, r0, c0, c0, 0    */

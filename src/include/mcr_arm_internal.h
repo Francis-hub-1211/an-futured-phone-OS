@@ -25,7 +25,7 @@ const u8 *mcr_arm_x_fetch_miss(mcr_arm *cpu, u32 pc, u32 size);
 static inline const u8 *mcr_arm_x_rd(mcr_arm *cpu, u32 addr, u32 size)
 {
     const u32 off = addr - cpu->rd_lo;
-    if (off < cpu->rd_len && cpu->rd_len - off >= size) {
+    if (off < cpu->rd_span) {   /* size is 1..4 here */
         return cpu->rd_host + off;
     }
     return mcr_arm_x_rd_miss(cpu, addr, size);
@@ -34,7 +34,7 @@ static inline const u8 *mcr_arm_x_rd(mcr_arm *cpu, u32 addr, u32 size)
 static inline u8 *mcr_arm_x_wr(mcr_arm *cpu, u32 addr, u32 size)
 {
     const u32 off = addr - cpu->wr_lo;
-    if (off < cpu->wr_len && cpu->wr_len - off >= size) {
+    if (off < cpu->wr_span) {   /* size is 1..4 here */
         return cpu->wr_host + off;
     }
     return mcr_arm_x_wr_miss(cpu, addr, size);
@@ -44,7 +44,7 @@ static inline u8 *mcr_arm_x_wr(mcr_arm *cpu, u32 addr, u32 size)
 static inline const u8 *mcr_arm_x_fetch(mcr_arm *cpu, u32 pc, u32 size)
 {
     const u32 off = pc - cpu->code_lo;
-    if (off < cpu->code_len && cpu->code_len - off >= size) {
+    if (off < cpu->code_span) {   /* size is 1..4 here */
         return cpu->code_host + off;
     }
     return mcr_arm_x_fetch_miss(cpu, pc, size);

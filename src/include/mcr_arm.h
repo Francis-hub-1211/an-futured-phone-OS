@@ -87,12 +87,14 @@ struct mcr_arm {
      * write (writable regions only) and of the last instruction fetch, each as
      * start address, length and host bytes. A length of 0 is an empty cache.
      * Regions never overlap, so a hit gives exactly what the table scan would.
-     * Reset by mcr_arm_reset and mcr_arm_map. */
-    u32 rd_lo, rd_len;
+     * Reset by mcr_arm_reset and mcr_arm_map. *_span is length - 3 (0 when
+     * the region is shorter than 4 bytes): an offset below it fits any access
+     * of 1 to 4 bytes, so the interpreter's hit test is one compare. */
+    u32 rd_lo, rd_len, rd_span;
     const u8 *rd_host;
-    u32 wr_lo, wr_len;
+    u32 wr_lo, wr_len, wr_span;
     u8 *wr_host;
-    u32 code_lo, code_len;
+    u32 code_lo, code_len, code_span;
     const u8 *code_host;
 };
 
