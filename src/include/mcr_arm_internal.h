@@ -214,5 +214,6 @@ void mcr_arm_x_bx(mcr_arm *cpu, u32 target);
 /* Executes one Thumb instruction at pc (a BL/BLX pair counts as one). Returns
  * MCR_ARM_OK to keep going, or the stop status. Sets r15 for the next step. */
 mcr_arm_status mcr_thumb_step(mcr_arm *cpu, u32 pc);
+mcr_arm_status mcr_thumb_run(mcr_arm *cpu, u32 max_insns, u32 idle);
 
 #endif /* MCR_ARM_INTERNAL_H */

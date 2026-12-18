@@ -95,7 +95,9 @@ static void alu_op(mcr_arm *cpu, u32 op, u32 rd, u32 rm)
     }
 }
 
-mcr_arm_status mcr_thumb_step(mcr_arm *cpu, u32 pc)
+/* One Thumb instruction. Always inlined so that mcr_thumb_run keeps the
+ * register state in one stack frame across a run of Thumb code. */
+static inline __attribute__((always_inline)) mcr_arm_status thumb_exec(mcr_arm *cpu, u32 pc)
 {
     const u8 *code = mcr_arm_x_fetch(cpu, pc, 2);
     u32 h;
@@ -533,5 +535,29 @@ mcr_arm_status mcr_thumb_step(mcr_arm *cpu, u32 pc)
     }
 
     cpu->r[15] = npc;
+    return MCR_ARM_OK;
+}
+
+mcr_arm_status mcr_thumb_step(mcr_arm *cpu, u32 pc)
+{
+    return thumb_exec(cpu, pc);
+}
+
+/* Runs Thumb instructions until the T bit clears, pc reaches idle or 0, the
+ * instruction count reaches max_insns, or an instruction fails. The caller
+ * (mcr_arm_run) handles each of those stop cases; this loop only returns. */
+mcr_arm_status mcr_thumb_run(mcr_arm *cpu, u32 max_insns, u32 idle)
+{
+    while (cpu->insns < max_insns) {
+        const u32 pc = cpu->r[15];
+        mcr_arm_status st;
+        if (pc == idle || pc == 0u || (cpu->cpsr & MCR_ARM_CPSR_T) == 0) {
+            break;
+        }
+        st = thumb_exec(cpu, pc);
+        if (st != MCR_ARM_OK) {
+            return st;
+        }
+    }
     return MCR_ARM_OK;
 }

@@ -810,7 +810,7 @@ static mcr_arm_status do_svc(mcr_arm *cpu, u32 imm, u32 next_pc)
 }
 
 /* One A32 instruction. Returns MCR_ARM_OK or the stop status. */
-static mcr_arm_status arm_step(mcr_arm *cpu, u32 pc)
+static inline __attribute__((always_inline)) mcr_arm_status arm_step(mcr_arm *cpu, u32 pc)
 {
     const u8 *code = mcr_arm_x_fetch(cpu, pc, 4);
     u32 insn;
@@ -968,6 +968,24 @@ static mcr_arm_status arm_step(mcr_arm *cpu, u32 pc)
     return MCR_ARM_OK;
 }
 
+/* ARM-state counterpart of mcr_thumb_run: one stack frame for a run of ARM
+ * instructions; returns OK at a mode switch, idle, pc 0 or the limit. */
+static mcr_arm_status arm_run(mcr_arm *cpu, u32 max_insns, u32 idle)
+{
+    while (cpu->insns < max_insns) {
+        const u32 pc = cpu->r[15];
+        mcr_arm_status st;
+        if (pc == idle || pc == 0u || (cpu->cpsr & MCR_ARM_CPSR_T) != 0) {
+            break;
+        }
+        st = arm_step(cpu, pc);
+        if (st != MCR_ARM_OK) {
+            return st;
+        }
+    }
+    return MCR_ARM_OK;
+}
+
 mcr_arm_status mcr_arm_run(mcr_arm *cpu, u32 max_insns, u32 idle)
 {
     if (cpu == MOS_NULL) {
@@ -993,9 +1011,9 @@ mcr_arm_status mcr_arm_run(mcr_arm *cpu, u32 max_insns, u32 idle)
             return cpu->status;
         }
         if (cpu->cpsr & MCR_ARM_CPSR_T) {
-            st = mcr_thumb_step(cpu, pc);
+            st = mcr_thumb_run(cpu, max_insns, idle);
         } else {
-            st = arm_step(cpu, pc);
+            st = arm_run(cpu, max_insns, idle);
         }
         if (st != MCR_ARM_OK) {
             cpu->status = st;
