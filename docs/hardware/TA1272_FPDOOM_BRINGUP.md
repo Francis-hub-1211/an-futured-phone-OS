@@ -229,11 +229,12 @@ chứ không qua LDO của PMIC. Nếu báo thức reo mà máy không rung, đ�
 
 Cách OS dùng:
 - Đọc RTC mỗi giây (đọc lại giây, thử tối đa 3 lần để có giá trị khớp), đưa vào
-  shell; trang Chẩn đoán có dòng "RTC" và "Rung".
+  shell; trang Chẩn đoán có dòng "Đồng hồ RTC" và "Rung".
 - Đặt giờ: Đồng hồ → phím mềm "Đặt giờ" (chỉ hiện khi nền tảng có `time_set`).
   Gõ số theo thứ tự năm, tháng, ngày, giờ, phút.
 - Báo thức: Đồng hồ → "Báo thức". Gõ giờ và phút, OK để lưu và bật. Khi reo:
-  OK/5 để tắt, phím mềm phải để báo lại sau 5 phút. Không ai bấm thì tự dừng
+  OK, phím mềm trái, Back hoặc phím nguồn để tắt; phím mềm phải để báo lại sau
+  5 phút. Không ai bấm thì tự dừng
   sau 60 giây. Rung theo nhịp 700 ms bật / 500 ms tắt.
 - Lớp ARM tự tắt mô-tơ nếu nó bật liên tục quá 5 giây, phòng khi code phía trên
   quên tắt.
@@ -244,10 +245,11 @@ Cách OS dùng:
 
 | Thấy | Nghĩa |
 |---|---|
-| Chẩn đoán "RTC" hiện giờ và giây tăng dần | Đọc RTC qua ADI đúng |
-| "RTC: không có giờ (mất nguồn)" | Đọc được, nhưng RTC chưa có giờ; đặt trong Đồng hồ |
-| "RTC: lỗi đọc" | Địa chỉ hoặc cách đọc chưa đúng cho máy này |
-| Báo thức reo nhưng không rung | Mô-tơ có thể nối qua GPIO, không qua `0xe00` |
+| "Đồng hồ RTC: 2026-…" và giây tăng dần | Đọc RTC qua ADI đúng |
+| "Đồng hồ RTC: mất giờ, hãy đặt giờ trong Đồng hồ" | Đọc được, nhưng RTC chưa có giờ |
+| "Đồng hồ RTC: đọc lỗi" | Địa chỉ hoặc cách đọc chưa đúng cho máy này |
+| "Rung: PMIC từ chối" | Ghi `0xe00` không thành công |
+| "Rung: đang rung" nhưng máy không rung | Mô-tơ có thể nối qua GPIO, không qua `0xe00` |
 
 ## 9. Rắn săn mồi
 
