@@ -293,6 +293,10 @@ int mos_shell_open_vxp(mos_shell *sh, const char *file);
  * newest log lines), Back returns. Without a source the screen says so. */
 typedef int (*mos_diag_fn)(int line, char *out, int cap);
 void mos_shell_set_diag(mos_diag_fn fn);
+/* Keys on the Diagnostics screen go to the platform first (digits, for
+ * actions such as re-reading the card); it returns 1 when it used the key. */
+typedef int (*mos_diag_key_fn)(int key);
+void mos_shell_set_diag_key(mos_diag_key_fn fn);
 #define MOS_SHELL_DIAG_LINE 96
 
 /* Clock app (Đồng hồ): the left soft key opens the alarm editor, OK the time

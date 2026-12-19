@@ -384,6 +384,101 @@ const mos_usblog_port *t117_usb_log_port(void)
     return &k_usb_port;
 }
 
+/* -------------------------------------------------------------- idle -- */
+
+/* See mos_t117.h. Nothing here comes from the phone's firmware: the CBAR
+ * register, the GIC-400 register map (GICD_CTLR 0x000, ISENABLER0 0x100,
+ * ISPENDR0 0x200, IPRIORITYR 0x400, IIDR 0x008; GICC_CTLR 0x000, PMR 0x004,
+ * IIDR 0x0fc) and the timer PPIs are the ARM architecture's and the
+ * Cortex-A7's. Evidence for the TA-1272: CODE IMPLEMENTED; the firmware's
+ * own strings name a gic_phy.c driver, so a GIC is there. */
+static u32 g_gicd, g_gicc, g_cnt_per_ms, g_idle_ready;
+
+static u64 cntpct(void)
+{
+    u32 lo, hi;
+    __asm__ volatile("isb\n\tmrrc p15, 0, %0, %1, c14" : "=r"(lo), "=r"(hi));
+    return (u64)hi << 32 | lo;
+}
+
+static void cntp_set(u32 ticks, u32 ctl)
+{
+    __asm__ volatile("mcr p15, 0, %0, c14, c2, 0" ::"r"(ticks));  /* CNTP_TVAL */
+    __asm__ volatile("mcr p15, 0, %0, c14, c2, 1\n\tisb" ::"r"(ctl)); /* CNTP_CTL */
+}
+
+int t117_idle_init(void)
+{
+    g_idle_ready = 0;
+    u32 cbar;
+    __asm__ volatile("mrc p15, 4, %0, c15, c0, 0" : "=r"(cbar));
+    const u32 periph = cbar & 0xffff8000u;
+    if (periph == 0) {
+        return -1;
+    }
+    g_gicd = periph + 0x1000u;
+    g_gicc = periph + 0x2000u;
+    if ((MEM4(g_gicd + 0x008u) & 0xfffu) != 0x43bu || (MEM4(g_gicc + 0x0fcu) & 0xfffu) != 0x43bu) {
+        return -2;                          /* implementer is not ARM */
+    }
+    /* timer rate, measured against the 1 ms system timer */
+    const u32 t0 = t117_millis();
+    while (t117_millis() == t0) {
+    }
+    const u64 c0 = cntpct();
+    const u32 t1 = t117_millis();
+    while (t117_millis() - t1 < 20u) {
+    }
+    const u64 ticks = cntpct() - c0;
+    g_cnt_per_ms = (u32)(ticks / 20u);
+    if (g_cnt_per_ms == 0) {
+        return -3;
+    }
+    /* the two physical-timer PPIs: priority 0xa0, enabled; distributor and
+     * CPU interface on (both groups: whichever this core runs in) */
+    for (u32 id = 29; id <= 30; id++) {
+        MEM1(g_gicd + 0x400u + id) = 0xa0u;
+    }
+    MEM4(g_gicd + 0x100u) = 1u << 29 | 1u << 30;
+    MEM4(g_gicd + 0x000u) |= 3u;
+    MEM4(g_gicc + 0x004u) = 0xf0u;
+    MEM4(g_gicc + 0x000u) |= 3u;
+    /* proof before any WFI: fire the timer and see it pending at the GIC */
+    cntp_set(g_cnt_per_ms, 1u);
+    const u32 t2 = t117_millis();
+    int seen = 0;
+    while (t117_millis() - t2 < 5u && !seen) {
+        seen = (MEM4(g_gicd + 0x200u) & (1u << 29 | 1u << 30)) != 0;
+    }
+    cntp_set(0, 2u);                        /* off, masked */
+    if (!seen) {
+        return -4;
+    }
+    g_idle_ready = 1;
+    return 0;
+}
+
+void t117_idle(u32 ms)
+{
+    if (!g_idle_ready || ms == 0) {
+        return;
+    }
+    cntp_set(ms * g_cnt_per_ms, 1u);
+    __asm__ volatile("dsb\n\twfi" ::: "memory");
+    cntp_set(0, 2u);                        /* the level drops: no longer pending */
+}
+
+u32 t117_idle_info(u32 *periphbase, u32 *timer_khz)
+{
+    if (periphbase != MOS_NULL) {
+        *periphbase = g_gicd ? g_gicd - 0x1000u : 0u;
+    }
+    if (timer_khz != MOS_NULL) {
+        *timer_khz = g_cnt_per_ms;
+    }
+    return g_idle_ready;
+}
+
 /* ------------------------------------------------------------- microSD -- */
 
 /* After fpdoom ums9117/sdio.c (public domain): SDIO0 at 0x20300000, its

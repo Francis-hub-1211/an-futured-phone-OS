@@ -67,6 +67,13 @@ static u32 g_mre_t0, g_mre_shown;
 static u32 g_back_since;
 static int g_back_held;
 
+/* Power saving (Diagnostics, key 1): 99 off/not tried, 0 on, < 0 refused at
+ * that step of t117_idle_init. Never on by itself: a WFI that is never woken
+ * would stop the phone until it is restarted. */
+static int g_idle_rc = 99;
+static int g_idle_on;
+static u32 g_idle_sleeps;
+
 static u32 g_ticks;
 static mos_shell g_ui;
 static int g_need_redraw = 1;
@@ -302,7 +309,7 @@ static const char *batt_state_text(void)
 }
 
 /* Status first, then the log ring (oldest to newest). */
-#define DIAG_STATUS_LINES 14
+#define DIAG_STATUS_LINES 16
 
 static int diag_line(int i, char *out, int cap)
 {
@@ -373,6 +380,26 @@ static int diag_line(int i, char *out, int cap)
         case 9:
             mos_snprintf(out, (size_t)cap, "Log: %u byte (giữ %u byte cuối)", (unsigned)g_log_len,
                          (unsigned)sizeof(g_log_ring));
+            return 1;
+        case 13: {
+            static const char *const k_why[] = {"", "không có CBAR", "không thấy GIC của ARM",
+                                                "Generic Timer không chạy",
+                                                "ngắt timer không tới GIC"};
+            u32 base, khz;
+            t117_idle_info(&base, &khz);
+            if (g_idle_on) {
+                mos_snprintf(out, (size_t)cap, "Tiết kiệm pin: bật · GIC 0x%08x · %u kHz · %u lần ngủ",
+                             (unsigned)base, (unsigned)khz, (unsigned)g_idle_sleeps);
+            } else if (g_idle_rc < 0 && g_idle_rc >= -4) {
+                mos_snprintf(out, (size_t)cap, "Tiết kiệm pin: không bật được (%s)", k_why[-g_idle_rc]);
+            } else {
+                mos_strlcpy(out, "Tiết kiệm pin: tắt", (size_t)cap);
+            }
+            return 1;
+        }
+        case 14:
+            mos_strlcpy(out, "Phím 1: bật/tắt tiết kiệm pin (thử) · Phím 2: đọc lại thẻ nhớ",
+                        (size_t)cap);
             return 1;
         case 12:
             if (g_card_rc == 0) {
@@ -465,6 +492,30 @@ static void play_selected(const mos_image *img)
         }
     }
     g_need_redraw = 1;
+}
+
+/* Keys on the Diagnostics screen (mos_shell_set_diag_key). */
+static void card_mount(void);
+
+static int diag_key_fn(int key)
+{
+    if (key == MOS_KEY_1) {
+        if (g_idle_on) {
+            g_idle_on = 0;
+            mos_log("idle: off\n");
+        } else {
+            g_idle_rc = t117_idle_init();
+            g_idle_on = g_idle_rc == 0;
+            mos_log("idle: %s (%d)\n", g_idle_on ? "on" : "refused", g_idle_rc);
+        }
+        return 1;
+    }
+    if (key == MOS_KEY_2) {
+        card_mount();
+        mos_shell_sd_changed(&g_ui);
+        return 1;
+    }
+    return 0;
 }
 
 /* ---------------------------------------------------------- memory card -- */
@@ -708,6 +759,7 @@ int kmain(void)
     mos_log("power key: %s\n", pwr_rc == 0 ? "ok" : "no PMIC answer");
     mos_shell_init(&g_ui);
     mos_shell_set_diag(diag_line);
+    mos_shell_set_diag_key(diag_key_fn);
     mos_pwrkey_init(&g_pwr);
     if (have_image) {
         mos_shell_set_games(&g_ui, &img);
@@ -757,6 +809,13 @@ int kmain(void)
             } else if (action == MOS_UI_EXIT) {
                 mos_log("exit requested (nothing to return to yet)\n");
             }
+        } else if (g_idle_on && !g_need_redraw && g_ui.anim_phase == 0 &&
+                   !mos_shell_needs_frames(&g_ui) && !g_loading && g_ui.screen != MOS_SCREEN_SNAKE &&
+                   !g_ui.ringing && !(g_ui.torch_on && g_ui.torch_sos) &&
+                   !(g_ui.screen == MOS_SCREEN_STOPWATCH && g_ui.stopwatch.running)) {
+            /* nothing to draw and no key: sleep until the next 10 ms poll */
+            t117_idle(10);
+            g_idle_sleeps++;
         }
         g_ticks++;
     }

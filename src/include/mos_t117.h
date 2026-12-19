@@ -38,6 +38,21 @@ const struct mos_blockdev *t117_sd_dev(void);
 const char *t117_sd_state(void);
 u32 t117_sd_errors(void);
 
+/* CPU idle between passes of the main loop (power saving), opt-in from
+ * Diagnostics. Uses only architecture-defined parts of the Cortex-A7: the
+ * GIC found through CP15 CBAR (distributor at +0x1000, CPU interface at
+ * +0x2000, Cortex-A7 MPCore TRM) and the Generic Timer's own interrupts
+ * (PPI 29 secure / 30 non-secure physical timer). Interrupts stay masked in
+ * the CPU: no handler is needed, the pending timer only wakes WFI.
+ * t117_idle_init checks every step and returns 0 when idle can be used, or a
+ * negative step: -1 no CBAR, -2 no ARM GIC there, -3 Generic Timer not
+ * running, -4 the timer interrupt never reached the GIC as pending.
+ * t117_idle sleeps until the timer fires after ms (or sooner on any other
+ * enabled interrupt). */
+int t117_idle_init(void);
+void t117_idle(u32 ms);
+u32 t117_idle_info(u32 *periphbase, u32 *timer_khz);
+
 /* System timer, 1 ms per step. */
 u32 t117_millis(void);
 void t117_wait_ms(u32 ms);

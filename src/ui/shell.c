@@ -2396,10 +2396,16 @@ static void draw_torch(const mos_shell *sh, const mos_fb *fb)
 /* ------------------------------------------------------------ diagnostics -- */
 
 static mos_diag_fn g_diag_fn;
+static mos_diag_key_fn g_diag_key_fn;
 
 void mos_shell_set_diag(mos_diag_fn fn)
 {
     g_diag_fn = fn;
+}
+
+void mos_shell_set_diag_key(mos_diag_key_fn fn)
+{
+    g_diag_key_fn = fn;
 }
 
 #define DIAG_TOP (MOS_UI_HEADER_H + 2)
@@ -3154,7 +3160,9 @@ static int shell_handle_key(mos_shell *sh, int key)
     }
     switch (sh->screen) {
     case MOS_SCREEN_DIAG:
-        diag_key(sh, key);
+        if (g_diag_key_fn == MOS_NULL || !g_diag_key_fn(key)) {
+            diag_key(sh, key);
+        }
         return MOS_UI_NONE;
     case MOS_SCREEN_TORCH:
         torch_key(sh, key);

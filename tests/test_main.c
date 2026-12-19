@@ -2612,6 +2612,45 @@ unsigned long long mos_udivmod64(unsigned long long n, unsigned long long d,
                                  unsigned long long *rem);
 long long mos_divmod64(long long n, long long d, long long *rem);
 
+static int g_diag_keys_seen;
+static int diag_lines_many(int line, char *out, int cap)
+{
+    if (line >= 60) {
+        return 0;
+    }
+    mos_snprintf(out, (size_t)cap, "line %d", line);
+    return 1;
+}
+static int diag_key_take_1(int key)
+{
+    g_diag_keys_seen++;
+    return key == MOS_KEY_1;
+}
+
+static void test_diag_key_hook(void)
+{
+    mos_fb fb;
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+    static mos_shell sh;
+    mos_shell_init(&sh);
+    mos_shell_set_diag(diag_lines_many);
+    mos_shell_set_diag_key(diag_key_take_1);
+    mos_shell_handle(&sh, MOS_KEY_POWER_LONG);
+    CHECK_EQ(sh.screen, MOS_SCREEN_DIAG);
+    mos_shell_draw(&sh, &fb);
+    g_diag_keys_seen = 0;
+    mos_shell_handle(&sh, MOS_KEY_1);                 /* taken by the platform */
+    CHECK_EQ(g_diag_keys_seen, 1);
+    CHECK_EQ(sh.diag_top, 0);
+    mos_shell_handle(&sh, MOS_KEY_DOWN);              /* not taken: scrolls */
+    CHECK_EQ(g_diag_keys_seen, 2);
+    CHECK_EQ(sh.diag_top, 1);
+    mos_shell_handle(&sh, MOS_KEY_BACK);
+    CHECK(sh.screen != MOS_SCREEN_DIAG);
+    mos_shell_set_diag_key(MOS_NULL);
+    mos_shell_set_diag(MOS_NULL);
+}
+
 static void test_divmod64(void)
 {
     unsigned long long x = 0x9e3779b97f4a7c15ull;
@@ -4860,6 +4899,7 @@ int main(void)
     test_snake();
     test_usblog();
     test_divmod64();
+    test_diag_key_hook();
     test_cover_table();
     test_file_manager();
     test_file_options();
