@@ -45,7 +45,7 @@
 #define T117_SPI_MODE 1u            /* fpdoom "--spi_mode 1" for GC9305 phones */
 #define T117_SPI_SRC_HZ 192000000u  /* SPI clock source set by 0x21500054 = 3 */
 #define T117_PANEL_SPI_HZ 48000000u /* fpdoom lcd_config.h, GC9305 entry */
-#define T117_BL_CURRENT 0x16u       /* per channel, INFERRED from TA-1276 */
+#define T117_BL_CURRENT 0x16u       /* per channel: fpdoom TA-1278/TA-1276, same pinmap as this phone */
 #define T117_LCDC_W 240u            /* GC9305 panel, MADCTL 0x48 (no row/column swap) */
 #define T117_LCDC_H 320u
 

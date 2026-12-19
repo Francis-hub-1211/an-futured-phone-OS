@@ -30,13 +30,26 @@ Chỉ ghi DEVICE VERIFIED khi đã nạp vào máy thật và thấy màn hình 
 | Màn hình là GC9305, ID `0x009305` | fphelper_t117 trên KernelImg trong PAC của máy: `LCD, id = 0x009305` (bảng LCD duy nhất) | CONFIRMED (firmware) |
 | Màn hình nối qua SPI1 | fphelper_t117: `LCD pins = 0x0 ... guess: SPI1 display`. Đây cũng là phép thử fpdoom làm lúc chạy | STRONGLY_SUPPORTED |
 | Bảng khởi tạo GC9305, SPI 48 MHz, spi_mode 1, MADCTL `0x48` | fpdoom `lcd_config.h`, mục "Nokia 225 4G (TA-1276)". Máy anh em cùng chip UMS9117, cùng màn hình | STRONGLY_SUPPORTED |
-| Dòng đèn nền `0x16` cho cả 4 kênh | fpdoom, Nokia 225 4G: `--bl_extra rgbw=0x16` | INFERRED |
+| Dòng đèn nền `0x16` cho cả 4 kênh | fpdoom README: Nokia 215 4G (TA-1278) và Nokia 225 4G dùng `--bl_extra rgbw=0x16`. Máy TA-1278 có cùng bảng chân với máy này (dòng dưới) | STRONGLY_SUPPORTED |
+| Bo mạch đi dây giống TA-1278 (Nokia 215 4G) và TA-1276 (Nokia 225 4G) | `pinmap.bin` và `keymap.bin` trích từ máy này trùng từng byte với `maps/nokia_ta1278/` và `maps/nokia_ta1276/` của FP-Toys/FP_Win95 (commit `0c9e60c`). SHA-256 bắt đầu bằng `51c7b81fb19772ae` (pinmap) và `58a59b9f231039f9` (keymap). Chỉ so sánh, không đưa file vào repo | CONFIRMED (so từng byte) |
 | Bàn phím 4×5 | fphelper_t117 trích `keymap.bin` khớp từng ô với `ta1272_hw_extracted.h` (repo tự phân tích trước đó) | CONFIRMED (2 nguồn) |
 | Địa chỉ thanh ghi của chip (SPI1 `0x70b00000`, LCM `0x20a00000`, keypad `0x40250000`, ADI `0x40600000`, timer `0x4023000c`) | fpdoom, đã chạy trên nhiều máy UMS9117 | STRONGLY_SUPPORTED cho chip |
 
 Driver chỉ gửi bảng GC9305 khi màn hình trả đúng ID `0x009305`
 (`mos_lcd_init_seq`, tham số `want_id`). Màn hình khác sẽ bị từ chối, không bị
 ghi lệnh lạ.
+
+### Nokia 215 4G bản 2024 khác máy này
+
+Theo FP-Toys/FP_Win95 (`src/README_port.md`), Nokia 215 4G bản 2024:
+- Màn hình có ID `0x8181b3`, được chạy như ST7789P3 (`--lcd 0x8888b6`).
+- Dùng pinmap/keymap của TA-1618.
+- Đèn nền `rgbw=0x14`.
+- Phím khởi động là `*`.
+
+Máy TA-1272 này có màn hình `0x009305` (GC9305), nên là bản cũ, đúng với
+những gì bản nạp đang làm. Nếu nạp bản nạp này vào máy bản 2024, driver sẽ
+đọc ra ID khác và không gửi bảng khởi tạo (màn hình tối), chứ không gửi nhầm.
 
 ## 3. Cách nạp vào máy (chỉ nạp vào RAM, không ghi flash)
 
