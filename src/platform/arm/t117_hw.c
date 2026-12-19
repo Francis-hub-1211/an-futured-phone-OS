@@ -56,6 +56,107 @@ static void busy_delay(u32 n)
     } while (--n);
 }
 
+/* ----------------------------------------------------------- MMU, caches -- */
+
+/* After fpdoom ums9117/entry.c (INIT_MMU, on by default there) and asmcode.s:
+ * a flat 1:1 map of 1 MB sections, RAM write-back cacheable, everything else
+ * strongly ordered so register writes reach the hardware in order. fpdoom
+ * runs this way on the UMS9117 Nokia phones it supports, loaded through the
+ * same download mode as this payload. Differences, chosen to be safer:
+ *   - only the payload's own 32 MB window (0x80000000..0x81ffffff, see
+ *     link.ld) is cached; the rest of RAM stays uncached, so nothing assumes
+ *     a RAM size;
+ *   - nothing is "no access": with no abort handler installed, a stray access
+ *     must not fault. Non-RAM sections are execute-never so the core never
+ *     prefetches instructions from registers.
+ * The only bus master that reads RAM the CPU writes is the LCD controller's
+ * DMA; t117_lcd_refresh cleans the frame to RAM first (DCCMVAC, as fpdoom's
+ * clean_dcache_range). Evidence for the TA-1272: CODE IMPLEMENTED. */
+#ifdef MOS_DCACHE
+static u32 g_ttb[4096] __attribute__((aligned(16384)));
+#endif
+static int g_dcache;
+
+int t117_dcache_on(void)
+{
+    return g_dcache;
+}
+
+#ifdef MOS_DCACHE
+/* Invalidate (not clean) every data/unified cache level by set/way: lines the
+ * loader left may be stale, since this payload wrote RAM with the cache off.
+ * Cleaning them could write old data over the zeroed .bss. */
+static void dcache_invalidate_all(void)
+{
+    u32 clidr;
+    __asm__ volatile("mrc p15, 1, %0, c0, c0, 1" : "=r"(clidr));
+    const u32 loc = (clidr >> 24) & 7u;
+    for (u32 level = 0; level < loc; level++) {
+        if (((clidr >> (level * 3u)) & 7u) < 2u) {
+            continue;                       /* no data cache at this level */
+        }
+        __asm__ volatile("mcr p15, 2, %0, c0, c0, 0\n\tisb" ::"r"(level << 1)); /* CSSELR */
+        u32 ccsidr;
+        __asm__ volatile("mrc p15, 1, %0, c0, c0, 0" : "=r"(ccsidr));
+        const u32 line_shift = (ccsidr & 7u) + 4u;
+        const u32 ways = (ccsidr >> 3) & 0x3ffu;        /* ways - 1 */
+        const u32 sets = (ccsidr >> 13) & 0x7fffu;      /* sets - 1 */
+        const u32 way_shift = ways != 0 ? (u32)__builtin_clz(ways) : 0u;
+        for (u32 w = 0; w <= ways; w++) {
+            for (u32 s = 0; s <= sets; s++) {
+                const u32 v = (level << 1) | (ways != 0 ? w << way_shift : 0u) | s << line_shift;
+                __asm__ volatile("mcr p15, 0, %0, c7, c6, 2" ::"r"(v)); /* DCISW */
+            }
+        }
+    }
+    __asm__ volatile("mcr p15, 2, %0, c0, c0, 0\n\tdsb\n\tisb" ::"r"(0u));
+}
+
+/* Clean [start, end) to the point of coherency, for a DMA read. */
+static void dcache_clean_range(const void *start, const void *end)
+{
+    u32 ctr;
+    __asm__ volatile("mrc p15, 0, %0, c0, c0, 1" : "=r"(ctr));
+    const u32 line = 4u << ((ctr >> 16) & 15u);
+    for (u32 a = (u32)(uintptr_t)start & ~(line - 1u); a < (u32)(uintptr_t)end; a += line) {
+        __asm__ volatile("mcr p15, 0, %0, c7, c10, 1" ::"r"(a)); /* DCCMVAC */
+    }
+    __asm__ volatile("dsb" ::: "memory");
+}
+#endif
+
+int t117_cache_init(void)
+{
+#ifdef MOS_DCACHE
+    for (u32 i = 0; i < 4096u; i++) {
+        /* section, AP = 3 (read/write), TEX/C/B = 0 (strongly ordered), XN */
+        g_ttb[i] = i << 20 | 3u << 10 | 1u << 4 | 2u;
+    }
+    for (u32 i = 0x800u; i < 0x820u; i++) {
+        g_ttb[i] = i << 20 | 3u << 10 | 3u << 2 | 2u;   /* C, B: write-back */
+    }
+    /* ACTLR as fpdoom sets it: SMP on (the A7 caches need it), prefetch. */
+    __asm__ volatile("mcr p15, 0, %0, c1, c0, 1" ::"r"(0x6040u));
+    dcache_invalidate_all();
+    __asm__ volatile("mcr p15, 0, %0, c8, c7, 0\n\t"  /* TLBIALL */
+                     "mcr p15, 0, %0, c7, c5, 0\n\t"  /* ICIALLU */
+                     "mcr p15, 0, %0, c7, c5, 6\n\t"  /* BPIALL */
+                     "dsb\n\tisb" ::"r"(0u) : "memory");
+    /* TTBR0 with fpdoom's walk attributes; TTBCR.N = 0; domain 0 manager. */
+    __asm__ volatile("mcr p15, 0, %0, c2, c0, 0" ::"r"((u32)(uintptr_t)g_ttb | 0x49u));
+    __asm__ volatile("mcr p15, 0, %0, c2, c0, 2" ::"r"(0u));
+    __asm__ volatile("mcr p15, 0, %0, c3, c0, 0" ::"r"(0x57u));
+    __asm__ volatile("dsb\n\tisb" ::: "memory");
+    u32 sctlr;
+    __asm__ volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(sctlr));
+    sctlr |= 1u | 4u | 0x1000u;             /* M, C, I */
+    sctlr &= ~(2u | 1u << 28);              /* no alignment trap, TRE off */
+    __asm__ volatile("mcr p15, 0, %0, c1, c0, 0\n\tisb" ::"r"(sctlr) : "memory");
+    g_dcache = 1;
+#endif
+    return g_dcache;
+}
+
 /* ----------------------------------------------------------------- timer -- */
 
 /* fpdoom syscomm.c: "system timer, 1ms step". */
@@ -702,9 +803,8 @@ int t117_lcdc_init(void)
  * next call (or any byte-path command) waits for it to finish first. The
  * frame must be 4-byte aligned. The CPU keeps drawing while the DMA reads,
  * so a frame drawn meanwhile can tear; two frame buffers would cure that.
- * This relies on the D-cache being off (start_arm.S): once it is turned on,
- * the frame must be cleaned to RAM before the start, as fpdoom's
- * clean_dcache_range does. */
+ * With the data cache on (MOS_DCACHE) the frame is cleaned to RAM before
+ * the start, as fpdoom's clean_dcache_range does. */
 int t117_lcd_refresh(const mos_fb *fb)
 {
     if (!g_lcdc_on || fb == MOS_NULL || fb->width != T117_LCDC_W || fb->height != T117_LCDC_H ||
@@ -716,6 +816,11 @@ int t117_lcd_refresh(const mos_fb *fb)
         g_lcdc_on = 0;
         return -1;
     }
+#ifdef MOS_DCACHE
+    if (g_dcache) {
+        dcache_clean_range(fb->pixels, fb->pixels + (u32)fb->width * (u32)fb->height);
+    }
+#endif
     LCDC->img.y_base_addr = (u32)(uintptr_t)fb->pixels >> 2;
     LCDC->img.ctrl |= 1u;
     if (lcdc_start() != 0) {

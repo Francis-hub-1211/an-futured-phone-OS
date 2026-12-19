@@ -273,7 +273,7 @@ static const char *batt_state_text(void)
 }
 
 /* Status first, then the log ring (oldest to newest). */
-#define DIAG_STATUS_LINES 11
+#define DIAG_STATUS_LINES 12
 
 static int diag_line(int i, char *out, int cap)
 {
@@ -345,6 +345,12 @@ static int diag_line(int i, char *out, int cap)
             mos_snprintf(out, (size_t)cap, "Log: %u byte (giữ %u byte cuối)", (unsigned)g_log_len,
                          (unsigned)sizeof(g_log_ring));
             return 1;
+        case 10:
+            mos_strlcpy(out,
+                        t117_dcache_on() ? "Bộ đệm dữ liệu (D-cache): bật, MMU bật"
+                                         : "Bộ đệm dữ liệu (D-cache): tắt trong bản build này",
+                        (size_t)cap);
+            return 1;
         default:
             mos_strlcpy(out, "-- Log, mới nhất ở cuối --", (size_t)cap);
             return 1;
@@ -415,9 +421,12 @@ int kmain(void)
 {
     /* Declaration lives in mos_platform.h indirectly; keep the signature the
      * same as the C entry point the assembly stub calls. */
+    /* Caches first (MOS_DCACHE builds only), before any driver runs. */
+    const int dcache = t117_cache_init();
     mos_fb_attach(&g_fb, g_framebuffer, MOS_PANEL_W, MOS_PANEL_H);
 
     mos_log("MasstelOS payload %s\n", "0.1");
+    mos_log("cache: D-cache %s\n", dcache ? "on (MMU, RAM write-back)" : "off");
     mos_ui_draw_splash(&g_fb, 100);
 
     /* Hardware detection: record the platform this payload runs on, then build

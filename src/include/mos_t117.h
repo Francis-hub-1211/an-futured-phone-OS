@@ -8,6 +8,13 @@
 #include "mos_pmic.h"
 #include "mos_types.h"
 
+/* MMU and data cache (build with MOS_DCACHE, see t117_hw.c): turns them on
+ * the way fpdoom's UMS9117 entry does. Call first thing in kmain. Returns 1
+ * when the cache is on, 0 in a build without MOS_DCACHE. t117_dcache_on
+ * reports the state for Diagnostics. */
+int t117_cache_init(void);
+int t117_dcache_on(void);
+
 /* System timer, 1 ms per step. */
 u32 t117_millis(void);
 void t117_wait_ms(u32 ms);

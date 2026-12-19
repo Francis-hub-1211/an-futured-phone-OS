@@ -265,3 +265,37 @@ trước các lối tắt từ thẻ nhớ. Không cần phần cứng mới.
 - Back hoặc phím mềm phải: tạm dừng và về Trò chơi. Rời màn hình bằng cách
   khác (phím nguồn, báo thức reo) cũng tự tạm dừng.
 - Rắn chỉ vẽ lại khi có bước đi, nên không tốn khung hình khi đứng yên.
+
+## 10. Bản có bộ đệm dữ liệu (D-cache)
+
+`./build.sh` tạo hai payload:
+
+| File | Khác nhau |
+|---|---|
+| `masstelos.dhtb` | Như trước: MMU và D-cache tắt (giống `start_arm.S`) |
+| `masstelos-dcache.dhtb` | Bật MMU và D-cache ngay đầu `kmain` (`t117_cache_init`) |
+
+Khi D-cache tắt, mỗi lần CPU đọc hay ghi điểm ảnh đều đi thẳng ra RAM. Bật
+cache thì việc vẽ trên máy thật sẽ nhanh hơn nhiều, nhưng mức tăng chưa đo được.
+
+| Dữ kiện | Nguồn | Mức |
+|---|---|---|
+| fpdoom bật MMU + D-cache trên UMS9117: section 1 MB phẳng, RAM write-back, phần còn lại strongly-ordered, ACTLR = `0x6040`, TTBR0 thuộc tính `0x49`, DACR `0x57` | fpdoom `ums9117/entry.c` (`INIT_MMU` mặc định 1 trong `fpdoom/syscode.h`) và `ums9117/asmcode.s`, public domain | STRONGLY_SUPPORTED |
+| Trước khi DMA của LCDC đọc khung hình phải clean D-cache | fpdoom `syscode.c` gọi `clean_dcache_range` trước khi gửi khung | STRONGLY_SUPPORTED |
+
+Khác fpdoom, để an toàn hơn:
+- Chỉ cache 32 MB đầu RAM (cửa sổ của payload trong `link.ld`), không giả định
+  dung lượng RAM.
+- Không có vùng "cấm truy cập": chưa có trình xử lý lỗi abort, nên một truy
+  cập lạc chỉ chậm chứ không treo máy. Các vùng không phải RAM đặt
+  execute-never.
+- Invalidate (không clean) cache trước khi bật, vì dữ liệu loader để lại có
+  thể đã cũ.
+
+Chỉ một bộ phận phần cứng đọc RAM do CPU ghi: DMA của LCDC. Âm thanh chưa có
+DMA, và game VXP chạy qua trình giả lập ARM viết bằng C nên không có code tự
+sửa.
+
+Cách thử: nạp `masstelos-dcache.dhtb` như bản thường. Mở Chẩn đoán, dòng "Bộ
+đệm dữ liệu (D-cache)" phải ghi "bật". Nếu máy không lên hình, hoặc màn hình có
+sọc hay rác, quay lại `masstelos.dhtb` và báo lại.

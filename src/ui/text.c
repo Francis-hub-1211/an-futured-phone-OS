@@ -233,35 +233,58 @@ static int round_cover(int px, int py, int x, int y, int w, int h, int r)
  * sample offsets 1,3,5,7 are symmetric, so all four corners mirror one table.
  * Each radius's r*r table is filled once, from round_cover itself, so the
  * result is identical; other cases (a clamped radius) still take round_cover. */
-#define COV_MAX_R 32
+#define COV_MAX_R 127
+#define COV_POOL 32768  /* bytes: every radius up to 40 plus a few large dials */
 #ifdef MOS_SELFTEST
 int mos_fb_slow_paths; /* tests: 1 = draw with the sampled reference only */
 #define FAST_OK (!mos_fb_slow_paths)
 #else
 #define FAST_OK 1
 #endif
-static u8 g_cov[COV_MAX_R * (COV_MAX_R + 1) * (2 * COV_MAX_R + 1) / 6];
-static u8 g_cov_ready[COV_MAX_R + 1];
+/* Tables are made on first use, for the radii the UI really draws, from one
+ * pool; when it is full the remaining radii keep using round_cover. */
+static u8 g_cov_pool[COV_POOL];
+static u32 g_cov_used;
+static s32 g_cov_at[COV_MAX_R + 1];   /* 0 not made yet, -1 no room, else offset + 1 */
 
-static void cov_fill(int r)
+static const u8 *cov_fill(int r)
 {
-    u8 *t = g_cov + (r - 1) * r * (2 * r - 1) / 6;   /* sum of k*k for k < r */
+    const u32 size = (u32)r * (u32)r;
+    if (g_cov_used + size > COV_POOL) {
+        g_cov_at[r] = -1;
+        return MOS_NULL;
+    }
+    u8 *t = g_cov_pool + g_cov_used;
     for (int j = 0; j < r; j++) {
         for (int i = 0; i < r; i++) {
             t[j * r + i] = (u8)round_cover(i, j, 0, 0, 2 * r, 2 * r, r);
         }
     }
-    g_cov_ready[r] = 1;
+    g_cov_at[r] = (s32)g_cov_used + 1;
+    g_cov_used += size;
+    return t;
 }
 
-/* 1 <= r <= COV_MAX_R. */
+/* 1 <= r <= COV_MAX_R. The table of radius r (r*r bytes), or NULL. */
 static inline const u8 *cov_table(int r)
 {
-    if (!g_cov_ready[r]) {
-        cov_fill(r);
+    const s32 at = g_cov_at[r];
+    if (at > 0) {
+        return g_cov_pool + at - 1;
     }
-    return g_cov + (r - 1) * r * (2 * r - 1) / 6;
+    return at < 0 ? MOS_NULL : cov_fill(r);
 }
+
+#ifdef MOS_SELFTEST
+/* Tests: forget every table, so a run starts from an empty pool. */
+void mos_fb_cover_reset(void)
+{
+    g_cov_used = 0;
+    for (int r = 0; r <= COV_MAX_R; r++) {
+        g_cov_at[r] = 0;
+    }
+}
+#endif
 
 /* The radius round_cover really uses, in pixels: it clamps the radius to
  * half the box in 1/8 px (min(8r, 4w, 4h)). When that lands on a whole pixel
@@ -310,7 +333,8 @@ static int cover_fast(int px, int py, int x, int y, int w, int h, int r)
             return 16;
         }
     }
-    return cov_table(r)[j * r + i];
+    const u8 *t = cov_table(r);
+    return t != MOS_NULL ? t[j * r + i] : round_cover(px, py, x, y, w, h, r0);
 }
 
 #ifdef MOS_SELFTEST
@@ -319,19 +343,47 @@ static int cover_fast(int px, int py, int x, int y, int w, int h, int r)
 int mos_fb_cover_mismatches(void)
 {
     int bad = 0;
-    for (int r = 0; r <= COV_MAX_R + 2; r++) {
-        for (int w = 1; w <= 2 * r + 6; w += (w < 2 * r - 2 ? 3 : 1)) {
-            for (int h = 1; h <= 2 * r + 6; h += (h < 2 * r - 2 ? 3 : 1)) {
-                const int x = 3 + (r & 3), y = 5 - (r & 1);
-                for (int py = y - 2; py < y + h + 2; py++) {
-                    for (int px = x - 2; px < x + w + 2; px++) {
-                        bad += cover_fast(px, py, x, y, w, h, r) !=
-                               round_cover(px, py, x, y, w, h, r);
+    mos_fb_cover_reset();
+    /* Every radius to 40, then large ones near and past COV_MAX_R; on the way
+     * the pool fills up, so the no-room path is covered too. */
+    static const int big[] = {63, 79, 80, 100, 127, 128, 140};
+    for (int k = 0; k <= 40 + (int)(sizeof(big) / sizeof(big[0])); k++) {
+        const int r = k <= 40 ? k : big[k - 41];
+        const int sizes[] = {r + 3, 2 * r - 1, 2 * r, 2 * r + 1, 2 * r + 6};
+        for (int a = 1; a <= 2 * r + 6; a += (r <= 40 ? (a < 2 * r - 2 ? 3 : 1) : 1000)) {
+            for (int si = 0; si < (r <= 40 ? 1 : 5); si++) {
+                for (int sj = 0; sj < (r <= 40 ? 2 * r + 6 : 5); sj++) {
+                    int w, h;
+                    if (r <= 40) {
+                        w = a;
+                        h = 1 + sj;
+                        if (h > 2 * r + 6) {
+                            break;
+                        }
+                        if (sj >= 2 && sj < 2 * r - 2 && (sj % 3) != 0) {
+                            continue;
+                        }
+                    } else {
+                        w = sizes[si];
+                        h = sizes[sj];
+                    }
+                    if (w < 1 || h < 1) {
+                        continue;
+                    }
+                    const int x = 3 + (r & 3), y = 5 - (r & 1);
+                    for (int py = y - 2; py < y + h + 2; py++) {
+                        for (int px = x - 2; px < x + w + 2; px++) {
+                            bad += cover_fast(px, py, x, y, w, h, r) !=
+                                   round_cover(px, py, x, y, w, h, r);
+                        }
                     }
                 }
             }
         }
     }
+    bad += g_cov_used > COV_POOL;
+    bad += g_cov_at[127] != -1;   /* the pool ran out before the largest radius */
+    mos_fb_cover_reset();
     return bad;
 }
 #endif
@@ -354,10 +406,10 @@ void mos_fb_round(const mos_fb *fb, int x, int y, int w, int h, int r, u16 color
     mos_fb_blend(fb, x, y + r, w, h - 2 * r, color, alpha);
     mos_fb_blend(fb, x + r, y, w - 2 * r, r, color, alpha);
     mos_fb_blend(fb, x + r, y + h - r, w - 2 * r, r, color, alpha);
-    if (FAST_OK && r > 0 && r <= COV_MAX_R) {
+    const u8 *t = FAST_OK && r > 0 && r <= COV_MAX_R ? cov_table(r) : MOS_NULL;
+    if (t != MOS_NULL) {
         /* The four corners mirror one table (see cover_fast); 2r <= w, h here,
          * so they never overlap. */
-        const u8 *t = cov_table(r);
         for (int j = 0; j < r; j++) {
             for (int i = 0; i < r; i++) {
                 const int a = t[j * r + i] * alpha / 16;
@@ -521,7 +573,7 @@ void mos_fb_round_ring(const mos_fb *fb, int x, int y, int w, int h, int r, int 
     /* The radii the two boxes really draw with (see whole_radius). */
     const int re = whole_radius(w, h, r);
     const int ire = inner_empty ? 0 : whole_radius(iw, ih, ir);
-    if (FAST_OK && re >= 0 && re <= COV_MAX_R && ire >= 0 && ire <= COV_MAX_R) {
+    if (FAST_OK && re >= 0 && ire >= 0) {   /* cover_fast handles any radius */
         /* Only the K = max(re, t + ire) columns at each end of a row can be
          * partly covered. Between them the outer box covers fully and the
          * inner box covers fully on its own rows, nothing elsewhere: so the

@@ -149,6 +149,13 @@ $ZIG $ARMFLAGS -Wl,-T,src/boot/link.ld -Wl,--gc-sections \
 $PY tools/elf2bin.py build/masstelos.elf build/masstelos.bin
 # The phone's loaders expect a 0x200-byte DHTB header and enter at +0x200.
 $PY tools/mkdhtb.py build/masstelos.bin build/masstelos.dhtb
+# The same payload with the MMU and data cache on (fpdoom's setup, see
+# t117_hw.c). Not yet run on a TA-1272: keep masstelos.dhtb as the fallback.
+$ZIG $ARMFLAGS -DMOS_DCACHE -Wl,-T,src/boot/link.ld -Wl,--gc-sections \
+     -o build/masstelos-dcache.elf src/boot/start_arm.S $COMMON src/platform/arm/arm_main.c \
+     src/platform/arm/t117_hw.c build/t117_pinmap.c
+$PY tools/elf2bin.py build/masstelos-dcache.elf build/masstelos-dcache.bin
+$PY tools/mkdhtb.py build/masstelos-dcache.bin build/masstelos-dcache.dhtb
 
 echo "== game image =="
 # SNAKE is the one game written for this VM's subset (static ints + natives).
