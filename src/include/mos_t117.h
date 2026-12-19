@@ -28,6 +28,16 @@ const struct mos_usblog_port *t117_usb_log_port(void);
 void t117_usb_poll(void);
 u32 t117_usb_events(void);   /* control requests answered so far */
 
+/* microSD on SDIO0 (after fpdoom ums9117/sdio.c): power, pins, card
+ * identification, 4-bit bus at 25 MHz. t117_sd_init returns 0 when a card
+ * answered (then t117_sd_dev reads and writes its 512-byte blocks), or a
+ * negative step number where it stopped; t117_sd_state says it in words. */
+struct mos_blockdev;
+int t117_sd_init(void);
+const struct mos_blockdev *t117_sd_dev(void);
+const char *t117_sd_state(void);
+u32 t117_sd_errors(void);
+
 /* System timer, 1 ms per step. */
 u32 t117_millis(void);
 void t117_wait_ms(u32 ms);

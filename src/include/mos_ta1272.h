@@ -61,6 +61,9 @@ void ta1272_lcd_get_stats(ta1272_lcd_stats *out);
 /* Forgets the last frame sent (the next present sends everything). */
 void ta1272_lcd_invalidate(void);
 int ta1272_key_poll(u32 now_ms);
+/* Like ta1272_key_poll, but every event with its action (MOS_KPD_DOWN, UP,
+ * REPEAT), for games that need releases. MOS_KEY_NONE when there is none. */
+int ta1272_key_event(u32 now_ms, int *action);
 
 /* The TA-1272 keymap as a driver layout (from ta1272_hw_extracted.h). */
 const mos_kpd_layout *ta1272_kpd_layout(void);

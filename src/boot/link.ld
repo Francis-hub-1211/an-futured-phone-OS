@@ -51,7 +51,7 @@ SECTIONS
 
     .stack (NOLOAD) : ALIGN(8)
     {
-        . += 16K;
+        . += 64K;   /* MRE runtime + FAT nest a few KB deep; no guard page, so be generous */
         _stack_top = .;
     } > PAYLOAD :payload
 

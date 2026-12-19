@@ -2607,6 +2607,45 @@ static void fake_usb_read(fake_usb *f)
     }
 }
 
+/* src/platform/arm/aeabi.c: the 64-bit division behind __aeabi_uldivmod. */
+unsigned long long mos_udivmod64(unsigned long long n, unsigned long long d,
+                                 unsigned long long *rem);
+long long mos_divmod64(long long n, long long d, long long *rem);
+
+static void test_divmod64(void)
+{
+    unsigned long long x = 0x9e3779b97f4a7c15ull;
+    int bad = 0;
+    for (int i = 0; i < 20000; i++) {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        unsigned long long n = x, d = x >> (i % 64);
+        if (i % 5 == 0) {
+            d = (unsigned long long)(i % 97 + 1);
+        }
+        if (d == 0) {
+            d = 3;
+        }
+        unsigned long long r;
+        const unsigned long long q = mos_udivmod64(n, d, &r);
+        bad += q != n / d || r != n % d;
+        const long long sn = (long long)n >> (i % 3), sd = (i & 1) ? -(long long)(d >> 1 | 1) : (long long)(d >> 1 | 1);
+        long long sr;
+        const long long sq = mos_divmod64(sn, sd, &sr);
+        bad += sq != sn / sd || sr != sn % sd;
+    }
+    CHECK_EQ(bad, 0);
+    unsigned long long r = 7;
+    CHECK_EQ((int)mos_udivmod64(5, 0, &r), 0);
+    CHECK_EQ((int)r, 0);
+    long long sr;
+    CHECK_EQ((int)mos_divmod64(-7, 2, &sr), -3);
+    CHECK_EQ((int)sr, -1);
+    CHECK_EQ((int)mos_divmod64(7, -2, &sr), -3);
+    CHECK_EQ((int)sr, 1);
+}
+
 static void test_usblog(void)
 {
     static fake_usb f;
@@ -4820,6 +4859,7 @@ int main(void)
     test_alarm_and_clock();
     test_snake();
     test_usblog();
+    test_divmod64();
     test_cover_table();
     test_file_manager();
     test_file_options();

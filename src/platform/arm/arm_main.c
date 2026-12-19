@@ -11,6 +11,9 @@
 #include "mos_fb.h"
 #include "mos_audio_vbc.h"
 #include "mos_usblog.h"
+#include "mos_fat.h"
+#include "mos_sd.h"
+#include "mre_runtime.h"
 #include "mos_game.h"
 #include "mos_image.h"
 #include "mos_shell.h"
@@ -41,6 +44,28 @@ static mos_fb g_fb;
 static char g_log_ring[16384];
 static volatile u32 g_log_len;
 static mos_usblog g_usblog;
+
+/* Memory card: the SDIO driver (t117_hw.c) under the FAT driver, as the
+ * mos_sd card the File manager and Games use. */
+static mos_fat g_fat;
+static int g_card_rc = 99;      /* 99 not tried; 0 mounted; < 0 SD step; 200 + MOS_FAT_ERR_* */
+
+/* Games from the card (.vxp) run in MCR as on the web. Their file and guest
+ * memory sit above the game image (0x80800000, up to 8 MiB) in the RAM this
+ * payload owns, inside the 32 MiB window of link.ld: 4 MiB for the file at
+ * 0x81000000, 8 MiB of guest memory at 0x81400000, ending at 0x81c00000.
+ * fpdoom uses all RAM past its image the same way. */
+#define VXP_FILE ((u8 *)0x81000000u)
+#define VXP_FILE_MAX (4u * 1024u * 1024u)
+#define VXP_BACKING ((u8 *)0x81400000u)
+#define VXP_BACKING_BYTES (8u * 1024u * 1024u)
+#define MRE_BUDGET 2000000u
+#define EXIT_HOLD_MS 1500u
+static mre_runtime g_mre;
+static int g_mre_active;
+static u32 g_mre_t0, g_mre_shown;
+static u32 g_back_since;
+static int g_back_held;
 
 static u32 g_ticks;
 static mos_shell g_ui;
@@ -178,6 +203,7 @@ static void clock_poll(void)
     if (t.second != g_rtc_now.second || t.minute != g_rtc_now.minute) {
         g_rtc_now = t;
         mos_shell_set_time(&g_ui, t.year, t.month, t.day, t.hour, t.minute, t.second);
+        mos_fat_set_clock(&g_fat, t.year, t.month, t.day, t.hour, t.minute, t.second);
         g_need_redraw = 1;
     }
 }
@@ -276,7 +302,7 @@ static const char *batt_state_text(void)
 }
 
 /* Status first, then the log ring (oldest to newest). */
-#define DIAG_STATUS_LINES 13
+#define DIAG_STATUS_LINES 14
 
 static int diag_line(int i, char *out, int cap)
 {
@@ -347,6 +373,21 @@ static int diag_line(int i, char *out, int cap)
         case 9:
             mos_snprintf(out, (size_t)cap, "Log: %u byte (giữ %u byte cuối)", (unsigned)g_log_len,
                          (unsigned)sizeof(g_log_ring));
+            return 1;
+        case 12:
+            if (g_card_rc == 0) {
+                mos_snprintf(out, (size_t)cap, "Thẻ nhớ: FAT%d, %d tệp, %u lỗi SD", g_fat.type,
+                             g_fat.count, (unsigned)t117_sd_errors());
+            } else if (g_card_rc == 99) {
+                mos_strlcpy(out, "Thẻ nhớ: chưa thử", (size_t)cap);
+            } else if (g_card_rc == 200 + MOS_FAT_ERR_IO) {
+                mos_strlcpy(out, "Thẻ nhớ: đọc lỗi", (size_t)cap);
+            } else if (g_card_rc > 100) {
+                mos_strlcpy(out, "Thẻ nhớ: không phải FAT (exFAT/NTFS chưa đọc được)",
+                            (size_t)cap);
+            } else {
+                mos_snprintf(out, (size_t)cap, "Thẻ nhớ: %s", t117_sd_state());
+            }
             return 1;
         case 11:
             mos_snprintf(out, (size_t)cap, "USB log: %u lần gửi, %u byte mất, %u yêu cầu PC%s",
@@ -426,6 +467,187 @@ static void play_selected(const mos_image *img)
     g_need_redraw = 1;
 }
 
+/* ---------------------------------------------------------- memory card -- */
+
+static void card_mount(void)
+{
+    int rc = t117_sd_init();
+    if (rc == 0) {
+        rc = mos_fat_mount(&g_fat, t117_sd_dev());
+        if (rc == MOS_FAT_OK) {
+            mos_fat_set_clock(&g_fat, g_rtc_now.year, g_rtc_now.month, g_rtc_now.day,
+                              g_rtc_now.hour, g_rtc_now.minute, g_rtc_now.second);
+            mos_sd_set_ops(mos_fat_sd_ops(&g_fat), &g_fat);
+            mos_log("card: FAT%d, %d file(s), %u KB clusters\n", g_fat.type, g_fat.count,
+                    (unsigned)(mos_fat_cluster_bytes(&g_fat) / 1024u));
+        } else {
+            mos_log("card: no FAT file system (%d); exFAT and NTFS are not read\n", rc);
+            rc = 200 + rc;              /* 195..199: kept apart from the SD steps */
+        }
+    } else {
+        mos_log("card: %s\n", t117_sd_state());
+    }
+    g_card_rc = rc;
+}
+
+/* ------------------------------------------------------- games (.vxp) -- */
+
+static void game_stop(const char *why)
+{
+    g_mre_active = 0;
+    g_back_held = 0;
+    mre_runtime_close(&g_mre);
+    mos_log("mre: stopped (%s)\n", why);
+    mos_shell_game_ended(&g_ui);
+    ta1272_lcd_invalidate();
+    g_need_redraw = 1;
+}
+
+static int game_start(u32 size)
+{
+    if (mre_runtime_backing_bytes() > VXP_BACKING_BYTES) {
+        return (int)MCR_ERR_ARG;
+    }
+    mcr_status st = mre_runtime_init(&g_mre);
+    if (st == MCR_OK) {
+        st = mre_runtime_open(&g_mre, VXP_FILE, size, VXP_BACKING, VXP_BACKING_BYTES);
+    }
+    if (st != MCR_OK) {
+        return (int)st;
+    }
+    mre_runtime_set_time(&g_mre, g_ui.year, g_ui.month, g_ui.day, g_ui.hour, g_ui.minute,
+                         g_ui.second);
+    st = mre_runtime_run(&g_mre, 4000000u);
+    if (st == MCR_OK && !mre_runtime_exit_requested(&g_mre)) {
+        st = mre_runtime_start(&g_mre, MRE_BUDGET);
+    }
+    if (st != MCR_OK) {
+        mos_log("mre: start stopped (%d): %s\n", (int)st, mre_runtime_reason(&g_mre));
+        mre_runtime_close(&g_mre);
+        return (int)st;
+    }
+    g_mre_active = 1;
+    g_mre_t0 = t117_millis();
+    g_mre_shown = 0;
+    g_back_held = 0;
+    return 0;
+}
+
+/* The shell's loading screen asked for a card file (see mos_shell.h): read
+ * it in slices, one per pass, so the bar moves, then start it. */
+#define LOAD_SLICE (64u * 1024u)
+static int g_loading;
+static u32 g_load_off, g_load_size;
+static char g_load_name[MOS_SD_NAME_LEN];
+
+static void step_launch(void)
+{
+    char name[MOS_SD_NAME_LEN];
+    if (!mos_shell_launch_pending(&g_ui, name, sizeof(name))) {
+        g_loading = 0;
+        return;
+    }
+    g_need_redraw = 1;
+    if (!g_loading || mos_strcmp(name, g_load_name) != 0) {
+        u32 size = 0;
+        if (!mos_sd_find(name, &size) || size == 0) {
+            mos_shell_launch_result(&g_ui, 0, "Không đọc được tệp trên thẻ nhớ");
+            return;
+        }
+        if (size > VXP_FILE_MAX) {
+            mos_shell_launch_result(&g_ui, 0, "Tệp quá lớn (tối đa 4 MB)");
+            return;
+        }
+        mos_strlcpy(g_load_name, name, sizeof(g_load_name));
+        g_load_size = size;
+        g_load_off = 0;
+        g_loading = 1;
+    }
+    if (g_load_off < g_load_size) {
+        const u32 left = g_load_size - g_load_off;
+        const int got = mos_sd_read(name, g_load_off, VXP_FILE + g_load_off,
+                                    left < LOAD_SLICE ? left : LOAD_SLICE);
+        if (got <= 0) {
+            g_loading = 0;
+            mos_shell_launch_result(&g_ui, 0, "Không đọc được tệp trên thẻ nhớ");
+            return;
+        }
+        g_load_off += (u32)got;
+        mos_shell_launch_progress(&g_ui, (int)(g_load_off * 100u / g_load_size));
+        return;
+    }
+    if (!mos_shell_launch_ready(&g_ui)) {
+        return;
+    }
+    g_loading = 0;
+    mos_log("card game: %s (%u bytes)\n", name, (unsigned)g_load_size);
+    if (game_start(g_load_size) == 0) {
+        const mcr_container *c = mre_runtime_container(&g_mre);
+        mos_shell_launch_result(&g_ui, 1, c != MOS_NULL ? c->name : MOS_NULL);
+    } else {
+        mos_shell_launch_result(&g_ui, 0, mre_runtime_reason(&g_mre));
+    }
+}
+
+/* One pass while a game runs: its keys (with releases), its timers, and its
+ * screen at most every 20 ms. Back held 1.5 s or the power key leave it. */
+static void step_game(void)
+{
+    const u32 now = t117_millis();
+    int action = 0;
+    int key;
+    while ((key = ta1272_key_event(now, &action)) != MOS_KEY_NONE) {
+        if (key == MOS_KEY_BACK) {
+            if (action == MOS_KPD_DOWN) {
+                g_back_held = 1;
+                g_back_since = now;
+            } else if (action == MOS_KPD_UP) {
+                g_back_held = 0;
+            }
+        }
+        const int mkey = mre_key_from_mos(key);
+        if (mkey == 0) {
+            continue;
+        }
+        const u32 mact = action == MOS_KPD_UP       ? MRE_KEY_UP
+                         : action == MOS_KPD_REPEAT ? MRE_KEY_REPEAT
+                                                    : MRE_KEY_DOWN;
+        if (mre_runtime_key(&g_mre, mact, mkey, MRE_BUDGET) != MCR_OK) {
+            game_stop(mre_runtime_reason(&g_mre));
+            return;
+        }
+    }
+    if (g_back_held && now - g_back_since >= EXIT_HOLD_MS) {
+        game_stop("Back held");
+        mos_shell_toast(&g_ui, "Đã thoát game");
+        return;
+    }
+    const int level = t117_power_key();
+    if (level >= 0 && mos_pwrkey_feed(&g_pwr, level, now) == MOS_KEY_POWER) {
+        game_stop("power key");
+        return;
+    }
+    const mcr_status st = mre_runtime_tick(&g_mre, now - g_mre_t0, MRE_BUDGET);
+    if (mre_runtime_exit_requested(&g_mre)) {
+        game_stop("the game exited");
+        return;
+    }
+    if (st != MCR_OK) {
+        mos_log("mre: tick stopped (%d): %s\n", (int)st, mre_runtime_reason(&g_mre));
+        game_stop("fault");
+        mos_shell_toast(&g_ui, "Game đã dừng");
+        return;
+    }
+    if (now - g_mre_shown >= 20u) {
+        const u16 *scr = mre_runtime_screen(&g_mre);
+        if (scr != MOS_NULL) {
+            mos_memcpy(g_framebuffer, scr, sizeof(g_framebuffer));
+            arm_panel_present(g_framebuffer, MOS_PANEL_W, MOS_PANEL_H);
+        }
+        g_mre_shown = now;
+    }
+}
+
 int kmain(void)
 {
     /* Declaration lives in mos_platform.h indirectly; keep the signature the
@@ -490,8 +712,24 @@ int kmain(void)
     if (have_image) {
         mos_shell_set_games(&g_ui, &img);
     }
+    card_mount();
+    mos_shell_sd_changed(&g_ui);        /* File manager and card shortcuts */
 
     for (;;) {
+        if (g_mre_active) {
+            /* a game owns the screen and the keys */
+            clock_poll();
+            t117_usb_poll();
+            mos_usblog_poll(&g_usblog, t117_usb_log_port(), g_log_ring, sizeof(g_log_ring),
+                            g_log_len);
+            mos_shell_tick(&g_ui, t117_millis());   /* alarm vibration keeps going */
+            step_game();
+            continue;
+        }
+        step_launch();
+        if (mos_shell_needs_frames(&g_ui)) {
+            g_need_redraw = 1;          /* loading bar, Diagnostics, editors, toasts */
+        }
         if (g_need_redraw) {
             /* draw_frame returns 1 while a transition is still animating; keep
              * redrawing until it settles. */

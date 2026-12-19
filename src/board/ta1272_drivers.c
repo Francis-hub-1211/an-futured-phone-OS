@@ -180,6 +180,28 @@ int ta1272_lcd_present(const mos_fb *fb)
     return rc;
 }
 
+int ta1272_key_event(u32 now_ms, int *action)
+{
+    if (!g_kpd_ready) {
+        return MOS_KEY_NONE;
+    }
+    mos_kpd_event e;
+    for (int pass = 0; pass < 2; pass++) {
+        while (mos_kpd_next(&g_kpd, &e)) {
+            if (e.key != MOS_KEY_NONE) {
+                if (action != MOS_NULL) {
+                    *action = e.action;
+                }
+                return e.key;
+            }
+        }
+        if (pass == 0 && mos_kpd_scan(&g_kpd, now_ms) == MOS_KPD_ERR_BUS) {
+            return MOS_KEY_NONE;
+        }
+    }
+    return MOS_KEY_NONE;
+}
+
 int ta1272_key_poll(u32 now_ms)
 {
     if (!g_kpd_ready) {

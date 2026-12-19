@@ -33,6 +33,8 @@
 #include "mos_t117.h"
 #include "mos_ta1272.h"
 #include "mos_usblog.h"
+#include "mos_fat.h"
+#include "mos_string.h"
 
 #define MEM4(a) (*(volatile u32 *)(a))
 
@@ -111,6 +113,19 @@ static void dcache_invalidate_all(void)
         }
     }
     __asm__ volatile("mcr p15, 2, %0, c0, c0, 0\n\tdsb\n\tisb" ::"r"(0u));
+}
+
+/* Invalidate [start, end) after a DMA wrote it (whole lines only: the
+ * buffers given here are line-aligned and sized). */
+static void dcache_invalidate_range(const void *start, const void *end)
+{
+    u32 ctr;
+    __asm__ volatile("mrc p15, 0, %0, c0, c0, 1" : "=r"(ctr));
+    const u32 line = 4u << ((ctr >> 16) & 15u);
+    for (u32 a = (u32)(uintptr_t)start & ~(line - 1u); a < (u32)(uintptr_t)end; a += line) {
+        __asm__ volatile("mcr p15, 0, %0, c7, c6, 1" ::"r"(a)); /* DCIMVAC */
+    }
+    __asm__ volatile("dsb" ::: "memory");
 }
 
 /* Clean [start, end) to the point of coherency, for a DMA read. */
@@ -367,6 +382,296 @@ static const mos_usblog_port k_usb_port = {usb_tx_start, usb_tx_busy, MOS_NULL};
 const mos_usblog_port *t117_usb_log_port(void)
 {
     return &k_usb_port;
+}
+
+/* ------------------------------------------------------------- microSD -- */
+
+/* After fpdoom ums9117/sdio.c (public domain): SDIO0 at 0x20300000, its
+ * enable/reset bits at 0x20e01000/0x20e01004, the clock source at
+ * 0x2150006c (1 = 26 MHz base), the card's two supplies in the SC2720
+ * (LDO_SDCORE at 0xd00, LDO_SDIO at 0xd0c, bit 0 = power down), and the pin
+ * setup fpdoom writes before use. The command sequence is the SD standard's.
+ * Differences from fpdoom, chosen to be safer:
+ *   - every wait has a time limit (fpdoom spins);
+ *   - transfers go through a 512-byte, cache-line aligned buffer of this
+ *     driver, cleaned/invalidated around the DMA in the cached build;
+ *   - block or byte addressing follows the card's CCS bit (fpdoom treats
+ *     every SD 2.0 card as block-addressed, which would misread a <= 2 GB
+ *     SDSC card);
+ *   - no high-speed switch: 25 MHz is enough to load a game and avoids the
+ *     extra CMD6 data transfer.
+ * fpdoom notes that the card-detect bit does not work, so "no card" shows as
+ * ACMD41 timing out. Evidence for the TA-1272: CODE IMPLEMENTED. */
+typedef volatile struct {
+    u32 blk_cnt, blk_size, arg, tr_mode;
+    u32 resp[4];
+    u32 dummy1, state, ctrl1, clk_ctrl;
+    u32 int_st, int_en, int_sig, ctrl2;
+    u32 cap1, cap2, dummy2[2];
+    u32 force_evt, adma_err, adma2_addr_l, adma2_addr_h;
+} t117_sdio_regs;
+
+#define SDIO0 ((t117_sdio_regs *)0x20300000u)
+#define SDIO_BASE_FREQ 26000000u
+
+enum {
+    SD_CMD_DATA = 1u << 21, SD_CMD_IND_CHK = 1u << 20, SD_CMD_CRC_CHK = 1u << 19,
+    SD_SUB_CMD = 1u << 18,
+    SD_RESP_0 = 0u << 16, SD_RESP_136 = 1u << 16, SD_RESP_48 = 2u << 16, SD_RESP_48B = 3u << 16,
+    SD_CMD_READ = 1u << 4, SD_CMD_DMA = 1u << 0,
+    SD_INT_RESP_ERR = 1u << 27, SD_INT_DATA_END = 1u << 22, SD_INT_DATA_CRC = 1u << 21,
+    SD_INT_DATA_TIMEOUT = 1u << 20, SD_INT_CMD_INDEX = 1u << 19, SD_INT_CMD_END = 1u << 18,
+    SD_INT_CMD_CRC = 1u << 17, SD_INT_CMD_TIMEOUT = 1u << 16, SD_INT_ERR = 1u << 15,
+    SD_INT_DMA = 1u << 3, SD_INT_TR_DONE = 1u << 1, SD_INT_CMD_DONE = 1u << 0,
+};
+
+#define SD_CMD(n, resp) ((u32)(n) << 24 | (resp))
+#define SD_INT_COMMON (SD_INT_CMD_DONE | SD_INT_RESP_ERR | SD_INT_CMD_INDEX | SD_INT_CMD_END | \
+                       SD_INT_CMD_CRC | SD_INT_CMD_TIMEOUT)
+#define SD_INT_NOIDX (SD_INT_CMD_DONE | SD_INT_RESP_ERR | SD_INT_CMD_END | SD_INT_CMD_CRC | \
+                      SD_INT_CMD_TIMEOUT)
+#define SD_INT_DATA (SD_INT_NOIDX | SD_INT_DATA_END | SD_INT_DATA_CRC | SD_INT_DATA_TIMEOUT | \
+                     SD_INT_TR_DONE | SD_INT_DMA)
+
+static int pmic_read(void *ctx, u32 reg, u32 *value);
+static int pmic_write(void *ctx, u32 reg, u32 value);
+
+static u8 g_sd_block[512] __attribute__((aligned(64)));
+static u32 g_sd_shift = 9;          /* 9: byte addresses (SDSC), 0: block (SDHC) */
+static int g_sd_ready;
+static int g_sd_step;               /* where init stopped, for Diagnostics */
+static u32 g_sd_errors;
+
+/* Waits for bits of a register with a time limit; 0 when they came. */
+static int sd_wait_set(volatile u32 *reg, u32 bits, int want_set, u32 ms)
+{
+    const u32 t0 = t117_millis();
+    while (((*reg & bits) != 0) != want_set) {
+        if (t117_millis() - t0 > ms) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int sd_clk_on(void)
+{
+    SDIO0->clk_ctrl |= 1u;                          /* internal clock */
+    if (sd_wait_set(&SDIO0->clk_ctrl, 2u, 1, 50u) != 0) {
+        return -1;                                  /* not stable */
+    }
+    SDIO0->clk_ctrl |= 4u;                          /* SD clock out */
+    return 0;
+}
+
+static int sd_freq(u32 hz)
+{
+    u32 div = (SDIO_BASE_FREQ - 1u) / hz;
+    if (div > 0x3ffu) {
+        div = 0x3ffu;
+    }
+    SDIO0->clk_ctrl &= ~4u;
+    SDIO0->clk_ctrl &= ~1u;
+    SDIO0->clk_ctrl = (SDIO0->clk_ctrl & ~0xffc0u) | (div & 0xffu) << 8 | (div >> 8) << 6;
+    return sd_clk_on();
+}
+
+/* One command; returns the interrupt status (SD_INT_ERR set on failure, and
+ * also on a time-out of the wait itself). */
+static u32 sd_cmd(u32 tr, u32 arg, u32 ints, int data, u32 *resp)
+{
+    if (!data) {
+        tr |= SD_SUB_CMD;
+    }
+    SDIO0->int_en = 0;
+    SDIO0->int_st = ~0u;
+    SDIO0->int_en = ints;
+    if (data) {
+        SDIO0->blk_size = 512;
+        SDIO0->blk_cnt = 1;
+        SDIO0->adma2_addr_l = (u32)(uintptr_t)g_sd_block;
+        SDIO0->adma2_addr_h = 0;
+        t117_dcache_clean(g_sd_block, g_sd_block + sizeof(g_sd_block));
+    }
+    SDIO0->arg = arg;
+    SDIO0->tr_mode = tr;
+    const u32 done = data ? SD_INT_TR_DONE | SD_INT_ERR : SD_INT_CMD_DONE | SD_INT_ERR;
+    const u32 t0 = t117_millis();
+    u32 st;
+    while (!((st = SDIO0->int_st) & done)) {
+        if (t117_millis() - t0 > 500u) {
+            g_sd_errors++;
+            return SD_INT_ERR | SD_INT_CMD_TIMEOUT;
+        }
+    }
+    if (st & SD_INT_ERR) {
+        g_sd_errors++;
+    } else if (resp != MOS_NULL) {
+        for (int i = 0; i < 4; i++) {
+            resp[i] = SDIO0->resp[i];
+        }
+    }
+    return st;
+}
+
+static int sd_ok(u32 st)
+{
+    return (st & SD_INT_CMD_DONE) && !(st & SD_INT_ERR);
+}
+
+int t117_sd_init(void)
+{
+    u32 resp[4];
+    g_sd_ready = 0;
+    g_sd_step = 1;
+    MEM4(0x20e01000u) = 0x80u;                      /* SDIO0 enable */
+    MEM4(0x20e01004u) = 0x800u;                     /* reset */
+    busy_delay(0x100);
+    MEM4(0x20e02004u) = 0x800u;
+    for (u32 i = 0; i < 6u * 4u; i += 4u) {         /* pins, as fpdoom */
+        MEM4(0x402a0120u + i) = 0;
+    }
+    for (u32 i = 0; i < 5u * 4u; i += 4u) {
+        MEM4(0x402a0520u + i) = 0x100080u;
+    }
+    MEM4(0x402a0520u + 5u * 4u) = 0x180000u;
+    g_sd_step = 2;                                  /* card supplies on */
+    u32 v;
+    if (pmic_read(MOS_NULL, 0xd00u, &v) != 0 || pmic_write(MOS_NULL, 0xd00u, v & ~1u) != 0 ||
+        pmic_read(MOS_NULL, 0xd0cu, &v) != 0 || pmic_write(MOS_NULL, 0xd0cu, v & ~1u) != 0) {
+        return -g_sd_step;
+    }
+    MEM4(0x2150006cu) = (MEM4(0x2150006cu) & ~7u) | 1u;   /* 26 MHz base */
+    g_sd_step = 3;                                  /* controller reset */
+    SDIO0->clk_ctrl |= 1u << 24;
+    if (sd_wait_set(&SDIO0->clk_ctrl, 1u << 24, 0, 50u) != 0 || sd_freq(400000u) != 0) {
+        return -g_sd_step;
+    }
+    SDIO0->clk_ctrl = (SDIO0->clk_ctrl & ~(15u << 16)) | 8u << 16;  /* data time-out */
+    SDIO0->ctrl2 &= ~(1u << 27);                    /* no CMD23 */
+
+    g_sd_step = 4;                                  /* CMD0, CMD8 */
+    sd_cmd(SD_CMD(0, SD_RESP_0), 0, SD_INT_CMD_DONE, 0, MOS_NULL);
+    int v2 = 0;
+    u32 t0 = t117_millis();
+    for (;;) {
+        const u32 st = sd_cmd(SD_CMD(8, SD_RESP_48) | SD_CMD_IND_CHK | SD_CMD_CRC_CHK, 0x1aa,
+                              SD_INT_COMMON, 0, resp);
+        if (sd_ok(st) && (resp[0] & 0xfffu) == 0x1aau) {
+            v2 = 1;
+            break;
+        }
+        if (!(st & SD_INT_CMD_TIMEOUT) || t117_millis() - t0 > 500u) {
+            break;                                  /* an SD 1.x card, or none */
+        }
+        t117_wait_ms(20);
+    }
+    g_sd_step = 5;                                  /* ACMD41: power-up */
+    t0 = t117_millis();
+    for (;;) {
+        u32 st = sd_cmd(SD_CMD(55, SD_RESP_48) | SD_CMD_IND_CHK | SD_CMD_CRC_CHK, 0,
+                        SD_INT_COMMON, 0, MOS_NULL);
+        if (sd_ok(st)) {
+            st = sd_cmd(SD_CMD(41, SD_RESP_48), 0xff8000u | (u32)v2 << 30,
+                        SD_INT_CMD_DONE | SD_INT_RESP_ERR | SD_INT_CMD_END | SD_INT_CMD_TIMEOUT,
+                        0, resp);
+            if (sd_ok(st) && (resp[0] & 0x80000000u)) {
+                break;                              /* ready */
+            }
+        }
+        /* time-out: no card; a card that answers may take up to a second */
+        if (t117_millis() - t0 > ((st & SD_INT_CMD_TIMEOUT) ? 500u : 2000u)) {
+            return -g_sd_step;
+        }
+        t117_wait_ms(20);
+    }
+    g_sd_shift = v2 && (resp[0] & 0x40000000u) ? 0u : 9u;   /* CCS */
+    g_sd_step = 6;                                  /* CID, RCA, CSD, select */
+    if (!sd_ok(sd_cmd(SD_CMD(2, SD_RESP_136) | SD_CMD_CRC_CHK, 0, SD_INT_NOIDX, 0, resp)) ||
+        !sd_ok(sd_cmd(SD_CMD(3, SD_RESP_48) | SD_CMD_IND_CHK | SD_CMD_CRC_CHK, 0, SD_INT_COMMON,
+                      0, resp))) {
+        return -g_sd_step;
+    }
+    const u32 rca = resp[0] & 0xffff0000u;
+    if (!sd_ok(sd_cmd(SD_CMD(9, SD_RESP_136) | SD_CMD_CRC_CHK, rca, SD_INT_NOIDX, 0, resp)) ||
+        sd_freq(25000000u) != 0 ||
+        !sd_ok(sd_cmd(SD_CMD(7, SD_RESP_48B) | SD_CMD_IND_CHK | SD_CMD_CRC_CHK, rca,
+                      SD_INT_COMMON, 0, resp))) {
+        return -g_sd_step;
+    }
+    g_sd_step = 7;                                  /* 4-bit bus, 512-byte blocks */
+    if (!sd_ok(sd_cmd(SD_CMD(55, SD_RESP_48) | SD_CMD_IND_CHK | SD_CMD_CRC_CHK, rca,
+                      SD_INT_COMMON, 0, MOS_NULL)) ||
+        !sd_ok(sd_cmd(SD_CMD(6, SD_RESP_48) | SD_CMD_IND_CHK | SD_CMD_CRC_CHK, 2, SD_INT_COMMON,
+                      0, resp))) {
+        return -g_sd_step;
+    }
+    SDIO0->ctrl1 = (SDIO0->ctrl1 & ~0x22u) | 2u;
+    if (!sd_ok(sd_cmd(SD_CMD(16, SD_RESP_48) | SD_CMD_IND_CHK | SD_CMD_CRC_CHK, 512,
+                      SD_INT_COMMON, 0, resp))) {
+        return -g_sd_step;
+    }
+    g_sd_step = 0;
+    g_sd_ready = 1;
+    return 0;
+}
+
+static int sd_read_block(void *ctx, u32 lba, u8 *buf)
+{
+    (void)ctx;
+    if (!g_sd_ready) {
+        return -1;
+    }
+    const u32 st = sd_cmd(SD_CMD(17, SD_RESP_48) | SD_CMD_IND_CHK | SD_CMD_CRC_CHK | SD_CMD_DMA |
+                              SD_CMD_READ | SD_CMD_DATA,
+                          lba << g_sd_shift, SD_INT_DATA, 1, MOS_NULL);
+    if (!sd_ok(st)) {
+        return -1;
+    }
+#ifdef MOS_DCACHE
+    if (t117_dcache_on()) {
+        dcache_invalidate_range(g_sd_block, g_sd_block + sizeof(g_sd_block));
+    }
+#endif
+    mos_memcpy(buf, g_sd_block, sizeof(g_sd_block));
+    return 0;
+}
+
+static int sd_write_block(void *ctx, u32 lba, const u8 *buf)
+{
+    (void)ctx;
+    if (!g_sd_ready) {
+        return -1;
+    }
+    mos_memcpy(g_sd_block, buf, sizeof(g_sd_block));
+    const u32 st = sd_cmd(SD_CMD(24, SD_RESP_48) | SD_CMD_IND_CHK | SD_CMD_CRC_CHK | SD_CMD_DMA |
+                              SD_CMD_DATA,
+                          lba << g_sd_shift, SD_INT_DATA & ~SD_INT_DATA_END, 1, MOS_NULL);
+    return sd_ok(st) ? 0 : -1;
+}
+
+static const mos_blockdev k_sd_dev = {sd_read_block, sd_write_block, MOS_NULL};
+
+const mos_blockdev *t117_sd_dev(void)
+{
+    return &k_sd_dev;
+}
+
+u32 t117_sd_errors(void)
+{
+    return g_sd_errors;
+}
+
+const char *t117_sd_state(void)
+{
+    static const char *const k_steps[] = {"sẵn sàng",          "chưa khởi tạo",
+                                          "không bật được nguồn thẻ", "bộ điều khiển không phản hồi",
+                                          "CMD0/CMD8",         "không có thẻ (ACMD41)",
+                                          "đọc thông tin thẻ lỗi", "đặt bus 4-bit lỗi"};
+    if (g_sd_ready) {
+        return k_steps[0];
+    }
+    return g_sd_step >= 1 && g_sd_step <= 7 ? k_steps[g_sd_step] : "?";
 }
 
 /* ----------------------------------------------------------------- timer -- */

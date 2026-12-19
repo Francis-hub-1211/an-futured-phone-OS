@@ -67,7 +67,7 @@ MCR_SRC="src/mcr/core/mcr_core.c src/mcr/core/mcr_time.c \
          src/mcr/runtime/mre_lifecycle.c src/mcr/runtime/mre_fs.c \
          src/mcr/runtime/mre_api_gfx.c src/mcr/runtime/mre_api_sys.c src/mcr/runtime/mre_fmt.c src/mcr/runtime/mre_api_dev.c \
          src/mcr/diagnostics/mcr_diag.c"
-COMMON="src/core/mos_string.c src/core/mos_pwrkey.c src/core/mos_time.c src/core/mos_usblog.c src/core/mos_printf.c src/core/mos_log.c src/audio/mos_audio.c src/audio/mos_audio_feed.c \
+COMMON="src/core/mos_string.c src/core/mos_pwrkey.c src/core/mos_time.c src/core/mos_usblog.c src/core/mos_fat.c src/core/mos_printf.c src/core/mos_log.c src/audio/mos_audio.c src/audio/mos_audio_feed.c \
         src/core/mos_settings.c src/core/mos_sd.c \
         src/core/mos_hw.c src/core/mos_cap.c src/board/board_ta1272.c \
         src/board/ta1272_drivers.c src/drivers/kpd_matrix.c src/drivers/lcd_dcs.c src/drivers/lcd_gc9305.c src/drivers/pmic_sc2720.c src/drivers/audio_vbc.c \
@@ -106,12 +106,16 @@ if uname -s 2>/dev/null | grep -qiE 'mingw|msys|cygwin'; then
 fi
 
 echo "== tests =="
-$ZIG $CFLAGS -DMOS_SELFTEST -o build/mostest $COMMON tests/test_main.c
+$ZIG $CFLAGS -DMOS_SELFTEST -o build/mostest $COMMON src/platform/arm/aeabi.c tests/test_main.c
 
 # MCR has its own suite: it builds VXP images in memory and drives the runtime
 # end to end, so a regression in MCR cannot hide behind the OS tests.
 $ZIG $CFLAGS -Itests/data -o build/mcrtest $COMMON tests/mcr/mcr_test.c \
     tests/mcr/armprog/prog.c tests/mcr/armprog/mix_arm.c tests/mcr/armprog/mix_thumb.c
+
+# Memory card file system: the C driver run on images made and checked by
+# independent Python tools (tests/fat/run.py), power cuts included.
+$ZIG $CFLAGS -o build/fattest $COMMON tests/fat/fat_test.c
 
 # Read-only probe: points the real parser and validator at a file on disk and
 # prints what MCR would do with it. Runs no guest code and does not modify the
@@ -145,7 +149,7 @@ ARMFLAGS="$ARM_TARGET -marm -mfloat-abi=soft \
           -nostdlib -DMOS_FREESTANDING -O2 -Isrc/include"
 $ZIG $ARMFLAGS -Wl,-T,src/boot/link.ld -Wl,--gc-sections \
      -o build/masstelos.elf src/boot/start_arm.S $COMMON src/platform/arm/arm_main.c \
-     src/platform/arm/t117_hw.c build/t117_pinmap.c
+     src/platform/arm/t117_hw.c src/platform/arm/aeabi.c build/t117_pinmap.c
 $PY tools/elf2bin.py build/masstelos.elf build/masstelos.bin
 # The phone's loaders expect a 0x200-byte DHTB header and enter at +0x200.
 $PY tools/mkdhtb.py build/masstelos.bin build/masstelos.dhtb
@@ -153,7 +157,7 @@ $PY tools/mkdhtb.py build/masstelos.bin build/masstelos.dhtb
 # t117_hw.c). Not yet run on a TA-1272: keep masstelos.dhtb as the fallback.
 $ZIG $ARMFLAGS -DMOS_DCACHE -Wl,-T,src/boot/link.ld -Wl,--gc-sections \
      -o build/masstelos-dcache.elf src/boot/start_arm.S $COMMON src/platform/arm/arm_main.c \
-     src/platform/arm/t117_hw.c build/t117_pinmap.c
+     src/platform/arm/t117_hw.c src/platform/arm/aeabi.c build/t117_pinmap.c
 $PY tools/elf2bin.py build/masstelos-dcache.elf build/masstelos-dcache.bin
 $PY tools/mkdhtb.py build/masstelos-dcache.bin build/masstelos-dcache.dhtb
 
@@ -169,6 +173,7 @@ echo "== tests =="
 ./build/mostest
 ./build/mcrtest
 ./build/mcrpacktest
+$PY tests/fat/run.py build/fattest
 
 echo "== ui frame =="
 ./build/moshost --image build/games.img --ppm build/frame.ppm >/dev/null
