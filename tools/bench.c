@@ -30,6 +30,9 @@
 
 #define W 240
 #define H 320
+#ifndef BENCH_N
+#define BENCH_N 1000
+#endif
 
 static u32 g_ms;
 static void b_uart(const char *d, unsigned n) { (void)d; (void)n; }
@@ -45,6 +48,17 @@ const mos_platform *mos_plat = &b_plat;
 static u16 g_px[W * H];
 static u16 g_src[W * H];
 
+/* FNV-1a of the frame: equal hashes before and after a change mean the
+ * screen is pixel-identical. */
+static unsigned fb_hash(void)
+{
+    unsigned h = 2166136261u;
+    for (int i = 0; i < W * H; i++) {
+        h = (h ^ g_px[i]) * 16777619u;
+    }
+    return h;
+}
+
 static double now_us(void)
 {
     struct timespec t;
@@ -58,7 +72,7 @@ static double now_us(void)
         for (int i = 0; i < (n); i++) {                                                          \
             body;                                                                                \
         }                                                                                        \
-        printf("  %-26s %9.1f us\n", label, (now_us() - t0_) / (n));                             \
+        printf("  %-26s %9.1f us  fb %08x\n", label, (now_us() - t0_) / (n), fb_hash());         \
     } while (0)
 
 int main(void)
@@ -66,14 +80,18 @@ int main(void)
     mos_fb fb;
     mos_fb_attach(&fb, g_px, W, H);
     mos_shell sh;
-    const int N = 1000;
+    const int N = BENCH_N;
 
     printf("per frame, averaged over %d:\n", N);
 
     /* Static screens: what a key press costs. */
-    const char *names[] = {"HOME", "APPS (menu)", "CALC", "SETTINGS"};
-    const int screens[] = {MOS_SCREEN_HOME, MOS_SCREEN_APPS, MOS_SCREEN_CALC, MOS_SCREEN_SETTINGS};
-    for (int s = 0; s < 4; s++) {
+    const char *names[] = {"HOME", "APPS (menu)", "GAMES", "CLOCK", "SETTINGS", "CALC",
+                           "CALENDAR", "STOPWATCH", "CONVERTER", "TORCH", "SNAKE (ready)"};
+    const int screens[] = {MOS_SCREEN_HOME,     MOS_SCREEN_APPS,     MOS_SCREEN_GAMES,
+                           MOS_SCREEN_CLOCK,    MOS_SCREEN_SETTINGS, MOS_SCREEN_CALC,
+                           MOS_SCREEN_CALENDAR, MOS_SCREEN_STOPWATCH, MOS_SCREEN_CONVERTER,
+                           MOS_SCREEN_TORCH,    MOS_SCREEN_SNAKE};
+    for (int s = 0; s < (int)(sizeof(screens) / sizeof(screens[0])); s++) {
         mos_shell_init(&sh);
         mos_shell_set_time(&sh, 2026, 12, 18, 10, 8, 30);
         sh.screen = screens[s];
@@ -103,6 +121,22 @@ int main(void)
     g_ms = 1000;
     mos_shell_handle(&sh, MOS_KEY_OK); /* start */
     TIME("STOPWATCH, running", N, (g_ms += 37, mos_shell_draw(&sh, &fb)));
+
+    /* Snake running: one step every frame (worst case, a 60-cell snake). */
+    mos_shell_init(&sh);
+    sh.screen = MOS_SCREEN_SNAKE;
+    g_ms = 1000;
+    mos_shell_handle(&sh, MOS_KEY_5);
+    sh.snake.len = 60;
+    TIME("SNAKE, stepping", N,
+         (sh.snake.state = MOS_SNAKE_RUN, sh.snake.head = (sh.snake.head + 1) % MOS_SNAKE_CELLS,
+          mos_shell_draw(&sh, &fb)));
+
+    /* The alarm screen pulses twice a second. */
+    mos_shell_init(&sh);
+    sh.ringing = 1;
+    sh.screen = MOS_SCREEN_RING;
+    TIME("RING, pulsing", N, (sh.ring_phase = i & 1, mos_shell_draw(&sh, &fb)));
 
     /* One composited frame of the app open transition (endpoints are rendered
      * once when it starts; this is the per-frame cost after that). */

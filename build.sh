@@ -106,7 +106,7 @@ if uname -s 2>/dev/null | grep -qiE 'mingw|msys|cygwin'; then
 fi
 
 echo "== tests =="
-$ZIG $CFLAGS -o build/mostest $COMMON tests/test_main.c
+$ZIG $CFLAGS -DMOS_SELFTEST -o build/mostest $COMMON tests/test_main.c
 
 # MCR has its own suite: it builds VXP images in memory and drives the runtime
 # end to end, so a regression in MCR cannot hide behind the OS tests.

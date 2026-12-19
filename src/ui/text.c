@@ -226,6 +226,94 @@ static int round_cover(int px, int py, int x, int y, int w, int h, int r)
     return n;
 }
 
+/* Coverage by table. With 2r <= w and 2r <= h every box edge and every corner
+ * zone lies on pixel boundaries, so a pixel is either outside (0), inside and
+ * clear of the corners (16), or in a corner zone, where its coverage depends
+ * only on r and its distance (i, j) in pixels from the two nearest edges: the
+ * sample offsets 1,3,5,7 are symmetric, so all four corners mirror one table.
+ * Each radius's r*r table is filled once, from round_cover itself, so the
+ * result is identical; other cases (a clamped radius) still take round_cover. */
+#define COV_MAX_R 32
+#ifdef MOS_SELFTEST
+int mos_fb_slow_paths; /* tests: 1 = draw with the sampled reference only */
+#define FAST_OK (!mos_fb_slow_paths)
+#else
+#define FAST_OK 1
+#endif
+static u8 g_cov[COV_MAX_R * (COV_MAX_R + 1) * (2 * COV_MAX_R + 1) / 6];
+static u8 g_cov_ready[COV_MAX_R + 1];
+
+static void cov_fill(int r)
+{
+    u8 *t = g_cov + (r - 1) * r * (2 * r - 1) / 6;   /* sum of k*k for k < r */
+    for (int j = 0; j < r; j++) {
+        for (int i = 0; i < r; i++) {
+            t[j * r + i] = (u8)round_cover(i, j, 0, 0, 2 * r, 2 * r, r);
+        }
+    }
+    g_cov_ready[r] = 1;
+}
+
+/* 1 <= r <= COV_MAX_R. */
+static inline const u8 *cov_table(int r)
+{
+    if (!g_cov_ready[r]) {
+        cov_fill(r);
+    }
+    return g_cov + (r - 1) * r * (2 * r - 1) / 6;
+}
+
+static int cover_fast(int px, int py, int x, int y, int w, int h, int r)
+{
+    if (w <= 0 || h <= 0) {
+        return 0;
+    }
+    if (!FAST_OK || r < 0 || r * 2 > w || r * 2 > h || r > COV_MAX_R) {
+        return round_cover(px, py, x, y, w, h, r);
+    }
+    if (px < x || px >= x + w || py < y || py >= y + h) {
+        return 0;
+    }
+    int i = px - x;
+    if (i >= r) {
+        i = x + w - 1 - px;
+        if (i >= r) {
+            return 16;
+        }
+    }
+    int j = py - y;
+    if (j >= r) {
+        j = y + h - 1 - py;
+        if (j >= r) {
+            return 16;
+        }
+    }
+    return cov_table(r)[j * r + i];
+}
+
+#ifdef MOS_SELFTEST
+/* Test hook: pixels where the table disagrees with the sampled coverage, over
+ * every pixel around many boxes (offset, size, radius, clamped radii too). */
+int mos_fb_cover_mismatches(void)
+{
+    int bad = 0;
+    for (int r = 0; r <= COV_MAX_R + 2; r++) {
+        for (int w = 1; w <= 2 * r + 6; w += (w < 2 * r - 2 ? 3 : 1)) {
+            for (int h = 1; h <= 2 * r + 6; h += (h < 2 * r - 2 ? 3 : 1)) {
+                const int x = 3 + (r & 3), y = 5 - (r & 1);
+                for (int py = y - 2; py < y + h + 2; py++) {
+                    for (int px = x - 2; px < x + w + 2; px++) {
+                        bad += cover_fast(px, py, x, y, w, h, r) !=
+                               round_cover(px, py, x, y, w, h, r);
+                    }
+                }
+            }
+        }
+    }
+    return bad;
+}
+#endif
+
 void mos_fb_round(const mos_fb *fb, int x, int y, int w, int h, int r, u16 color, int alpha)
 {
     if (w <= 0 || h <= 0) {
@@ -244,13 +332,31 @@ void mos_fb_round(const mos_fb *fb, int x, int y, int w, int h, int r, u16 color
     mos_fb_blend(fb, x, y + r, w, h - 2 * r, color, alpha);
     mos_fb_blend(fb, x + r, y, w - 2 * r, r, color, alpha);
     mos_fb_blend(fb, x + r, y + h - r, w - 2 * r, r, color, alpha);
+    if (FAST_OK && r > 0 && r <= COV_MAX_R) {
+        /* The four corners mirror one table (see cover_fast); 2r <= w, h here,
+         * so they never overlap. */
+        const u8 *t = cov_table(r);
+        for (int j = 0; j < r; j++) {
+            for (int i = 0; i < r; i++) {
+                const int a = t[j * r + i] * alpha / 16;
+                if (a <= 0) {
+                    continue;
+                }
+                blend_px(fb, x + i, y + j, color, a);
+                blend_px(fb, x + w - 1 - i, y + j, color, a);
+                blend_px(fb, x + i, y + h - 1 - j, color, a);
+                blend_px(fb, x + w - 1 - i, y + h - 1 - j, color, a);
+            }
+        }
+        return;
+    }
     for (int cy = 0; cy < 2; cy++) {
         const int by = cy == 0 ? y : y + h - r;
         for (int cx = 0; cx < 2; cx++) {
             const int bx = cx == 0 ? x : x + w - r;
             for (int py = by; py < by + r; py++) {
                 for (int px = bx; px < bx + r; px++) {
-                    const int c = round_cover(px, py, x, y, w, h, r);
+                    const int c = cover_fast(px, py, x, y, w, h, r);
                     blend_px(fb, px, py, color, c * alpha / 16);
                 }
             }
@@ -276,7 +382,7 @@ void mos_fb_round_grad(const mos_fb *fb, int x, int y, int w, int h, int r, u16 
         for (int col = 0; col < w; col++) {
             const int px = x + col;
             if (corner_row && (col < r || col >= w - r)) {
-                blend_px(fb, px, py, c, round_cover(px, py, x, y, w, h, r) * 16);
+                blend_px(fb, px, py, c, cover_fast(px, py, x, y, w, h, r) * 16);
             } else {
                 blend_px(fb, px, py, c, 256);
             }
@@ -328,6 +434,37 @@ void mos_fb_round_ring(const mos_fb *fb, int x, int y, int w, int h, int r, int 
         return;
     }
     const int ir = r - t > 0 ? r - t : 0;
+    const int iw = w - 2 * t, ih = h - 2 * t;
+    const int inner_empty = iw <= 0 || ih <= 0;
+    if (FAST_OK && r >= 0 && r * 2 <= w && r * 2 <= h && r <= COV_MAX_R &&
+        (inner_empty || (ir * 2 <= iw && ir * 2 <= ih && ir <= COV_MAX_R))) {
+        /* Only the K = max(r, t) columns at each end of a row can be partly
+         * covered. Between them the outer box covers fully and the inner box
+         * covers fully on its own rows, nothing elsewhere: so the middle of a
+         * row is either solid ring or hollow. */
+        const int k = r > t ? r : t;
+        const int left = k < w ? x + k : x + w;
+        const int right = x + w - k > left ? x + w - k : left;
+        for (int py = y; py < y + h; py++) {
+            for (int px = x; px < x + w; px++) {
+                if (px == left && right > left) {
+                    if (inner_empty || py < y + t || py >= y + h - t) {
+                        for (int q = left; q < right; q++) {
+                            blend_px(fb, q, py, color, 256);
+                        }
+                    }
+                    px = right - 1;     /* > left - 1, so the loop moves on */
+                    continue;
+                }
+                const int c = cover_fast(px, py, x, y, w, h, r) -
+                              cover_fast(px, py, x + t, y + t, iw, ih, ir);
+                if (c > 0) {
+                    blend_px(fb, px, py, color, c * 16);
+                }
+            }
+        }
+        return;
+    }
     for (int py = y; py < y + h; py++) {
         const int edge_row = py < y + t + r || py >= y + h - t - r;
         for (int px = x; px < x + w; px++) {
@@ -335,8 +472,8 @@ void mos_fb_round_ring(const mos_fb *fb, int x, int y, int w, int h, int r, int 
                 px = x + w - t - 1; /* skip the hollow middle of the row */
                 continue;
             }
-            const int outer = round_cover(px, py, x, y, w, h, r);
-            const int inner = round_cover(px, py, x + t, y + t, w - 2 * t, h - 2 * t, ir);
+            const int outer = cover_fast(px, py, x, y, w, h, r);
+            const int inner = cover_fast(px, py, x + t, y + t, w - 2 * t, h - 2 * t, ir);
             const int c = outer - inner;
             if (c > 0) {
                 blend_px(fb, px, py, color, c * 16);

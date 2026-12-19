@@ -2493,6 +2493,54 @@ static void snake_food_ahead(mos_snake *s)
     s->food_y = s->by[s->head];
 }
 
+int mos_fb_cover_mismatches(void); /* src/ui/text.c, MOS_SELFTEST only */
+extern int mos_fb_slow_paths;      /* idem: 1 forces the sampled reference */
+
+/* The corner-coverage table and the fast round/ring paths must draw exactly
+ * what the sampled reference draws, pixel for pixel. */
+static void test_cover_table(void)
+{
+    CHECK_EQ(mos_fb_cover_mismatches(), 0);
+
+    enum { TW = 96, TH = 80 };
+    static u16 fast_px[TW * TH], slow_px[TW * TH], bg[TW * TH];
+    mos_fb fast, slow;
+    mos_fb_attach(&fast, fast_px, TW, TH);
+    mos_fb_attach(&slow, slow_px, TW, TH);
+    u32 seed = 12345;
+    for (int i = 0; i < TW * TH; i++) {
+        seed = seed * 1103515245u + 12345u;
+        bg[i] = (u16)(seed >> 9);
+    }
+    int bad = 0, shapes = 0;
+    static const int radii[] = {0, 1, 2, 3, 4, 5, 7, 10, 14, 20, 33, 36};
+    for (int ri = 0; ri < (int)(sizeof(radii) / sizeof(radii[0])); ri++) {
+        const int r = radii[ri];
+        for (int t = 1; t <= 9; t += 4) {
+            for (int w = 1; w <= 90; w += 13) {
+                for (int h = 1; h <= 74; h += 11) {
+                    const int x = (w * 7 + r) % 11 - 4;     /* some start off-screen */
+                    const int y = (h * 5 + t) % 9 - 3;
+                    const int alpha = 40 + (r * 37 + w) % 230;
+                    for (int pass = 0; pass < 2; pass++) {
+                        mos_fb *f = pass ? &slow : &fast;
+                        mos_fb_slow_paths = pass;
+                        memcpy(f->pixels, bg, sizeof(bg));
+                        mos_fb_round(f, x, y, w, h, r, 0xF81F, alpha);
+                        mos_fb_round(f, x + 3, y + 2, w, h, r, 0x07E0, 256);
+                        mos_fb_round_ring(f, x + 1, y + 1, w, h, r, t, 0x001F);
+                    }
+                    mos_fb_slow_paths = 0;
+                    bad += memcmp(fast_px, slow_px, sizeof(fast_px)) != 0;
+                    shapes++;
+                }
+            }
+        }
+    }
+    CHECK(shapes > 1500);
+    CHECK_EQ(bad, 0);
+}
+
 static void test_snake(void)
 {
     static mos_snake s;
@@ -4606,6 +4654,7 @@ int main(void)
     test_time_rtc_vibe();
     test_alarm_and_clock();
     test_snake();
+    test_cover_table();
     test_file_manager();
     test_file_options();
     test_fb_ops_cache();
