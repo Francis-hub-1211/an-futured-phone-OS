@@ -1577,14 +1577,16 @@ static void test_shell_anim(void)
     CHECK_EQ(sh.anim_phase, 0);
     CHECK_EQ(mos_shell_draw_anim(&sh, &fb, 1000), 0);
 
-    /* Open an app: HOME -> APPS (not animated) then APPS -> CLOCK (animated). */
+    /* Open an app: HOME -> APPS (the menu rises) then APPS -> CLOCK (zoom). */
     mos_shell_handle(&sh, MOS_KEY_OK);          /* HOME -> APPS */
     CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
-    CHECK_EQ(sh.anim_phase, 0);                 /* HOME->APPS is not an app open */
+    CHECK_EQ(sh.anim_phase, 1);
+    CHECK_EQ(sh.anim_kind, MOS_ANIM_RISE);      /* not an app open */
     sh.app = 5;                                 /* Clock tile */
     mos_shell_handle(&sh, MOS_KEY_OK);          /* APPS -> CLOCK */
     CHECK_EQ(sh.screen, MOS_SCREEN_CLOCK);
-    CHECK_EQ(sh.anim_phase, 1);                 /* open armed */
+    CHECK_EQ(sh.anim_phase, 1);                 /* open armed, replacing the rise */
+    CHECK_EQ(sh.anim_kind, MOS_ANIM_ZOOM);
     CHECK_EQ(sh.anim_dir, 1);
 
     /* The pure destination (CLOCK) for comparison. */
@@ -1670,6 +1672,168 @@ static void test_shell_anim(void)
     CHECK(memcmp(g_fb_pixels, ref2, sizeof(ref2)) == 0);
 }
 
+
+/* Count of pixels that differ between the frame buffer and ref. */
+static int fb_diff_count(const u16 *ref)
+{
+    int d = 0;
+    for (int i = 0; i < FB_W * FB_H; i++) {
+        d += g_fb_pixels[i] != ref[i];
+    }
+    return d;
+}
+
+/* Runs a frame-pair transition: the first frame is mixed (neither end), the
+ * middle too, and after its time the frame is exactly the new screen. */
+static void check_anim_run(mos_shell *sh, mos_fb *fb, int kind, u32 dur, u32 t0,
+                           const u16 *old_frame)
+{
+    static u16 want[FB_W * FB_H];
+    CHECK_EQ(sh->anim_phase, 1);
+    CHECK_EQ(sh->anim_kind, kind);
+    /* the new screen, drawn without the transition (a copy of the shell, so
+     * the real one keeps its pending run) */
+    static mos_shell copy;
+    memcpy(&copy, sh, sizeof(copy));
+    copy.anim_phase = 0;
+    mos_shell_draw(&copy, fb);
+    memcpy(want, g_fb_pixels, sizeof(want));
+    /* the frame buffer shows the old screen when the run starts */
+    memcpy(g_fb_pixels, old_frame, sizeof(want));
+    CHECK_EQ(mos_shell_draw_anim(sh, fb, t0), 1);
+    CHECK_EQ(sh->anim_phase, 2);
+    CHECK(fb_diff_count(want) > 0);
+    CHECK_EQ(mos_shell_draw_anim(sh, fb, t0 + dur / 2), 1);
+    CHECK(fb_diff_count(want) > 0);
+    CHECK(fb_diff_count(old_frame) > 0);
+    CHECK_EQ(mos_shell_draw_anim(sh, fb, t0 + dur + 1), 0);
+    CHECK_EQ(sh->anim_phase, 0);
+    CHECK_EQ(fb_diff_count(want), 0);
+}
+
+/* Transitions besides the app zoom: Home <-> menu, the menu highlight,
+ * pop-ups, Settings levels, Calendar months. */
+static void test_shell_anim_more(void)
+{
+    mos_fb fb;
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+    static mos_shell sh;
+    static u16 old_frame[FB_W * FB_H];
+    mos_shell_init(&sh);
+    mos_shell_set_time(&sh, 2026, 12, 19, 14, 5, 0);
+
+    /* Home -> menu rises; menu -> Home sinks. */
+    mos_shell_draw(&sh, &fb);
+    memcpy(old_frame, g_fb_pixels, sizeof(old_frame));
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    check_anim_run(&sh, &fb, MOS_ANIM_RISE, MOS_SHELL_RISE_MS, 100, old_frame);
+    memcpy(old_frame, g_fb_pixels, sizeof(old_frame));
+    mos_shell_handle(&sh, MOS_KEY_BACK);
+    CHECK_EQ(sh.screen, MOS_SCREEN_HOME);
+    check_anim_run(&sh, &fb, MOS_ANIM_SINK, MOS_SHELL_RISE_MS, 1000, old_frame);
+
+    /* Menu highlight glides; a key in the middle ends it and is handled. */
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    sh.anim_phase = 0;
+    mos_shell_draw(&sh, &fb);
+    static u16 at0[FB_W * FB_H];
+    memcpy(at0, g_fb_pixels, sizeof(at0));
+    mos_shell_handle(&sh, MOS_KEY_RIGHT);
+    CHECK_EQ(sh.app, 1);
+    CHECK_EQ(sh.anim_kind, MOS_ANIM_GLIDE);
+    CHECK_EQ(sh.anim_glide_from, 0);
+    static u16 at1[FB_W * FB_H];
+    {
+        static mos_shell copy;
+        memcpy(&copy, &sh, sizeof(copy));
+        copy.anim_phase = 0;
+        mos_shell_draw(&copy, &fb);
+        memcpy(at1, g_fb_pixels, sizeof(at1));
+    }
+    CHECK_EQ(mos_shell_draw_anim(&sh, &fb, 2000), 1);
+    mos_shell_draw_anim(&sh, &fb, 2000 + MOS_SHELL_GLIDE_MS / 2);
+    CHECK(fb_diff_count(at0) > 0);
+    CHECK(fb_diff_count(at1) > 0);
+    mos_shell_handle(&sh, MOS_KEY_RIGHT);      /* not swallowed */
+    CHECK_EQ(sh.app, 2);
+    CHECK_EQ(sh.anim_phase, 1);
+    CHECK_EQ(sh.anim_glide_from, 1);
+    mos_shell_draw_anim(&sh, &fb, 3000);
+    CHECK_EQ(mos_shell_draw_anim(&sh, &fb, 3000 + MOS_SHELL_GLIDE_MS + 1), 0);
+    {
+        static mos_shell copy;
+        memcpy(&copy, &sh, sizeof(copy));
+        mos_shell_draw(&copy, &fb);
+        memcpy(at1, g_fb_pixels, sizeof(at1));
+        mos_shell_draw_anim(&sh, &fb, 3100);
+        CHECK_EQ(fb_diff_count(at1), 0);
+    }
+
+    /* Calendar: next month pushes left, previous pushes right. */
+    sh.app = 2;
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.screen, MOS_SCREEN_CALENDAR);
+    sh.anim_phase = 0;
+    mos_shell_draw(&sh, &fb);
+    memcpy(old_frame, g_fb_pixels, sizeof(old_frame));
+    const int m0 = sh.cal.year * 12 + sh.cal.month;
+    for (int i = 0; i < 7 && sh.cal.year * 12 + sh.cal.month == m0; i++) {
+        mos_shell_handle(&sh, MOS_KEY_DOWN);    /* a week at a time */
+    }
+    CHECK(sh.cal.year * 12 + sh.cal.month == m0 + 1);
+    check_anim_run(&sh, &fb, MOS_ANIM_PUSH_L, MOS_SHELL_PUSH_MS, 4000, old_frame);
+    memcpy(old_frame, g_fb_pixels, sizeof(old_frame));
+    for (int i = 0; i < 7 && sh.cal.year * 12 + sh.cal.month == m0 + 1; i++) {
+        mos_shell_handle(&sh, MOS_KEY_UP);
+    }
+    CHECK(sh.cal.year * 12 + sh.cal.month == m0);
+    check_anim_run(&sh, &fb, MOS_ANIM_PUSH_R, MOS_SHELL_PUSH_MS, 5000, old_frame);
+
+    /* Settings: going in pushes left, back pushes right. */
+    mos_shell_handle(&sh, MOS_KEY_BACK);
+    sh.anim_phase = 0;
+    sh.app = 6;
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.screen, MOS_SCREEN_SETTINGS);
+    sh.anim_phase = 0;
+    mos_shell_draw(&sh, &fb);
+    memcpy(old_frame, g_fb_pixels, sizeof(old_frame));
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.setapp.level, MOS_SET_LEVEL_ITEMS);
+    check_anim_run(&sh, &fb, MOS_ANIM_PUSH_L, MOS_SHELL_PUSH_MS, 6000, old_frame);
+    memcpy(old_frame, g_fb_pixels, sizeof(old_frame));
+    mos_shell_handle(&sh, MOS_KEY_BACK);
+    CHECK_EQ(sh.setapp.level, MOS_SET_LEVEL_GROUPS);
+    check_anim_run(&sh, &fb, MOS_ANIM_PUSH_R, MOS_SHELL_PUSH_MS, 7000, old_frame);
+
+    /* Games: the Options pop-up rises and sinks. */
+    mos_shell_handle(&sh, MOS_KEY_BACK);
+    sh.anim_phase = 0;
+    sh.app = 0;
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.screen, MOS_SCREEN_GAMES);
+    sh.anim_phase = 0;
+    mos_shell_add_name(&sh, "Tank City");
+    mos_shell_draw(&sh, &fb);
+    memcpy(old_frame, g_fb_pixels, sizeof(old_frame));
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);
+    if (sh.games.menu_open) {
+        check_anim_run(&sh, &fb, MOS_ANIM_RISE, MOS_SHELL_RISE_MS, 8000, old_frame);
+        memcpy(old_frame, g_fb_pixels, sizeof(old_frame));
+        mos_shell_handle(&sh, MOS_KEY_BACK);
+        CHECK_EQ(sh.games.menu_open, 0);
+        check_anim_run(&sh, &fb, MOS_ANIM_SINK, MOS_SHELL_RISE_MS, 9000, old_frame);
+    } else {
+        CHECK(!"Options did not open in Games");
+    }
+
+    /* A change that leaves the picture as it was moves nothing. */
+    sh.anim_kind = MOS_ANIM_FADE;
+    sh.anim_phase = 1;
+    mos_shell_draw(&sh, &fb);
+    CHECK_EQ(mos_shell_draw_anim(&sh, &fb, 10000), 0);
+    CHECK_EQ(sh.anim_phase, 0);
+}
 
 /* ------------------------------------------------ memory card (mos_sd) -- */
 
@@ -3417,6 +3581,7 @@ int main(void)
     test_lcd_changed_only();
     test_lcd_send_time();
     test_shell_anim();
+    test_shell_anim_more();
     test_file_manager();
     test_file_options();
     test_fb_ops_cache();

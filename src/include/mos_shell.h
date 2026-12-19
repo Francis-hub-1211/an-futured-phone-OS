@@ -103,6 +103,15 @@ typedef struct {
     int anim_to_screen;
     u32 anim_start_ms;
     int anim_icon_cx, anim_icon_cy;
+    /* Which transition (MOS_ANIM_*). Every kind but ZOOM works on two whole
+     * frames: what the screen showed when the key came (the frame buffer is
+     * taken as it is) and the new screen, limited to the rectangle where they
+     * differ (anim_rx/ry/rw/rh). A key during one of those ends it at once and
+     * is handled; only ZOOM swallows keys while it runs. anim_glide_from is
+     * the menu button the highlight leaves (GLIDE). */
+    int anim_kind;
+    int anim_rx, anim_ry, anim_rw, anim_rh;
+    int anim_glide_from;
     /* File manager: focused file and first visible row (among the files the
      * user sees, hidden '.' files excluded). */
     int files_sel;
@@ -166,6 +175,36 @@ int mos_shell_draw_anim(mos_shell *sh, const mos_fb *fb, u32 now_ms);
 
 /* Duration of the open/close transition. */
 #define MOS_SHELL_ANIM_MS 220u
+
+/* Transitions (anim_kind):
+ *   ZOOM   app opens from / closes to its menu button (anim_dir 1 / 2)
+ *   RISE   the new picture comes up from below and fades in: Home -> menu,
+ *          a pop-up opening (File manager layers, Games options and info,
+ *          Settings notes)
+ *   SINK   the old picture goes down and fades out: menu -> Home, a pop-up
+ *          closing
+ *   PUSH_L / PUSH_R  the new picture pushes the old one out sideways:
+ *          Settings going in (L) and back (R), Calendar to the next (L) or
+ *          previous (R) month
+ *   FADE   cross-fade: to and from the loading screen, File manager layers
+ *          that replace one another, the menu scrolling a row
+ *   GLIDE  the menu highlight slides from one button to the next */
+enum {
+    MOS_ANIM_ZOOM = 0,
+    MOS_ANIM_RISE,
+    MOS_ANIM_SINK,
+    MOS_ANIM_PUSH_L,
+    MOS_ANIM_PUSH_R,
+    MOS_ANIM_FADE,
+    MOS_ANIM_GLIDE
+};
+#define MOS_SHELL_RISE_MS 180u
+#define MOS_SHELL_PUSH_MS 200u
+#define MOS_SHELL_FADE_MS 160u
+#define MOS_SHELL_GLIDE_MS 110u
+/* How far a RISE / SINK picture travels; Home <-> menu travels further. */
+#define MOS_SHELL_RISE_PX 24
+#define MOS_SHELL_RISE_HOME_PX 64
 /* Returns MOS_UI_PLAY when the selected game should start, MOS_UI_EXIT only
  * from the home screen. */
 int mos_shell_handle(mos_shell *sh, int key);

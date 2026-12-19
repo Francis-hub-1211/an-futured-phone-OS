@@ -356,6 +356,13 @@ static int grid_up(int app)
 }
 
 /* Nothing but the buttons: the focused app's name is the screen title. */
+/* Menu highlight in flight (GLIDE): set only while mos_shell_draw_anim draws
+ * a GLIDE frame. The highlight sits between button g_glide_from and the
+ * focused one, g_glide_t of the way (0..256). */
+static int g_glide_on;
+static int g_glide_from;
+static int g_glide_t;
+
 static void draw_apps(const mos_shell *sh, const mos_fb *fb)
 {
     const mos_palette *pal = pal_of(sh);
@@ -393,7 +400,36 @@ static void draw_apps(const mos_shell *sh, const mos_fb *fb)
     const int id = app_id(sh->app < napps ? sh->app : napps - 1);
     mos_ui_header(fb, k_app_names[id], MOS_NULL);
     const int k = sh->app - sh->app_top;
-    if (sh->app < napps && k >= 0 && k < MOS_SHELL_GRID_COLS * MOS_SHELL_GRID_ROWS) {
+    const int cells = MOS_SHELL_GRID_COLS * MOS_SHELL_GRID_ROWS;
+    const int kf = g_glide_from - sh->app_top;
+    if (g_glide_on && sh->app < napps && k >= 0 && k < cells && kf >= 0 && kf < cells &&
+        g_glide_from < napps) {
+        /* The highlight between two buttons; every button it overlaps is drawn
+         * again on top of it, so it passes behind them. */
+        const int fx = (kf % MOS_SHELL_GRID_COLS) * cell_w;
+        const int fy = top + (kf / MOS_SHELL_GRID_COLS) * cell_h;
+        const int tx = (k % MOS_SHELL_GRID_COLS) * cell_w;
+        const int ty = top + (k / MOS_SHELL_GRID_COLS) * cell_h;
+        const int hx = fx + (tx - fx) * g_glide_t / 256;
+        const int hy = fy + (ty - fy) * g_glide_t / 256;
+        mos_fb_round(fb, hx + 4, hy + 2, cell_w - 8, cell_h - 4, 20, pal->sel, 256);
+        mos_fb_round_ring(fb, hx + 4, hy + 2, cell_w - 8, cell_h - 4, 20, 2, pal->sel_edge);
+        for (int c = 0; c < cells; c++) {
+            const int i = sh->app_top + c;
+            if (i >= napps) {
+                break;
+            }
+            const int cx = (c % MOS_SHELL_GRID_COLS) * cell_w;
+            const int cy = top + (c / MOS_SHELL_GRID_COLS) * cell_h;
+            if (cx + cell_w <= hx || cx >= hx + cell_w || cy + cell_h <= hy || cy >= hy + cell_h) {
+                continue;
+            }
+            mos_ui_tile(fb, cx + (cell_w - tile) / 2, cy + (cell_h - tile) / 2, tile,
+                        k_app_icons[app_id(i)], MOS_NULL, k_app_tints[app_id(i)]);
+        }
+        return;
+    }
+    if (sh->app < napps && k >= 0 && k < cells) {
         const int cx = (k % MOS_SHELL_GRID_COLS) * cell_w;
         const int cy = top + (k / MOS_SHELL_GRID_COLS) * cell_h;
         mos_fb_round(fb, cx + 4, cy + 2, cell_w - 8, cell_h - 4, 20, pal->sel, 256);
@@ -1914,32 +1950,341 @@ static void menu_icon_center(const mos_shell *sh, const mos_fb *fb, int *cx, int
 
 static int shell_handle_key(mos_shell *sh, int key);
 
+/* --------------------------------------------- frame-pair transitions -- */
+
+/* a..b by t (0..256), per RGB565 channel, two channels at a time. */
+static inline u16 mix565(u16 a, u16 b, int t)
+{
+    const u32 sa = ((u32)a | (u32)a << 16) & 0x07E0F81Fu;
+    const u32 sb = ((u32)b | (u32)b << 16) & 0x07E0F81Fu;
+    const u32 t5 = (u32)(t * 32 / 256);
+    const u32 m = ((sa * (32u - t5) + sb * t5) >> 5) & 0x07E0F81Fu;
+    return (u16)(m | m >> 16);
+}
+
+/* Bounding box of the pixels that differ; 0 when the frames are equal. */
+static int frame_diff(const u16 *a, const u16 *b, int w, int h, int *rx, int *ry, int *rw,
+                      int *rh)
+{
+    int top = -1;
+    int bottom = -1;
+    for (int y = 0; y < h; y++) {
+        if (mos_memcmp(a + y * w, b + y * w, (u32)w * 2u) != 0) {
+            if (top < 0) {
+                top = y;
+            }
+            bottom = y;
+        }
+    }
+    if (top < 0) {
+        return 0;
+    }
+    int left = w;
+    int right = -1;
+    for (int y = top; y <= bottom; y++) {
+        const u16 *pa = a + y * w;
+        const u16 *pb = b + y * w;
+        for (int x = 0; x < left; x++) {
+            if (pa[x] != pb[x]) {
+                left = x;
+                break;
+            }
+        }
+        for (int x = w - 1; x > right; x--) {
+            if (pa[x] != pb[x]) {
+                right = x;
+                break;
+            }
+        }
+    }
+    *rx = left;
+    *ry = top;
+    *rw = right - left + 1;
+    *rh = bottom - top + 1;
+    return 1;
+}
+
+static u32 anim_kind_ms(int kind)
+{
+    switch (kind) {
+    case MOS_ANIM_PUSH_L:
+    case MOS_ANIM_PUSH_R:
+        return MOS_SHELL_PUSH_MS;
+    case MOS_ANIM_FADE:
+        return MOS_SHELL_FADE_MS;
+    case MOS_ANIM_GLIDE:
+        return MOS_SHELL_GLIDE_MS;
+    default:
+        return MOS_SHELL_RISE_MS;
+    }
+}
+
+static int anim_glide(mos_shell *sh, const mos_fb *fb, u32 now_ms)
+{
+    if (sh->anim_phase == 1) {
+        sh->anim_start_ms = now_ms;
+        sh->anim_phase = 2;
+    }
+    const int e = anim_ease(now_ms - sh->anim_start_ms, MOS_SHELL_GLIDE_MS);
+    if (e >= 256 || sh->screen != MOS_SCREEN_APPS) {
+        sh->anim_phase = 0;
+        mos_shell_draw(sh, fb);
+        return 0;
+    }
+    g_glide_on = 1;
+    g_glide_from = sh->anim_glide_from;
+    g_glide_t = e;
+    mos_shell_draw(sh, fb);
+    g_glide_on = 0;
+    return 1;
+}
+
+/* RISE, SINK, PUSH_L/R, FADE: the old picture is what fb holds when the run
+ * starts; the new one is drawn once. Both are then mixed inside the
+ * rectangle where they differ. "from" lives in the scene cache (g_anim_from),
+ * which is marked empty, as the ZOOM does. */
+static int anim_frames(mos_shell *sh, const mos_fb *fb, u32 now_ms)
+{
+    const int W = fb->width;
+    const int H = fb->height;
+    const u32 bytes = (u32)W * (u32)H * 2u;
+    if (sh->anim_phase == 1) {
+        mos_memcpy(g_anim_to, fb->pixels, bytes);       /* old picture, for now */
+        mos_shell_draw(sh, fb);                         /* may use the scene cache */
+        mos_memcpy(g_anim_from, g_anim_to, bytes);
+        g_scene_valid = 0;
+        mos_memcpy(g_anim_to, fb->pixels, bytes);
+        if (!frame_diff(g_anim_from, g_anim_to, W, H, &sh->anim_rx, &sh->anim_ry, &sh->anim_rw,
+                        &sh->anim_rh)) {
+            sh->anim_phase = 0;                         /* nothing to move */
+            return 0;
+        }
+        sh->anim_start_ms = now_ms;
+        sh->anim_phase = 2;
+    }
+    const int e = anim_ease(now_ms - sh->anim_start_ms, anim_kind_ms(sh->anim_kind));
+    if (e >= 256) {
+        sh->anim_phase = 0;
+        mos_shell_draw(sh, fb);
+        return 0;
+    }
+
+    const u16 *from = g_anim_from;
+    const u16 *to = g_anim_to;
+    u16 *px = fb->pixels;
+    const int rx = sh->anim_rx;
+    const int ry = sh->anim_ry;
+    const int rw = sh->anim_rw;
+    const int rh = sh->anim_rh;
+    mos_memcpy(px, to, bytes);                          /* outside the box: equal */
+
+    const int home = sh->anim_from_screen == MOS_SCREEN_HOME ||
+                     sh->anim_to_screen == MOS_SCREEN_HOME;
+    const int dist = home ? MOS_SHELL_RISE_HOME_PX : MOS_SHELL_RISE_PX;
+    switch (sh->anim_kind) {
+    case MOS_ANIM_RISE: {
+        /* The new picture starts dist pixels low and fades in as it rises. */
+        const int off = (256 - e) * dist / 256;
+        for (int y = ry; y < ry + rh; y++) {
+            const int sy = y + off;
+            u16 *d = px + y * W;
+            const u16 *f = from + y * W;
+            if (sy >= ry + rh) {
+                mos_memcpy(d + rx, f + rx, (u32)rw * 2u);
+                continue;
+            }
+            const u16 *t = to + sy * W;
+            for (int x = rx; x < rx + rw; x++) {
+                d[x] = mix565(f[x], t[x], e);
+            }
+        }
+        break;
+    }
+    case MOS_ANIM_SINK: {
+        /* The old picture drops dist pixels and fades out over the new one. */
+        const int off = e * dist / 256;
+        for (int y = ry; y < ry + rh; y++) {
+            const int sy = y - off;
+            if (sy < ry) {
+                continue;                               /* already uncovered */
+            }
+            u16 *d = px + y * W;
+            const u16 *f = from + sy * W;
+            const u16 *t = to + y * W;
+            for (int x = rx; x < rx + rw; x++) {
+                d[x] = mix565(f[x], t[x], e);
+            }
+        }
+        break;
+    }
+    case MOS_ANIM_PUSH_L:
+    case MOS_ANIM_PUSH_R: {
+        const int dx = e * rw / 256;
+        const int left = sh->anim_kind == MOS_ANIM_PUSH_L;
+        for (int y = ry; y < ry + rh; y++) {
+            u16 *d = px + y * W + rx;
+            const u16 *f = from + y * W + rx;
+            const u16 *t = to + y * W + rx;
+            if (left) {
+                /* old moves left by dx, new follows from the right */
+                mos_memcpy(d, f + dx, (u32)(rw - dx) * 2u);
+                mos_memcpy(d + (rw - dx), t, (u32)dx * 2u);
+            } else {
+                mos_memcpy(d, t + (rw - dx), (u32)dx * 2u);
+                mos_memcpy(d + dx, f, (u32)(rw - dx) * 2u);
+            }
+        }
+        break;
+    }
+    default: /* FADE */
+        for (int y = ry; y < ry + rh; y++) {
+            u16 *d = px + y * W;
+            const u16 *f = from + y * W;
+            const u16 *t = to + y * W;
+            for (int x = rx; x < rx + rw; x++) {
+                d[x] = mix565(f[x], t[x], e);
+            }
+        }
+        break;
+    }
+    return 1;
+}
+
+/* What decides the transition, taken before a key is handled. */
+typedef struct {
+    int screen;
+    int app, app_top;
+    int files_mode;
+    int games_popup;
+    int set_level, set_notice;
+    int cal_month;      /* year * 12 + month */
+} anim_state;
+
+static anim_state anim_snap(const mos_shell *sh)
+{
+    anim_state a;
+    a.screen = sh->screen;
+    a.app = sh->app;
+    a.app_top = sh->app_top;
+    a.files_mode = sh->files_mode;
+    a.games_popup = sh->games.menu_open || sh->games.info_open;
+    a.set_level = sh->setapp.level;
+    a.set_notice = sh->setapp.notice;
+    a.cal_month = sh->cal.year * 12 + sh->cal.month;
+    return a;
+}
+
+/* The transition for a change from b to the shell's state now, or -1. Sets
+ * anim_dir (ZOOM) and anim_glide_from (GLIDE). */
+static int anim_pick(mos_shell *sh, const anim_state *b)
+{
+    const int from = b->screen;
+    const int to = sh->screen;
+    if (from == MOS_SCREEN_APPS && is_app_screen(to)) {
+        sh->anim_dir = 1;
+        return MOS_ANIM_ZOOM;
+    }
+    if (is_app_screen(from) && to == MOS_SCREEN_APPS) {
+        sh->anim_dir = 2;
+        return MOS_ANIM_ZOOM;
+    }
+    if (from == MOS_SCREEN_HOME && to == MOS_SCREEN_APPS) {
+        return MOS_ANIM_RISE;
+    }
+    if (from == MOS_SCREEN_APPS && to == MOS_SCREEN_HOME) {
+        return MOS_ANIM_SINK;
+    }
+    if (from != to) {
+        /* App to app: the loading screen and back. */
+        return MOS_ANIM_FADE;
+    }
+    switch (to) {
+    case MOS_SCREEN_APPS:
+        if (sh->app_top != b->app_top) {
+            return MOS_ANIM_FADE;
+        }
+        if (sh->app != b->app) {
+            sh->anim_glide_from = b->app;
+            return MOS_ANIM_GLIDE;
+        }
+        break;
+    case MOS_SCREEN_FILES:
+        if (b->files_mode == MOS_FILES_LIST && sh->files_mode != MOS_FILES_LIST) {
+            return MOS_ANIM_RISE;
+        }
+        if (b->files_mode != MOS_FILES_LIST && sh->files_mode == MOS_FILES_LIST) {
+            return MOS_ANIM_SINK;
+        }
+        if (b->files_mode != sh->files_mode) {
+            return MOS_ANIM_FADE;
+        }
+        break;
+    case MOS_SCREEN_GAMES: {
+        const int popup = sh->games.menu_open || sh->games.info_open;
+        if (!b->games_popup && popup) {
+            return MOS_ANIM_RISE;
+        }
+        if (b->games_popup && !popup) {
+            return MOS_ANIM_SINK;
+        }
+        break;
+    }
+    case MOS_SCREEN_SETTINGS:
+        if (!b->set_notice && sh->setapp.notice) {
+            return MOS_ANIM_RISE;
+        }
+        if (b->set_notice && !sh->setapp.notice) {
+            return MOS_ANIM_SINK;
+        }
+        if (sh->setapp.level > b->set_level) {
+            return MOS_ANIM_PUSH_L;
+        }
+        if (sh->setapp.level < b->set_level) {
+            return MOS_ANIM_PUSH_R;
+        }
+        break;
+    case MOS_SCREEN_CALENDAR: {
+        const int m = sh->cal.year * 12 + sh->cal.month;
+        if (m > b->cal_month) {
+            return MOS_ANIM_PUSH_L;
+        }
+        if (m < b->cal_month) {
+            return MOS_ANIM_PUSH_R;
+        }
+        break;
+    }
+    default:
+        break;
+    }
+    return -1;
+}
+
 int mos_shell_handle(mos_shell *sh, int key)
 {
-    /* While a transition is on screen, swallow input so a second press cannot
-     * start another one mid-flight. The animation is short (MOS_SHELL_ANIM_MS). */
+    /* The app open/close zoom swallows input while it runs, so a second press
+     * cannot start another one mid-flight (it is short, MOS_SHELL_ANIM_MS).
+     * Any other transition just ends: the key is handled and may start the
+     * next one from the picture on screen now. */
     if (sh->anim_phase == 2) {
-        return MOS_UI_NONE;
+        if (sh->anim_kind == MOS_ANIM_ZOOM) {
+            return MOS_UI_NONE;
+        }
+        sh->anim_phase = 0;
     }
     /* Short key tone, like a Nokia keypad, only where a speaker exists. */
     if (mos_audio_output()) {
         mos_audio_tone(1400, 18, 90, MOS_WAVE_SQUARE);
     }
-    const int from = sh->screen;
+    const anim_state before = anim_snap(sh);
     const int action = shell_handle_key(sh, key);
-    const int to = sh->screen;
-    /* Arm an open (menu -> app) or close (app -> menu) transition. */
-    if (from == MOS_SCREEN_APPS && is_app_screen(to)) {
-        sh->anim_phase = 1;
-        sh->anim_dir = 1;
-    } else if (is_app_screen(from) && to == MOS_SCREEN_APPS) {
-        sh->anim_phase = 1;
-        sh->anim_dir = 2;
-    } else {
+    const int kind = anim_pick(sh, &before);
+    if (kind < 0) {
         return action;
     }
-    sh->anim_from_screen = from;
-    sh->anim_to_screen = to;
+    sh->anim_kind = kind;
+    sh->anim_phase = 1;
+    sh->anim_from_screen = before.screen;
+    sh->anim_to_screen = sh->screen;
     return action;
 }
 
@@ -1956,6 +2301,13 @@ int mos_shell_draw_anim(mos_shell *sh, const mos_fb *fb, u32 now_ms)
         }
         mos_shell_draw(sh, fb);
         return 0;
+    }
+
+    if (sh->anim_kind == MOS_ANIM_GLIDE) {
+        return anim_glide(sh, fb, now_ms);
+    }
+    if (sh->anim_kind != MOS_ANIM_ZOOM) {
+        return anim_frames(sh, fb, now_ms);
     }
 
     if (sh->anim_phase == 1) {

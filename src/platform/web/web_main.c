@@ -564,9 +564,11 @@ static void step_shell(void)
     }
     /* Redraw when something changed or while an open/close animation plays. */
     if (g_need_redraw == 2 || g_shell.anim_phase != 0) {
-        if (mos_shell_draw_anim(&g_shell, &g_fb, g_now)) {
-            g_need_redraw = 2; /* keep the frame loop running until it finishes */
-        }
+        /* Something was drawn either way: the last call of a transition
+         * draws the settled screen, which must reach the panel too. */
+        g_need_redraw = mos_shell_draw_anim(&g_shell, &g_fb, g_now)
+                            ? 2   /* keep the frame loop running until it finishes */
+                            : 1;
         if (g_message_shown) {
             draw_message("NOT ON WEB", "Java games run in a", "blocking loop. Use .vxp.");
         }
