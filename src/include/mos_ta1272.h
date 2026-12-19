@@ -40,7 +40,26 @@ int ta1272_kpd_hw_init(void);
 
 /* Runtime: full-frame flush when the panel is ready (no-op otherwise), and the
  * next key press/repeat from the matrix (MOS_KEY_NONE when none). */
+/* Sends fb to the panel, only what changed since the last frame sent (a
+ * frame equal to it sends nothing). With a fast refresh attached (the chip's
+ * LCDC streaming the whole frame from RAM, see t117_hw.c) a changed frame
+ * goes that way; if it fails once, the byte path (changed rectangle only) is
+ * used from then on. */
 int ta1272_lcd_present(const mos_fb *fb);
+/* Full-frame refresh from fb's pixels by hardware; returns 0 when started. */
+typedef int (*ta1272_lcd_refresh_fn)(const mos_fb *fb);
+void ta1272_attach_lcd_refresh(ta1272_lcd_refresh_fn fn);
+/* Frames sent, frames skipped (unchanged), pixels sent on the byte path, and
+ * whether the fast refresh is in use. */
+typedef struct {
+    u32 sent;
+    u32 skipped;
+    u32 pixels;
+    int fast;
+} ta1272_lcd_stats;
+void ta1272_lcd_get_stats(ta1272_lcd_stats *out);
+/* Forgets the last frame sent (the next present sends everything). */
+void ta1272_lcd_invalidate(void);
 int ta1272_key_poll(u32 now_ms);
 
 /* The TA-1272 keymap as a driver layout (from ta1272_hw_extracted.h). */

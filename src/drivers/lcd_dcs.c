@@ -251,3 +251,48 @@ int mos_lcd_sleep(mos_lcd *lcd, int sleep)
     lcd->asleep = sleep != 0;
     return MOS_LCD_OK;
 }
+
+int mos_lcd_changed_rect(const u16 *now, const u16 *before, int w, int h, int *x, int *y,
+                         int *rw, int *rh)
+{
+    int top = -1;
+    int bottom = -1;
+    int left = w;
+    int right = -1;
+    if (now == MOS_NULL || before == MOS_NULL || w <= 0 || h <= 0) {
+        return 0;
+    }
+    for (int row = 0; row < h; row++) {
+        const u16 *a = now + row * w;
+        const u16 *b = before + row * w;
+        if (mos_memcmp(a, b, (u32)w * 2u) == 0) {
+            continue;
+        }
+        if (top < 0) {
+            top = row;
+        }
+        bottom = row;
+        int c = 0;
+        while (c < left && a[c] == b[c]) {
+            c++;
+        }
+        if (c < left) {
+            left = c;
+        }
+        c = w - 1;
+        while (c > right && a[c] == b[c]) {
+            c--;
+        }
+        if (c > right) {
+            right = c;
+        }
+    }
+    if (top < 0) {
+        return 0;
+    }
+    *x = left;
+    *y = top;
+    *rw = right - left + 1;
+    *rh = bottom - top + 1;
+    return 1;
+}

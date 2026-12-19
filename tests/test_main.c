@@ -2915,6 +2915,114 @@ static void test_lcd_vendor_seq(void)
     CHECK(!lcd.ready);
 }
 
+/* Only what changed reaches the panel; a fast full-frame refresh is used when
+ * attached and dropped after it fails (src/board/ta1272_drivers.c). */
+static int g_fast_calls;
+static int g_fast_fail;
+static const u16 *g_fast_last;
+static int fake_fast_refresh(const mos_fb *fb)
+{
+    g_fast_calls++;
+    g_fast_last = fb->pixels;
+    return g_fast_fail ? -1 : 0;
+}
+
+static void test_lcd_changed_only(void)
+{
+    static u16 a[240 * 320];
+    static u16 b[240 * 320];
+    int x, y, w, h;
+
+    /* the rectangle itself */
+    memset(a, 0, sizeof(a));
+    memset(b, 0, sizeof(b));
+    CHECK_EQ(mos_lcd_changed_rect(a, b, 240, 320, &x, &y, &w, &h), 0);
+    a[10 * 240 + 30] = 1;
+    a[50 * 240 + 7] = 1;
+    a[20 * 240 + 200] = 1;
+    CHECK_EQ(mos_lcd_changed_rect(a, b, 240, 320, &x, &y, &w, &h), 1);
+    CHECK_EQ(x, 7);
+    CHECK_EQ(y, 10);
+    CHECK_EQ(w, 200 - 7 + 1);
+    CHECK_EQ(h, 50 - 10 + 1);
+    memset(a, 0, sizeof(a));
+    a[319 * 240 + 239] = 5;
+    CHECK_EQ(mos_lcd_changed_rect(a, b, 240, 320, &x, &y, &w, &h), 1);
+    CHECK(x == 239 && y == 319 && w == 1 && h == 1);
+
+    /* through the board: first frame whole, then only the changed part */
+    mos_fb fb;
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+    panel_power_on(0x009305);
+    ta1272_attach_lcd_bus(&k_mock_bus);
+    ta1272_attach_lcd_refresh(MOS_NULL);
+    CHECK_EQ(ta1272_lcd_hw_init(), 0);
+    for (int i = 0; i < FB_W * FB_H; i++) {
+        g_fb_pixels[i] = (u16)(i * 13);
+    }
+    ta1272_lcd_stats st0, st1;
+    ta1272_lcd_get_stats(&st0);
+    CHECK_EQ(ta1272_lcd_present(&fb), MOS_LCD_OK);
+    ta1272_lcd_get_stats(&st1);
+    CHECK_EQ(st1.pixels - st0.pixels, 240u * 320u);
+    CHECK(memcmp(g_panel.gram, g_fb_pixels, sizeof(g_panel.gram)) == 0);
+    CHECK_EQ(st1.fast, 0);
+
+    /* a 3x2 change sends 6 pixels and the panel still equals the frame */
+    for (int r = 100; r < 102; r++) {
+        for (int c = 50; c < 53; c++) {
+            g_fb_pixels[r * 240 + c] ^= 0x1234;
+        }
+    }
+    CHECK_EQ(ta1272_lcd_present(&fb), MOS_LCD_OK);
+    ta1272_lcd_get_stats(&st0);
+    CHECK_EQ(st0.pixels - st1.pixels, 6u);
+    CHECK(memcmp(g_panel.gram, g_fb_pixels, sizeof(g_panel.gram)) == 0);
+    CHECK_EQ(g_panel.x0, 50);
+    CHECK_EQ(g_panel.x1, 52);
+    CHECK_EQ(g_panel.y0, 100);
+    CHECK_EQ(g_panel.y1, 101);
+    /* unchanged: skipped */
+    CHECK_EQ(ta1272_lcd_present(&fb), MOS_LCD_OK);
+    ta1272_lcd_get_stats(&st1);
+    CHECK_EQ(st1.skipped, st0.skipped + 1);
+    CHECK_EQ(st1.pixels, st0.pixels);
+    /* invalidate: everything again */
+    ta1272_lcd_invalidate();
+    CHECK_EQ(ta1272_lcd_present(&fb), MOS_LCD_OK);
+    ta1272_lcd_get_stats(&st0);
+    CHECK_EQ(st0.pixels - st1.pixels, 240u * 320u);
+
+    /* fast refresh attached: a changed frame goes there, nothing on the byte
+     * path; an unchanged one goes nowhere */
+    g_fast_calls = 0;
+    g_fast_fail = 0;
+    ta1272_attach_lcd_refresh(fake_fast_refresh);
+    ta1272_lcd_get_stats(&st0);
+    CHECK_EQ(st0.fast, 1);
+    const int bus_calls = g_panel.calls;
+    g_fb_pixels[5] ^= 1;
+    CHECK_EQ(ta1272_lcd_present(&fb), MOS_LCD_OK);
+    CHECK_EQ(g_fast_calls, 1);
+    CHECK(g_fast_last == g_fb_pixels);
+    CHECK_EQ(g_panel.calls, bus_calls);
+    CHECK_EQ(ta1272_lcd_present(&fb), MOS_LCD_OK);
+    CHECK_EQ(g_fast_calls, 1);
+    /* it fails once: the frame goes the byte path, and it is not tried again */
+    g_fast_fail = 1;
+    g_fb_pixels[6] ^= 1;
+    CHECK_EQ(ta1272_lcd_present(&fb), MOS_LCD_OK);
+    CHECK_EQ(g_fast_calls, 2);
+    CHECK(memcmp(g_panel.gram, g_fb_pixels, sizeof(g_panel.gram)) == 0);
+    g_fb_pixels[7] ^= 1;
+    CHECK_EQ(ta1272_lcd_present(&fb), MOS_LCD_OK);
+    CHECK_EQ(g_fast_calls, 2);
+    ta1272_lcd_get_stats(&st1);
+    CHECK_EQ(st1.fast, 0);
+    CHECK(memcmp(g_panel.gram, g_fb_pixels, sizeof(g_panel.gram)) == 0);
+    ta1272_attach_lcd_refresh(MOS_NULL);
+}
+
 static void test_lcd_driver(void)
 {
     static mos_lcd lcd;
@@ -3040,7 +3148,16 @@ static void test_lcd_driver(void)
         CHECK_EQ(ta1272_key_poll(t), MOS_KEY_NONE); /* the release is not a press */
     }
 
-    /* A bus failure at run time moves the device to ERROR. */
+    /* An unchanged frame sends nothing at all. */
+    {
+        const int calls = g_panel.calls;
+        CHECK_EQ(ta1272_lcd_present(&fb), MOS_LCD_OK);
+        CHECK_EQ(g_panel.calls, calls);
+    }
+
+    /* A bus failure at run time moves the device to ERROR (a changed frame,
+     * so something is sent). */
+    g_fb_pixels[100] ^= 0xFFFF;
     g_panel.fail_after = g_panel.calls;
     CHECK_EQ(ta1272_lcd_present(&fb), MOS_LCD_ERR_BUS);
     CHECK_EQ(mos_hw_get_status(MOS_DEV_LCD), MOS_HW_ERROR);
@@ -3275,6 +3392,7 @@ int main(void)
     test_kpd_driver();
     test_lcd_driver();
     test_lcd_vendor_seq();
+    test_lcd_changed_only();
     test_shell_anim();
     test_file_manager();
     test_file_options();

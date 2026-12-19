@@ -5,6 +5,13 @@
 #include "mos_string.h"
 #include "ta1272_hw_extracted.h"
 
+/* What the panel shows: a copy of the last frame sent (150 KB). */
+static u16 g_shown[TA1272_PANEL_W * TA1272_PANEL_H];
+static int g_shown_valid;
+static ta1272_lcd_refresh_fn g_refresh;
+static int g_refresh_failed;
+static ta1272_lcd_stats g_stats;
+
 static mos_lcd g_lcd;
 static mos_kpd g_kpd;
 static mos_lcd_bus g_lcd_bus;
@@ -38,6 +45,7 @@ mos_kpd *ta1272_kpd(void)
 void ta1272_attach_lcd_bus(const mos_lcd_bus *bus)
 {
     g_have_lcd_bus = bus != MOS_NULL;
+    g_shown_valid = 0;
     if (bus != MOS_NULL) {
         g_lcd_bus = *bus;
     } else {
@@ -102,14 +110,72 @@ int ta1272_kpd_hw_init(void)
     return 0;
 }
 
+
+void ta1272_attach_lcd_refresh(ta1272_lcd_refresh_fn fn)
+{
+    g_refresh = fn;
+    g_refresh_failed = 0;
+    g_shown_valid = 0;
+}
+
+void ta1272_lcd_get_stats(ta1272_lcd_stats *out)
+{
+    if (out != MOS_NULL) {
+        *out = g_stats;
+        out->fast = g_refresh != MOS_NULL && !g_refresh_failed;
+    }
+}
+
+void ta1272_lcd_invalidate(void)
+{
+    g_shown_valid = 0;
+}
+
 int ta1272_lcd_present(const mos_fb *fb)
 {
     if (!g_lcd.ready) {
         return MOS_LCD_ERR_NOT_READY;
     }
-    const int rc = mos_lcd_flush(&g_lcd, fb, 0, 0, fb->width, fb->height);
+    if (fb == MOS_NULL || fb->pixels == MOS_NULL) {
+        return MOS_LCD_ERR_ARG;
+    }
+    const int panel_sized = fb->width == TA1272_PANEL_W && fb->height == TA1272_PANEL_H;
+    int x = 0, y = 0, w = fb->width, h = fb->height;
+    if (panel_sized && g_shown_valid &&
+        !mos_lcd_changed_rect(fb->pixels, g_shown, w, h, &x, &y, &w, &h)) {
+        g_stats.skipped++;
+        return MOS_LCD_OK;                  /* nothing changed: send nothing */
+    }
+    if (panel_sized && g_refresh != MOS_NULL && !g_refresh_failed) {
+        if (g_refresh(fb) == 0) {
+            mos_memcpy(g_shown, fb->pixels, sizeof(g_shown));
+            g_shown_valid = 1;
+            g_stats.sent++;
+            return MOS_LCD_OK;
+        }
+        g_refresh_failed = 1;               /* byte path from now on */
+        mos_log("lcd: fast refresh failed, byte path from now on\n");
+        x = 0;
+        y = 0;
+        w = fb->width;
+        h = fb->height;
+    }
+    const int rc = mos_lcd_flush(&g_lcd, fb, x, y, w, h);
     if (rc == MOS_LCD_ERR_BUS && mos_hw_get_status(MOS_DEV_LCD) == MOS_HW_AVAILABLE) {
         mos_hw_fail(MOS_DEV_LCD, MOS_HW_WHY_BUS_ERROR);
+    }
+    if (rc == MOS_LCD_OK) {
+        g_stats.sent++;
+        g_stats.pixels += (u32)w * (u32)h;
+        if (panel_sized) {
+            for (int row = y; row < y + h; row++) {
+                mos_memcpy(g_shown + row * TA1272_PANEL_W + x,
+                           fb->pixels + row * TA1272_PANEL_W + x, (u32)w * 2u);
+            }
+            g_shown_valid = 1;
+        }
+    } else {
+        g_shown_valid = 0;                  /* panel state unknown: resend all */
     }
     return rc;
 }

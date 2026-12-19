@@ -110,6 +110,11 @@ int mos_lcd_read_id(mos_lcd *lcd, u32 *id);
  * panel: CASET, RASET, RAMWR, then rows as big-endian RGB565. */
 int mos_lcd_flush(mos_lcd *lcd, const mos_fb *fb, int x, int y, int w, int h);
 
+/* Smallest rectangle where `now` and `before` (w x h RGB565 frames) differ.
+ * Returns 0 when they are equal, else 1 with *x, *y, *rw, *rh set. */
+int mos_lcd_changed_rect(const u16 *now, const u16 *before, int w, int h, int *x, int *y,
+                         int *rw, int *rh);
+
 /* SLPIN / SLPOUT (+120 ms). */
 int mos_lcd_sleep(mos_lcd *lcd, int sleep);
 
