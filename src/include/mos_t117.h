@@ -23,6 +23,14 @@ void t117_brightness(u32 percent);
 /* Bus for mos_lcd_init_seq: SPI1, GC9305 at 48 MHz. */
 const mos_lcd_bus *t117_lcd_bus(void);
 
+/* LCD controller (LCDC) DMA refresh after fpdoom: the whole 240x320 frame
+ * goes from RAM to the panel without the CPU. t117_lcdc_init after the
+ * panel init; 0 when one test frame finished, -1 otherwise (stay on the byte
+ * path). t117_lcd_refresh matches ta1272_lcd_refresh_fn: it waits for the
+ * previous frame, starts this one and returns; -1 on any timeout. */
+int t117_lcdc_init(void);
+int t117_lcd_refresh(const mos_fb *fb);
+
 /* Keypad: the chip's scanning controller, reported as a key matrix for
  * mos_kpd (debounce and repeat stay there). */
 const mos_kpd_backend *t117_kpd_backend(void);

@@ -18,6 +18,8 @@ chỉ thanh ghi và trình tự lệnh là của fpdoom, và đã ghi nguồn �
 | Bộ đếm hệ thống 1 ms (`0x4023000c`) | ✅ | ✅ | ✅ | — | ❌ |
 | Cấu hình chân từ pinmap của chính máy | ✅ | ✅ | ✅ | — | ❌ |
 | Trạng thái CPU lúc khởi động (MMU/D-cache tắt, I-cache bật, SYS mode) | ✅ | ✅ | ✅ | — | ❌ |
+| Chỉ gửi vùng thay đổi, bỏ qua khung không đổi (`ta1272_drivers.c`) | — | ✅ | ✅ | ✅ | ❌ |
+| Làm mới cả khung bằng LCDC/DMA (`t117_lcdc_init`, `t117_lcd_refresh`) | ✅ | ✅ | ✅ | — (chỉ chạy trên chip; đường dự phòng đã test trên host) | ❌ |
 
 Chỉ ghi DEVICE VERIFIED khi đã nạp vào máy thật và thấy màn hình sáng đúng.
 
@@ -90,6 +92,42 @@ máy trở lại bình thường.
 - **Đọc % pin.**
 - **Thẻ nhớ:** fpdoom có `sdio.c` và `microfat`, nhưng chưa ghép vào OS.
 - **UART:** log chỉ nằm trong RAM.
-- **Cập nhật màn hình nhanh qua LCDC/DMA:** hiện đẩy từng byte qua SPI, nên
-  chậm, ước chừng vài trăm ms mỗi khung toàn màn hình. fpdoom dùng LCDC để
-  đẩy cả khung; đó là bước tối ưu sau khi màn hình đã sáng.
+- **LCDC chỉ làm mới một vùng:** hiện LCDC luôn gửi cả khung, khoảng 26 ms ở
+  48 MHz theo tính toán, chưa đo. Vùng thay đổi chỉ được dùng để bỏ qua khung
+  không đổi, và cho đường gửi từng byte.
+
+## 5. Cập nhật màn hình
+
+Hai lớp, theo thứ tự:
+
+1. **Bỏ qua khung không đổi.** Board giữ một bản sao của khung đang hiện trên
+   màn hình. Khung giống hệt thì không gửi gì.
+2. **Khung có thay đổi:**
+   - Nếu LCDC đã sẵn sàng: LCDC đọc cả khung RGB565 từ RAM và tự đẩy vào FIFO
+     của SPI1, CPU chỉ ra lệnh bắt đầu rồi chạy tiếp. Lần gọi sau chờ khung
+     trước xong (tối đa 100 ms) rồi mới bắt đầu khung mới. Trước mỗi khung gửi
+     lại lệnh Memory Write (`0x2C`), như `page_reset` của fpdoom với
+     `spi_mode 1`.
+   - Nếu không: chỉ gửi hình chữ nhật bao vùng thay đổi qua đường gửi từng
+     byte.
+
+Theo fpdoom (`ums9117/syscode.c`: `lcdc_init`, `sys_start_refresh`,
+`sys_wait_refresh`; `lcd_spi.h`: `spi_refresh_init`, `spi_refresh_next`).
+Vị trí các thanh ghi LCDC và SPI được kiểm lúc biên dịch.
+
+Khác fpdoom:
+- Mọi vòng chờ có giới hạn thời gian.
+- Lúc khởi động, LCDC phải chạy xong một khung thử. Không xong thì log
+  `lcd: LCDC refresh failed, byte path` và dùng đường gửi từng byte.
+- Nếu LCDC hỏng giữa chừng, board chuyển hẳn sang đường gửi từng byte và gửi
+  lại cả khung.
+- Lệnh gửi cho màn hình qua đường byte (ví dụ ngủ/thức) trước tiên chờ khung
+  DMA đang chạy xong, rồi đưa SPI1 về khung 8 bit.
+
+Chưa xác nhận trên máy. Dấu hiệu nếu sai:
+
+| Triệu chứng | Khả năng |
+|---|---|
+| Log `LCDC refresh failed` | LCDC không chạy xong khung thử: nguồn/clock của LCDC hoặc cấu hình capture |
+| Hình lệch, sọc hoặc sai màu chỉ khi LCDC bật | Định dạng ảnh (5), thứ tự byte (2) hoặc độ dài kênh 17 bit |
+| Hình bị xé khi chuyển cảnh | Khung được vẽ tiếp trong lúc DMA còn đọc; cần hai bộ đệm khung |

@@ -45,6 +45,8 @@
 #define T117_SPI_SRC_HZ 192000000u  /* SPI clock source set by 0x21500054 = 3 */
 #define T117_PANEL_SPI_HZ 48000000u /* fpdoom lcd_config.h, GC9305 entry */
 #define T117_BL_CURRENT 0x16u       /* per channel, INFERRED from TA-1276 */
+#define T117_LCDC_W 240u            /* GC9305 panel, MADCTL 0x48 (no row/column swap) */
+#define T117_LCDC_H 320u
 
 static void busy_delay(u32 n)
 {
@@ -398,9 +400,209 @@ const mos_kpd_backend *t117_kpd_backend(void)
 
 /* ------------------------------------------------------- mos_lcd_bus glue -- */
 
+/* ------------------------------------------------- LCDC full-frame refresh --
+ *
+ * fpdoom ums9117/syscode.c lcdc_init + sys_start_refresh/sys_wait_refresh and
+ * lcd_spi.h spi_refresh_init/spi_refresh_next, SPI branch, spi_mode 1. The
+ * LCD controller reads the RGB565 frame from RAM and pushes it into the SPI1
+ * TX FIFO by itself; the CPU only starts it. Register layout: fpdoom
+ * syscode.h lcdc_base_t. Unlike fpdoom, every wait has a time limit, and a
+ * failure hands the panel back to the byte path. */
+
+typedef volatile struct {
+    u32 ctrl, disp_size, lcm_start, lcm_size;       /* 0x00 */
+    u32 bg_color, fifo_status, sync_delay, pad0;
+    struct {                                        /* 0x20 */
+        u32 ctrl, y_base_addr, uv_base_addr, size_xy;
+        u32 pitch, disp_xy, pad[6];
+    } img;
+    struct {                                        /* 0x50, 0x80, 0xb0 */
+        u32 ctrl, base_addr, alpha_base_addr, size_xy;
+        u32 pitch, disp_xy, alpha, grey_rgb;
+        u32 ck, pad[3];
+    } ocd[3];
+    struct {                                        /* 0xe0 */
+        u32 ctrl, base_addr, start_xy, size_xy;
+        u32 pitch, pad[3];
+    } cap;
+    struct {                                        /* 0x100 */
+        u32 ctrl, contrast, saturation, brightness;
+    } y2r;
+    struct {                                        /* 0x110 */
+        u32 en, clr, status, raw;
+    } irq;
+} lcdc_regs;
+
+_Static_assert(__builtin_offsetof(lcdc_regs, img) == 0x20, "LCDC img at 0x20");
+_Static_assert(__builtin_offsetof(lcdc_regs, ocd) == 0x50, "LCDC ocd1 at 0x50");
+_Static_assert(__builtin_offsetof(lcdc_regs, cap) == 0xe0, "LCDC cap at 0xe0");
+_Static_assert(__builtin_offsetof(lcdc_regs, y2r) == 0x100, "LCDC y2r at 0x100");
+_Static_assert(__builtin_offsetof(lcdc_regs, irq) == 0x110, "LCDC irq at 0x110");
+_Static_assert(__builtin_offsetof(spi_regs, ctl7) == 0x4c, "SPI ctl7 at 0x4c");
+_Static_assert(__builtin_offsetof(spi_regs, ctl12) == 0x64, "SPI ctl12 at 0x64");
+
+#define LCDC ((lcdc_regs *)0x20800000u)
+#define T117_REFRESH_MS 100u        /* a full frame is ~26 ms at 48 MHz */
+
+static int g_lcdc_on;               /* lcdc_init done */
+static int g_spi_refresh_mode;      /* SPI1 set up for 17-bit RGB565 frames */
+
+static int spi_wait_idle(void)
+{
+    const u32 t0 = t117_millis();
+    while (!(SPI->sts2 & (1u << 7))) {              /* TXF_REAL_EMPTY */
+        if (t117_millis() - t0 > 50u) {
+            return -1;
+        }
+    }
+    while (SPI->sts2 & (1u << 8)) {                 /* BUSY */
+        if (t117_millis() - t0 > 50u) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* sys_wait_refresh: nothing to wait for unless a refresh was started. */
+static int lcdc_wait(void)
+{
+    if (!(LCDC->irq.en & 1u)) {
+        return 0;
+    }
+    const u32 t0 = t117_millis();
+    while ((LCDC->irq.raw & 1u) == 0) {
+        if (t117_millis() - t0 > T117_REFRESH_MS) {
+            return -1;
+        }
+    }
+    LCDC->irq.clr |= 1u;
+    LCDC->irq.en &= ~1u;
+    return 0;
+}
+
+/* Back to 8-bit byte frames for commands sent by the byte path. */
+static int spi_leave_refresh(void)
+{
+    if (!g_spi_refresh_mode) {
+        return 0;
+    }
+    if (lcdc_wait() != 0 || spi_wait_idle() != 0) {
+        return -1;
+    }
+    SPI->ctl7 &= ~(1u << 14);                       /* RGB565_EN */
+    spi_set_chnl_len(8);
+    g_spi_refresh_mode = 0;
+    return 0;
+}
+
+/* sys_start_refresh with page_reset (fpdoom sets it for spi_mode 1): a fresh
+ * Memory Write before each frame, then the frame length and the start. */
+static int lcdc_start(void)
+{
+    if (spi_wait_idle() != 0) {
+        return -1;
+    }
+    SPI->ctl7 &= ~(1u << 14);                       /* RGB565_EN */
+    spi_set_chnl_len(8);
+    if (spi_send(0, 0x2cu) != 0) {                  /* Memory Write */
+        return -1;
+    }
+    SPI->ctl7 |= 1u << 14;                          /* RGB565_EN */
+    spi_set_chnl_len(17);
+    g_spi_refresh_mode = 1;
+    if (spi_wait_idle() != 0) {                     /* spi_refresh_next */
+        return -1;
+    }
+    spi_set_len((u32)T117_LCDC_W * T117_LCDC_H);
+    SPI->ctl12 |= 2u;                               /* SW_TX_REQ */
+    LCDC->irq.en |= 1u;
+    LCDC->ctrl |= 8u;                               /* start refresh */
+    return 0;
+}
+
+int t117_lcdc_init(void)
+{
+    if (spi_leave_refresh() != 0) {
+        return -1;
+    }
+    spi_write_setup();
+
+    AHB_CR(0x1000) = 0x800u;        /* AHB_PWR_ON: LCDC enable */
+    AHB_CR(0x1004) = 2u;
+    t117_wait_ms(10);
+    AHB_CR(0x2004) = 2u;
+
+    LCDC->ctrl |= 1u;               /* lcdc_enable */
+    LCDC->ctrl |= 2u;               /* fmark_mode = 1 */
+    LCDC->ctrl &= ~4u;              /* fmark_pol = 0 */
+    LCDC->bg_color = 0;
+    LCDC->disp_size = T117_LCDC_W | (u32)T117_LCDC_H << 16;
+    LCDC->lcm_start = 0;
+    LCDC->lcm_size = T117_LCDC_W | (u32)T117_LCDC_H << 16;
+
+    /* spi_refresh_init, spi_mode 1 */
+    SPI->ctl7 |= 0x80u;             /* SPI_TX_HLD_EN */
+    spi_set_cd(1);
+    SPI->ctl7 |= 1u << 14;          /* RGB565_EN */
+    spi_set_chnl_len(17);
+    g_spi_refresh_mode = 1;
+
+    /* capture: the SPI1 TX FIFO, mode 0 */
+    LCDC->cap.ctrl |= 0x20u;
+    LCDC->cap.ctrl &= ~(3u << 6);
+    LCDC->ctrl &= ~(7u << 5);
+    LCDC->cap.base_addr = (SPI1_BASE + 0u) >> 2;    /* SPI_TXD */
+
+    /* One refresh with no image layer, as fpdoom does: the panel shows the
+     * background colour and the controller proves it finishes a frame. */
+    if (lcdc_start() != 0 || lcdc_wait() != 0) {
+        LCDC->irq.en &= ~1u;
+        (void)spi_leave_refresh();
+        return -1;
+    }
+
+    u32 a = LCDC->img.ctrl;
+    a &= ~2u;                                       /* no colour key */
+    a = (a & ~(15u << 4)) | 5u << 4;                /* format 5: RGB565 */
+    a = (a & ~(3u << 8)) | 2u << 8;                 /* little endian */
+    LCDC->img.ctrl = a;
+    LCDC->img.pitch = T117_LCDC_W;
+    LCDC->img.size_xy = T117_LCDC_W | (u32)T117_LCDC_H << 16;
+    LCDC->img.disp_xy = 0;
+    g_lcdc_on = 1;
+    return 0;
+}
+
+/* ta1272_lcd_refresh_fn: starts a DMA of the whole frame and returns; the
+ * next call (or any byte-path command) waits for it to finish first. The
+ * frame must be 4-byte aligned. */
+int t117_lcd_refresh(const mos_fb *fb)
+{
+    if (!g_lcdc_on || fb == MOS_NULL || fb->width != T117_LCDC_W || fb->height != T117_LCDC_H ||
+        ((u32)(uintptr_t)fb->pixels & 3u) != 0) {
+        return -1;
+    }
+    if (lcdc_wait() != 0) {
+        LCDC->irq.en &= ~1u;
+        g_lcdc_on = 0;
+        return -1;
+    }
+    LCDC->img.y_base_addr = (u32)(uintptr_t)fb->pixels >> 2;
+    LCDC->img.ctrl |= 1u;
+    if (lcdc_start() != 0) {
+        LCDC->irq.en &= ~1u;
+        g_lcdc_on = 0;
+        return -1;
+    }
+    return 0;
+}
+
 static int bus_cmd(void *ctx, u8 command)
 {
     (void)ctx;
+    if (spi_leave_refresh() != 0) {
+        return -1;
+    }
     spi_write_setup();
     return spi_send(0, command);
 }
@@ -408,6 +610,9 @@ static int bus_cmd(void *ctx, u8 command)
 static int bus_data(void *ctx, const u8 *bytes, u32 len)
 {
     (void)ctx;
+    if (spi_leave_refresh() != 0) {
+        return -1;
+    }
     spi_write_setup();
     for (u32 i = 0; i < len; i++) {
         if (spi_send(1, bytes[i]) != 0) {

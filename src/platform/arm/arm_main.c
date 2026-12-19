@@ -27,7 +27,8 @@
  * loaded at 0x80800000, 7 MiB above the payload. */
 #define MOS_IMAGE_BASE 0x80800000u
 
-static u16 g_framebuffer[MOS_PANEL_W * MOS_PANEL_H];
+/* 32-byte aligned: the LCD controller reads it by DMA (word address). */
+static u16 g_framebuffer[MOS_PANEL_W * MOS_PANEL_H] __attribute__((aligned(32)));
 static mos_fb g_fb;
 
 /* Log ring: readable from a debugger as `g_log_ring`/`g_log_len`. */
@@ -186,6 +187,15 @@ int kmain(void)
     mos_hw_init(&mos_board_ta1272);
     mos_hw_log_summary();
     if (ta1272_lcd()->ready) {
+        /* Full-frame DMA refresh when the controller finishes a test frame;
+         * otherwise the byte path (changed area only) stays in use. */
+        if (t117_lcdc_init() == 0) {
+            ta1272_attach_lcd_refresh(t117_lcd_refresh);
+            mos_log("lcd: LCDC refresh on\n");
+        } else {
+            mos_log("lcd: LCDC refresh failed, byte path\n");
+        }
+        ta1272_lcd_invalidate();
         t117_backlight_on(60);
         g_need_redraw = 1;
     }
