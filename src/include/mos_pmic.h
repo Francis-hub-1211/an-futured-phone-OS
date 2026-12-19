@@ -91,6 +91,15 @@ typedef struct {
 #define SC2720_CHGR_STATUS 0xe14u
 #define SC2720_CHGR_STATUS_CHARGER_ON (1u << 3)
 
+/* Torch (flashlight) LED current sink, 0xdf4: bit 15 on, bits 3:0 level
+ * 0..15. Source: Nokia-2660-RE docs/flashlight.md (UMS9117 + SC2720, tested
+ * on that phone; read for the fact only). The TA-1272 has a torch (HMD user
+ * guide, "Flashlight") and its firmware prints the same "FLASHLIGHT open"
+ * messages, but that this sink drives its LED is INFERRED, not verified. */
+#define SC2720_TORCH 0xdf4u
+#define SC2720_TORCH_EN (1u << 15)
+#define SC2720_TORCH_LEVEL 0x000fu
+
 /* 1 when the chip answers with the SC2720 identity. */
 int mos_sc2720_probe(const mos_pmic_bus *bus);
 
@@ -113,6 +122,11 @@ int mos_sc2720_battery_mv(const mos_sc2720_battery *b, int *mv);
 
 /* 1 charger connected, 0 not, MOS_PMIC_ERR when the bus failed. */
 int mos_sc2720_charger_on(const mos_pmic_bus *bus);
+
+/* Torch on at level 0..15, or off (level kept). Only on an SC2720; other
+ * bits of the register are kept. raw gets the register after the write when
+ * not NULL. */
+int mos_sc2720_torch_set(const mos_pmic_bus *bus, int on, int level, u32 *raw);
 
 /* Rough charge left for a resting Li-ion cell, 0..100 (ESTIMATE: a typical
  * open-circuit voltage curve, not this battery's). Reads high while

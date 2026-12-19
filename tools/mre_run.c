@@ -25,7 +25,7 @@ static u32 host_millis(void) { return 0; }
 static void host_halt(void) {}
 static int host_key(void) { return MOS_KEY_NONE; }
 static const mos_platform g_plat = {host_uart, MOS_NULL, host_key, host_millis,
-                                    host_halt, MOS_NULL, MOS_NULL};
+                                    host_halt, MOS_NULL, MOS_NULL, MOS_NULL};
 const mos_platform *mos_plat = &g_plat;
 
 static u8 g_backing[8u * 1024u * 1024u];

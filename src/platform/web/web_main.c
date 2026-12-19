@@ -188,13 +188,23 @@ static void web_halt(void)
 {
 }
 
+/* Torch: the page draws an LED on the phone body from web_torch(). */
+static int g_torch_level_shown;
+
+static int web_torch_set(int on, int level)
+{
+    g_torch_level_shown = on ? (level < 1 ? 1 : level) : 0;
+    return 0;
+}
+
 static const mos_platform g_platform = {web_uart_write,
                                         web_panel_present,
                                         web_key_poll,
                                         web_millis,
                                         web_halt,
                                         js_settings_read,
-                                        js_settings_write};
+                                        js_settings_write,
+                                        web_torch_set};
 const mos_platform *mos_plat = &g_platform;
 
 /* ---------------------------------------------------------- MRE (.vxp) -- */
@@ -778,6 +788,9 @@ WEB_EXPORT("web_step") int web_step(u32 now)
             push_key(pk);
         }
     }
+    if (mos_shell_tick(&g_shell, now) && !g_mre_active) {
+        g_need_redraw = 2;                   /* SOS blink */
+    }
     if (g_mre_active) {
         step_mre(now);
     } else {
@@ -913,6 +926,12 @@ WEB_EXPORT("web_set_limit") void web_set_limit(int on)
     g_limit = on != 0;
     g_busy_until = js_now();
     g_panel_free_us = 0;
+}
+
+/* Torch LED for the page: 0 off, else the level 1..15. */
+WEB_EXPORT("web_torch") int web_torch(void)
+{
+    return g_torch_level_shown;
 }
 
 /* Which path the Nokia mode models: 0 = LCDC DMA (the payload's normal

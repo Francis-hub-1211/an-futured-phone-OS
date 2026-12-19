@@ -136,7 +136,8 @@ enum {
     MOS_ICON_EDIT = 17,
     MOS_ICON_TRASH = 18,
     MOS_ICON_FORMAT = 19,
-    MOS_ICON_COUNT = 20
+    MOS_ICON_TORCH = 20,
+    MOS_ICON_COUNT = 21
 };
 #define MOS_ICON_SIZE 20
 #define MOS_ICON_SIZE_L 32

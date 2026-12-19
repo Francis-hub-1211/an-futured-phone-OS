@@ -59,6 +59,9 @@ typedef struct {
      * Settings app, never per key press. */
     int (*settings_read)(u8 *dst, int cap);
     int (*settings_write)(const u8 *src, int len);
+    /* Optional torch LED: on/off at level 0..15. Returns 0 when the hardware
+     * took it, -1 otherwise. NULL = no torch driver (the app says so). */
+    int (*torch_set)(int on, int level);
 } mos_platform;
 
 extern const mos_platform *mos_plat;

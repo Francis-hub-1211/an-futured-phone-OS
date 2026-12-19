@@ -400,6 +400,19 @@ def ic_format(p):
     p.cut_disc(11.4, 15.9, 1.0)
 
 
+def ic_torch(p):
+    # a hand torch pointing up: head, body, switch, and three rays
+    head = [(6.6, 6.2), (17.4, 6.2), (15.4, 11.0), (8.6, 11.0)]
+    p.poly(head, "tone")
+    p.line(head + [head[0]])
+    p.rrect(9.2, 11.0, 14.8, 21.6, 1.2, "tone")
+    p.rrect_line(9.2, 11.0, 14.8, 21.6, 1.2)
+    p.disc(12.0, 15.0, 1.15)
+    p.line([(12.0, 1.6), (12.0, 3.4)])
+    p.line([(5.6, 2.6), (6.8, 4.0)])
+    p.line([(18.4, 2.6), (17.2, 4.0)])
+
+
 ICONS = [
     ("MOS_ICON_GAMES", ic_games),
     ("MOS_ICON_CALC", ic_calc),
@@ -421,6 +434,7 @@ ICONS = [
     ("MOS_ICON_EDIT", ic_edit),
     ("MOS_ICON_TRASH", ic_trash),
     ("MOS_ICON_FORMAT", ic_format),
+    ("MOS_ICON_TORCH", ic_torch),
 ]
 
 

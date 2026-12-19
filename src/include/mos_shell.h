@@ -36,6 +36,7 @@ enum {
     MOS_SCREEN_STOPWATCH,
     MOS_SCREEN_CONVERTER,
     MOS_SCREEN_FILES,   /* File manager: only reachable with a memory card */
+    MOS_SCREEN_TORCH,   /* Đèn pin */
     MOS_SCREEN_LOADING, /* a .vxp from the card is being loaded / failed */
     MOS_SCREEN_DIAG     /* Chẩn đoán: what the platform reports, then its log */
 };
@@ -43,8 +44,8 @@ enum {
 /* Apps in the menu without a memory card. With a card, "Quản lý tệp" (File
  * manager) is shown too, just before Settings, so the menu has
  * MOS_SHELL_APPS_MAX buttons. */
-#define MOS_SHELL_APPS 7
-#define MOS_SHELL_APPS_MAX 8
+#define MOS_SHELL_APPS 8
+#define MOS_SHELL_APPS_MAX 9
 /* File manager layers over the file list. */
 enum {
     MOS_FILES_LIST = 0,
@@ -160,6 +161,14 @@ typedef struct {
      * from, which Back returns to. */
     int diag_top;
     int diag_from;
+    /* Torch: wanted state, level 1..15, SOS pattern running, what the LED
+     * shows right now (SOS blinks it), and whether the platform refused. */
+    int torch_on;
+    int torch_level;
+    int torch_sos;
+    int torch_lit;
+    int torch_err;
+    u32 torch_sos_start;
 } mos_shell;
 
 void mos_shell_init(mos_shell *sh);
@@ -257,6 +266,18 @@ int mos_shell_open_vxp(mos_shell *sh, const char *file);
 typedef int (*mos_diag_fn)(int line, char *out, int cap);
 void mos_shell_set_diag(mos_diag_fn fn);
 #define MOS_SHELL_DIAG_LINE 96
+
+/* Torch app (Đèn pin): OK switches the torch, Left/Right set the level
+ * (1..15), the left soft key or 0 starts/stops SOS (... --- ... at
+ * MOS_SHELL_SOS_UNIT_MS a dot). The torch stays as set when the app is
+ * left; the status bar shows it. The LED goes through mos_plat->torch_set. */
+#define MOS_SHELL_TORCH_LEVEL 8
+#define MOS_SHELL_SOS_UNIT_MS 200u
+
+/* Timed work outside drawing: the SOS blink. Call it often (every loop pass
+ * or frame) with a millisecond clock. Returns 1 when the screen changed and
+ * should be drawn again. */
+int mos_shell_tick(mos_shell *sh, u32 now_ms);
 
 /* 1 while the shell draws something that changes by itself (loading dots, a
  * note timing out, the editor's open letter): keep redrawing every frame. */

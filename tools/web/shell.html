@@ -35,10 +35,13 @@ canvas{display:block;width:100%;aspect-ratio:3/4;image-rendering:pixelated;borde
 .k.ok{background:linear-gradient(#ff7a5c,var(--hot));color:#fff;box-shadow:0 2px 0 #8a2a14}
 .k.soft{font-size:13px}
 .k.pwr{color:#ff8a8a;font-size:18px}
+.torch{width:44px;height:7px;margin:-12px auto 6px;border-radius:5px;background:#3a3f47;box-shadow:inset 0 1px 2px #0008;transition:background .08s,box-shadow .08s}
+.torch.on{background:#fff2c2;box-shadow:0 0 calc(6px + var(--tl,8) * 1.6px) calc(2px + var(--tl,8) * .6px) #ffd76acc}
 .nav{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 </style>
 <main>
 <section class="phone" aria-label="Phone">
+  <div class="torch" id="torch" aria-hidden="true"></div>
   <div class="brand" id="brand">FRANCIS'S OS</div>
   <div class="glass"><canvas id="lcd" width="240" height="320" aria-label="Phone screen, 240 by 320"></canvas></div>
   <div class="pad" id="pad">
@@ -275,6 +278,13 @@ function showInfo(force) {
   $('mRamL').textContent = block ? 'RAM game / ' + (block / 1048576).toLocaleString('vi-VN', { maximumFractionDigits: 1 }) + ' MiB' : 'RAM game đang dùng';
   $('bRam').style.width = heap ? Math.min(100, ram * 100 / heap) + '%' : '0';
   $('mSkip').textContent = w.web_mre_info(11).toLocaleString('vi-VN');
+  showTorch();
+}
+
+function showTorch() {
+  const t = w.web_torch(), el = $('torch');
+  el.classList.toggle('on', t > 0);
+  if (t > 0) el.style.setProperty('--tl', t);
 }
 
 function setMode(on) {
@@ -300,6 +310,7 @@ $('modeLimit').addEventListener('click', () => setMode(true));
 function loop() {
   setTime();
   if (w.web_step(Math.floor(performance.now() - t0) >>> 0)) draw();
+  showTorch();
   showInfo(false);
   requestAnimationFrame(loop);
 }

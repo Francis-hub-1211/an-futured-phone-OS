@@ -128,13 +128,28 @@ static int fake_settings_write(const u8 *src, int len)
     return len;
 }
 
+/* Torch: what the shell asked for last, and how often; fail on demand. */
+static int g_torch_on = -1;
+static int g_torch_level = -1;
+static int g_torch_calls;
+static int g_torch_fail;
+
+static int fake_torch(int on, int level)
+{
+    g_torch_on = on;
+    g_torch_level = level;
+    g_torch_calls++;
+    return g_torch_fail ? -1 : 0;
+}
+
 static const mos_platform fake_platform = {fake_uart,
                                            fake_present,
                                            fake_key,
                                            fake_millis,
                                            fake_halt,
                                            fake_settings_read,
-                                           fake_settings_write};
+                                           fake_settings_write,
+                                           fake_torch};
 const mos_platform *mos_plat = &fake_platform;
 
 /* ------------------------------------------------------------------ */
@@ -821,7 +836,9 @@ static void test_shell(void)
     /* Settings is its own app: group list -> items -> value change, and the
      * shell reads the same mos_settings the app writes. */
     CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_RIGHT), MOS_UI_NONE);
-    CHECK_EQ(sh.app, 6); /* Settings */
+    CHECK_EQ(sh.app, 6); /* Torch */
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_RIGHT), MOS_UI_NONE);
+    CHECK_EQ(sh.app, 7); /* Settings */
     CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_OK), MOS_UI_NONE);
     CHECK_EQ(sh.screen, MOS_SCREEN_SETTINGS);
     CHECK_EQ(sh.setapp.level, MOS_SET_LEVEL_GROUPS);
@@ -1026,7 +1043,7 @@ static void test_apps(void)
 
     /* The menu is a 3x3 grid of buttons (Nokia S30+ style): Up/Down move a
      * row and wrap inside the column, Left/Right step in reading order, and
-     * the seven apps fit on one screen so it never scrolls. */
+     * the eight apps fit on one screen so it never scrolls. */
     mos_shell_handle(&sh, MOS_KEY_BACK); /* home */
     mos_shell_handle(&sh, MOS_KEY_OK);   /* menu */
     CHECK_EQ(sh.app, 0);
@@ -1041,19 +1058,22 @@ static void test_apps(void)
     mos_shell_handle(&sh, MOS_KEY_RIGHT);
     CHECK_EQ(sh.app, 4);
     mos_shell_handle(&sh, MOS_KEY_DOWN);
-    CHECK_EQ(sh.app, 1); /* column 1 has no third row */
+    CHECK_EQ(sh.app, 7); /* column 1 has a third row: Torch */
     mos_shell_handle(&sh, MOS_KEY_UP);
     CHECK_EQ(sh.app, 4);
     mos_shell_handle(&sh, MOS_KEY_UP);
     CHECK_EQ(sh.app, 1);
     mos_shell_handle(&sh, MOS_KEY_UP);
-    CHECK_EQ(sh.app, 4); /* bottom of column 1 */
-    mos_shell_handle(&sh, MOS_KEY_RIGHT);
-    mos_shell_handle(&sh, MOS_KEY_RIGHT);
+    CHECK_EQ(sh.app, 7); /* bottom of column 1 */
     mos_shell_handle(&sh, MOS_KEY_RIGHT);
     CHECK_EQ(sh.app, 0); /* Right wraps from the last app to the first */
     mos_shell_handle(&sh, MOS_KEY_LEFT);
-    CHECK_EQ(sh.app, 6);
+    CHECK_EQ(sh.app, 7);
+    mos_shell_handle(&sh, MOS_KEY_3);
+    mos_shell_handle(&sh, MOS_KEY_DOWN);
+    CHECK_EQ(sh.app, 5);
+    mos_shell_handle(&sh, MOS_KEY_DOWN);
+    CHECK_EQ(sh.app, 2); /* column 2 has no third row */
     mos_shell_handle(&sh, MOS_KEY_3);
     CHECK_EQ(sh.app, 2); /* number keys pick the button at that place */
     CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
@@ -1794,7 +1814,7 @@ static void test_shell_anim_more(void)
     /* Settings: going in pushes left, back pushes right. */
     mos_shell_handle(&sh, MOS_KEY_BACK);
     sh.anim_phase = 0;
-    sh.app = 6;
+    sh.app = 7;
     mos_shell_handle(&sh, MOS_KEY_OK);
     CHECK_EQ(sh.screen, MOS_SCREEN_SETTINGS);
     sh.anim_phase = 0;
@@ -2206,6 +2226,130 @@ static void test_power_key_and_diag(void)
     mos_shell_set_diag(MOS_NULL);
 }
 
+/* ------------------------------------------------------------------ torch -- */
+
+static void test_torch(void)
+{
+    /* Driver on a fake SC2720: bit 15 and the level, other bits kept. */
+    static fake_pmic f;
+    const mos_pmic_bus bus = {fake_pmic_read, fake_pmic_write, fake_pmic_millis, &f};
+    fake_pmic_reset(&f);
+    f.reg[SC2720_TORCH] = 0x0a50;                      /* unrelated bits */
+    u32 raw = 0;
+    CHECK_EQ(mos_sc2720_torch_set(&bus, 1, 8, &raw), MOS_PMIC_OK);
+    CHECK_EQ(f.reg[SC2720_TORCH], 0x8a58u);
+    CHECK_EQ(raw, 0x8a58u);
+    CHECK_EQ(mos_sc2720_torch_set(&bus, 1, 99, MOS_NULL), MOS_PMIC_OK);
+    CHECK_EQ(f.reg[SC2720_TORCH] & 0xfu, 15u);          /* clamped */
+    CHECK_EQ(mos_sc2720_torch_set(&bus, 1, -3, MOS_NULL), MOS_PMIC_OK);
+    CHECK_EQ(f.reg[SC2720_TORCH] & 0xfu, 0u);
+    CHECK_EQ(mos_sc2720_torch_set(&bus, 1, 5, MOS_NULL), MOS_PMIC_OK);
+    CHECK_EQ(mos_sc2720_torch_set(&bus, 0, 5, MOS_NULL), MOS_PMIC_OK);
+    CHECK_EQ(f.reg[SC2720_TORCH], 0x0a55u);            /* off, level kept */
+    f.reg[SC2720_CHIP_ID_HIGH] = 0x2731u;               /* not our PMIC */
+    const int writes = f.writes;
+    CHECK_EQ(mos_sc2720_torch_set(&bus, 1, 8, MOS_NULL), MOS_PMIC_ERR);
+    CHECK_EQ(f.writes, writes);
+    CHECK_EQ(f.pg_start_written, 0);
+
+    /* The app. */
+    mos_fb fb;
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+    static mos_shell sh;
+    mos_shell_init(&sh);
+    g_torch_calls = 0;
+    g_torch_fail = 0;
+    const u32 saved_millis = g_fake_millis;
+    CHECK_EQ(sh.torch_level, MOS_SHELL_TORCH_LEVEL);
+    mos_shell_handle(&sh, MOS_KEY_OK);                  /* menu */
+    sh.anim_phase = 0;
+    sh.app = 6;
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.screen, MOS_SCREEN_TORCH);
+    sh.anim_phase = 0;
+    CHECK_EQ(g_torch_calls, 0);                          /* opening lights nothing */
+    mos_shell_draw(&sh, &fb);
+    static u16 off_pic[FB_W * FB_H];
+    memcpy(off_pic, g_fb_pixels, sizeof(off_pic));
+
+    mos_shell_handle(&sh, MOS_KEY_OK);                  /* on */
+    CHECK_EQ(sh.torch_on, 1);
+    CHECK_EQ(g_torch_on, 1);
+    CHECK_EQ(g_torch_level, MOS_SHELL_TORCH_LEVEL);
+    CHECK_EQ(sh.torch_err, 0);
+    mos_shell_draw(&sh, &fb);
+    CHECK(memcmp(off_pic, g_fb_pixels, sizeof(off_pic)) != 0);
+    mos_shell_handle(&sh, MOS_KEY_RIGHT);
+    CHECK_EQ(sh.torch_level, MOS_SHELL_TORCH_LEVEL + 1);
+    CHECK_EQ(g_torch_level, MOS_SHELL_TORCH_LEVEL + 1);  /* applied while lit */
+    for (int i = 0; i < 20; i++) {
+        mos_shell_handle(&sh, MOS_KEY_RIGHT);
+    }
+    CHECK_EQ(sh.torch_level, 15);
+    for (int i = 0; i < 20; i++) {
+        mos_shell_handle(&sh, MOS_KEY_LEFT);
+    }
+    CHECK_EQ(sh.torch_level, 1);                         /* never 0: off is OK */
+
+    /* Leaving keeps it on, with a torch in the status bar. */
+    mos_shell_handle(&sh, MOS_KEY_BACK);
+    CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
+    CHECK_EQ(g_torch_on, 1);
+    sh.anim_phase = 0;
+    mos_shell_draw(&sh, &fb);
+    static u16 menu_lit[FB_W * FB_H];
+    memcpy(menu_lit, g_fb_pixels, sizeof(menu_lit));
+    sh.app = 6;
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    sh.anim_phase = 0;
+    mos_shell_handle(&sh, MOS_KEY_OK);                  /* off */
+    CHECK_EQ(g_torch_on, 0);
+    mos_shell_handle(&sh, MOS_KEY_BACK);
+    sh.anim_phase = 0;
+    mos_shell_draw(&sh, &fb);
+    CHECK(memcmp(menu_lit, g_fb_pixels, sizeof(menu_lit)) != 0);   /* icon gone */
+
+    /* SOS: dot dot dot, dash dash dash, dot dot dot, at the unit time. */
+    sh.app = 6;
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    sh.anim_phase = 0;
+    g_fake_millis = 10000;
+    mos_shell_handle(&sh, MOS_KEY_0);
+    CHECK_EQ(sh.torch_sos, 1);
+    CHECK_EQ(g_torch_on, 1);
+    const u32 U = MOS_SHELL_SOS_UNIT_MS;
+    static const int k_expect[] = {1, 0, 1, 0, 1, 0, 0, 0, 1, 1, 1, 0, 1, 1, 1, 0,
+                                   1, 1, 1, 0, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0,
+                                   0, 0, 1};
+    int ok = 1;
+    for (int u = 0; u < (int)(sizeof(k_expect) / sizeof(k_expect[0])); u++) {
+        mos_shell_tick(&sh, 10000u + (u32)u * U + U / 2);
+        if (sh.torch_lit != k_expect[u]) {
+            ok = 0;
+        }
+    }
+    CHECK(ok);
+    CHECK_EQ(g_torch_on, sh.torch_lit);
+    /* A tick with nothing to change asks for no redraw. */
+    CHECK_EQ(mos_shell_tick(&sh, 10000u + 34u * U + U / 2), 0);
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);           /* stop SOS: steady on */
+    CHECK_EQ(sh.torch_sos, 0);
+    CHECK_EQ(g_torch_on, 1);
+    CHECK_EQ(mos_shell_tick(&sh, 20000u), 0);
+    mos_shell_handle(&sh, MOS_KEY_OK);                  /* off; SOS cannot run off */
+    CHECK_EQ(g_torch_on, 0);
+
+    /* A platform that refuses: the app says so. */
+    g_torch_fail = 1;
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.torch_err, 1);
+    mos_shell_draw(&sh, &fb);
+    g_torch_fail = 0;
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.torch_err, 0);
+    g_fake_millis = saved_millis;
+}
+
 /* ------------------------------------------------ memory card (mos_sd) -- */
 
 /* A small RAM card: up to 8 files of up to 4 KB. */
@@ -2334,13 +2478,13 @@ static void test_file_manager(void)
     CHECK(!mos_sd_is_vxp(".vxp"));
     CHECK(!mos_sd_is_vxp("a.vxp.txt"));
 
-    /* No card reader at all: 7 apps, button 6 is Settings. */
+    /* No card reader at all: 8 apps, button 7 is Settings. */
     mos_sd_set_ops(MOS_NULL, MOS_NULL);
     mos_shell_init(&sh);
     mos_shell_sd_changed(&sh);
     CHECK_EQ(mos_shell_app_count(), MOS_SHELL_APPS);
     mos_shell_handle(&sh, MOS_KEY_OK);          /* HOME -> APPS */
-    sh.app = 6;
+    sh.app = 7;
     mos_shell_handle(&sh, MOS_KEY_OK);
     CHECK_EQ(sh.screen, MOS_SCREEN_SETTINGS);
     CHECK_EQ(mos_shell_open_vxp(&sh, "x.vxp"), 0);
@@ -2359,12 +2503,12 @@ static void test_file_manager(void)
     CHECK_EQ(mos_shell_app_count(), MOS_SHELL_APPS_MAX);
     CHECK_EQ(sh.shortcuts, 0);
     mos_shell_handle(&sh, MOS_KEY_OK);          /* HOME -> APPS */
-    sh.app = 7;
+    sh.app = 8;
     mos_shell_handle(&sh, MOS_KEY_OK);
-    CHECK_EQ(sh.screen, MOS_SCREEN_SETTINGS);   /* Settings moved to 7 */
+    CHECK_EQ(sh.screen, MOS_SCREEN_SETTINGS);   /* Settings moved to 8 */
     mos_shell_handle(&sh, MOS_KEY_BACK);
     sh.anim_phase = 0;
-    sh.app = 6;
+    sh.app = 7;
     mos_shell_handle(&sh, MOS_KEY_OK);
     CHECK_EQ(sh.screen, MOS_SCREEN_FILES);
     sh.anim_phase = 0;
@@ -2473,7 +2617,7 @@ static void test_file_manager(void)
     /* Card out while the File manager is open: back to the menu, which loses
      * the button and the shortcuts. */
     sh.screen = MOS_SCREEN_FILES;
-    sh.app = 7;
+    sh.app = 8;
     card.inserted = 0;
     mos_shell_sd_changed(&sh);
     CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
@@ -3955,6 +4099,7 @@ int main(void)
     test_shell_anim_more();
     test_pmic_battery();
     test_power_key_and_diag();
+    test_torch();
     test_file_manager();
     test_file_options();
     test_fb_ops_cache();

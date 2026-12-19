@@ -202,6 +202,13 @@ static char g_status_time[16];
 static int g_batt_percent = -1;
 static int g_batt_charging;
 
+static int g_torch_lit;
+
+void mos_ui_set_torch(int lit)
+{
+    g_torch_lit = lit != 0;
+}
+
 void mos_ui_set_battery(int percent, int charging)
 {
     g_batt_percent = percent < 0 ? -1 : (percent > 100 ? 100 : percent);
@@ -296,6 +303,9 @@ void mos_ui_status_bar(const mos_fb *fb)
     /* Signal: four rounded bars, the last one dimmed. */
     const int base = 16;
     const int sx = fb->width - 58;
+    if (g_torch_lit) {
+        mos_icon_draw(fb, sx - 24, 2, MOS_ICON_TORCH, MOS_RGB565(255, 214, 92));
+    }
     for (int i = 0; i < 4; i++) {
         const int bh = 4 + i * 2;
         mos_fb_round(fb, sx + i * 5, base - bh, 3, bh, 1, i < 3 ? p->text : p->text_faint, 256);

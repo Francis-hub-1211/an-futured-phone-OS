@@ -278,6 +278,36 @@ int mos_sc2720_charger_on(const mos_pmic_bus *bus)
     return (st & SC2720_CHGR_STATUS_CHARGER_ON) ? 1 : 0;
 }
 
+/* ------------------------------------------------------------------ torch -- */
+
+int mos_sc2720_torch_set(const mos_pmic_bus *bus, int on, int level, u32 *raw)
+{
+    if (!mos_sc2720_probe(bus)) {
+        return MOS_PMIC_ERR;
+    }
+    if (level < 0) {
+        level = 0;
+    } else if (level > 15) {
+        level = 15;
+    }
+    u32 v;
+    if (rd(bus, SC2720_TORCH, &v) != 0) {
+        return MOS_PMIC_ERR;
+    }
+    if (on) {
+        v = (v & ~(SC2720_TORCH_EN | SC2720_TORCH_LEVEL)) | SC2720_TORCH_EN | (u32)level;
+    } else {
+        v &= ~SC2720_TORCH_EN;
+    }
+    if (wr(bus, SC2720_TORCH, v & 0xffffu) != 0) {
+        return MOS_PMIC_ERR;
+    }
+    if (raw != MOS_NULL && rd(bus, SC2720_TORCH, raw) != 0) {
+        return MOS_PMIC_ERR;
+    }
+    return MOS_PMIC_OK;
+}
+
 /* ------------------------------------------------------------- % estimate -- */
 
 int mos_battery_percent(int mv)

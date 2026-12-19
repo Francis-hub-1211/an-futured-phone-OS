@@ -101,6 +101,19 @@ static void arm_halt(void)
     }
 }
 
+/* Torch: the register read back after each change, for Diagnostics. */
+static u32 g_torch_raw;
+static int g_torch_rc = 99;
+
+static int arm_torch_set(int on, int level)
+{
+    g_torch_rc = mos_sc2720_torch_set(t117_pmic_bus(), on, level, &g_torch_raw);
+    if (g_torch_rc != MOS_PMIC_OK) {
+        mos_log("torch: PMIC refused (%d)\n", g_torch_rc);
+    }
+    return g_torch_rc == MOS_PMIC_OK ? 0 : -1;
+}
+
 static const mos_platform g_platform = {
     .uart_write = arm_uart_write,
     .panel_present = arm_panel_present,
@@ -113,6 +126,9 @@ static const mos_platform g_platform = {
      * write to an unverified address. */
     .settings_read = MOS_NULL,
     .settings_write = MOS_NULL,
+    /* Torch through the SC2720 current sink (mos_pmic.h: INFERRED for this
+     * phone from the Nokia 2660, same chip and PMIC). */
+    .torch_set = arm_torch_set,
 };
 const mos_platform *mos_plat = &g_platform;
 
@@ -189,7 +205,7 @@ static const char *batt_state_text(void)
 }
 
 /* Status first, then the log ring (oldest to newest). */
-#define DIAG_STATUS_LINES 8
+#define DIAG_STATUS_LINES 9
 
 static int diag_line(int i, char *out, int cap)
 {
@@ -232,6 +248,14 @@ static int diag_line(int i, char *out, int cap)
             return 1;
         }
         case 6:
+            if (g_torch_rc == 99) {
+                mos_strlcpy(out, "Đèn pin: chưa dùng", (size_t)cap);
+            } else {
+                mos_snprintf(out, (size_t)cap, "Đèn pin: 0xdf4 = 0x%04x%s", (unsigned)g_torch_raw,
+                             g_torch_rc == MOS_PMIC_OK ? "" : " (PMIC từ chối)");
+            }
+            return 1;
+        case 7:
             mos_snprintf(out, (size_t)cap, "Log: %u byte (giữ %u byte cuối)", (unsigned)g_log_len,
                          (unsigned)sizeof(g_log_ring));
             return 1;
@@ -369,6 +393,9 @@ int kmain(void)
             g_need_redraw = draw_frame();
         }
         battery_poll();
+        if (mos_shell_tick(&g_ui, t117_millis())) {
+            g_need_redraw = 1;          /* SOS blink: status bar and torch screen */
+        }
         int key = arm_key_poll();
         if (key == MOS_KEY_NONE) {
             const int level = t117_power_key();

@@ -70,6 +70,8 @@ void mos_ui_set_status_time(const char *text);
 /* Battery shown in the status bar: percent 0..100, or -1 when the platform
  * cannot read it (the icon keeps its plain look). charging adds a bolt. */
 void mos_ui_set_battery(int percent, int charging);
+/* 1 shows a small torch in the status bar (the LED is lit). */
+void mos_ui_set_torch(int lit);
 
 void mos_ui_wallpaper(const mos_fb *fb);
 void mos_ui_status_bar(const mos_fb *fb);

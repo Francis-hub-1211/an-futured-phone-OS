@@ -187,3 +187,24 @@ Màn hình Chẩn đoán trên máy hiện:
 
 Nếu phím nguồn không ăn (EIC không trả lời), vẫn còn cách khác: có thể đổi
 sang mở Chẩn đoán bằng tổ hợp phím thường. Ghi lại triệu chứng.
+
+## 7. Đèn pin
+
+| Dữ kiện | Nguồn | Mức |
+|---|---|---|
+| Máy có đèn pin | Hướng dẫn sử dụng HMD cho TA-1272/TA-1264/TA-1284/TA-1281/TA-1278/TA-1280, mục "Keys and parts": "Flashlight" | CONFIRMED |
+| Firmware có điều khiển đèn | Chuỗi `FLASHLIGHT open!!!` / `FLASHLIGHT close!!!` và `GPIO_SetFlashLight` trong firmware của máy | RESEARCHED |
+| Đèn nối vào nguồn dòng của PMIC SC2720 ở offset `0xdf4` (bit 15 bật, bit 3:0 mức 0–15) | Nokia-2660-RE `docs/flashlight.md` (UMS9117 + SC2720, đã thử trên máy 2660). Chỉ đọc lấy dữ kiện | INFERRED cho TA-1272 |
+
+Firmware của máy này cũng in đúng hai chuỗi như máy 2660, nhưng tên hàm
+`GPIO_SetFlashLight` gợi ý có thể đèn nối qua một chân GPIO. Nếu bật trong ứng
+dụng mà đèn không sáng, nhiều khả năng máy này dùng GPIO, và cần tìm chân đó
+theo cách khác. Mở Chẩn đoán xem dòng "Đèn pin": thanh ghi `0xdf4` đọc lại
+được giá trị vừa ghi (bit 15 = 1) thì nghĩa là PMIC đã nhận lệnh.
+
+Ứng dụng Đèn pin:
+- OK: bật/tắt.
+- ◀ ▶ hoặc ▲ ▼: chỉnh độ sáng 1–15, mặc định 8.
+- 0 hoặc phím mềm trái: SOS (... --- ..., 200 ms một chấm).
+- Thoát ứng dụng thì đèn vẫn giữ nguyên trạng thái; thanh trạng thái có biểu
+  tượng đèn khi đèn đang sáng.

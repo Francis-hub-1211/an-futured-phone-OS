@@ -40,18 +40,20 @@ enum {
     APP_STOPWATCH,
     APP_UNITS,
     APP_CLOCK,
+    APP_TORCH,
     APP_FILES,
     APP_SETTINGS,
     APP_IDS
 };
 static const char *const k_app_names[APP_IDS] = {"Trò chơi", "Máy tính",   "Lịch",
                                                  "Bấm giờ",  "Đổi đơn vị", "Đồng hồ",
-                                                 "Quản lý tệp", "Cài đặt"};
+                                                 "Đèn pin",  "Quản lý tệp", "Cài đặt"};
 static const int k_app_icons[APP_IDS] = {MOS_ICON_GAMES, MOS_ICON_CALC,   MOS_ICON_CALENDAR,
                                          MOS_ICON_TIMER, MOS_ICON_UNITS,  MOS_ICON_CLOCK,
-                                         MOS_ICON_FOLDER, MOS_ICON_SETTINGS};
-static const u16 k_app_tints[APP_IDS] = {MOS_COL_APP0, MOS_COL_APP6, MOS_COL_APP4, MOS_COL_APP5,
-                                         MOS_COL_APP8, MOS_COL_APP2, MOS_COL_APP9, MOS_COL_APP3};
+                                         MOS_ICON_TORCH, MOS_ICON_FOLDER, MOS_ICON_SETTINGS};
+static const u16 k_app_tints[APP_IDS] = {MOS_COL_APP0, MOS_COL_APP6, MOS_COL_APP4,
+                                         MOS_COL_APP5, MOS_COL_APP8, MOS_COL_APP2,
+                                         MOS_COL_APP1, MOS_COL_APP9, MOS_COL_APP3};
 
 int mos_shell_app_count(void)
 {
@@ -1769,6 +1771,7 @@ void mos_shell_init(mos_shell *sh)
     sh->games.soft_right = "Quay lại";
 
     sh->screen = MOS_SCREEN_HOME;
+    sh->torch_level = MOS_SHELL_TORCH_LEVEL;
     /* The platform's saved values (or the defaults when it has no store). */
     mos_settings_load(&sh->cfg);
     mos_settings_app_init(&sh->setapp);
@@ -1810,6 +1813,143 @@ void mos_shell_set_time(mos_shell *sh, int year, int month, int day, int hour, i
 int mos_shell_selected_index(const mos_shell *sh)
 {
     return mos_ui_selected_index(&sh->games);
+}
+
+/* ------------------------------------------------------------------ torch -- */
+
+/* Puts the LED in state lit (at the current level) through the platform. */
+static void torch_apply(mos_shell *sh, int lit)
+{
+    sh->torch_lit = lit;
+    if (mos_plat == MOS_NULL || mos_plat->torch_set == MOS_NULL) {
+        sh->torch_err = 1;
+        return;
+    }
+    sh->torch_err = mos_plat->torch_set(lit, sh->torch_level) != 0;
+}
+
+/* SOS in dot units: on, off pairs for ... --- ..., then a word gap. */
+static const u8 k_sos[9][2] = {{1, 1}, {1, 1}, {1, 3}, {3, 1}, {3, 1},
+                               {3, 3}, {1, 1}, {1, 1}, {1, 7}};
+
+static int sos_lit_at(u32 elapsed_ms)
+{
+    u32 total = 0;
+    for (int i = 0; i < 9; i++) {
+        total += k_sos[i][0] + k_sos[i][1];
+    }
+    u32 u = (elapsed_ms / MOS_SHELL_SOS_UNIT_MS) % total;
+    for (int i = 0; i < 9; i++) {
+        if (u < k_sos[i][0]) {
+            return 1;
+        }
+        u -= k_sos[i][0];
+        if (u < k_sos[i][1]) {
+            return 0;
+        }
+        u -= k_sos[i][1];
+    }
+    return 0;
+}
+
+int mos_shell_tick(mos_shell *sh, u32 now_ms)
+{
+    if (sh == MOS_NULL || !sh->torch_on || !sh->torch_sos) {
+        return 0;
+    }
+    const int lit = sos_lit_at(now_ms - sh->torch_sos_start);
+    if (lit == sh->torch_lit) {
+        return 0;
+    }
+    torch_apply(sh, lit);
+    return 1;       /* the status bar and the torch screen follow the blink */
+}
+
+static void torch_key(mos_shell *sh, int key)
+{
+    switch (key) {
+    case MOS_KEY_OK:
+        sh->torch_on = !sh->torch_on;
+        if (!sh->torch_on) {
+            sh->torch_sos = 0;
+        } else if (sh->torch_sos) {
+            sh->torch_sos_start = now_ms();
+        }
+        torch_apply(sh, sh->torch_on);
+        break;
+    case MOS_KEY_LEFT:
+    case MOS_KEY_DOWN:
+    case MOS_KEY_RIGHT:
+    case MOS_KEY_UP: {
+        const int up = key == MOS_KEY_RIGHT || key == MOS_KEY_UP;
+        int lv = sh->torch_level + (up ? 1 : -1);
+        lv = lv < 1 ? 1 : (lv > 15 ? 15 : lv);
+        sh->torch_level = lv;
+        if (sh->torch_lit) {
+            torch_apply(sh, 1);         /* new level at once */
+        }
+        break;
+    }
+    case MOS_KEY_SOFT_LEFT:
+    case MOS_KEY_0:
+        sh->torch_sos = !sh->torch_sos;
+        if (sh->torch_sos) {
+            sh->torch_on = 1;
+            sh->torch_sos_start = now_ms();
+            torch_apply(sh, 1);         /* the pattern starts with a dot */
+        } else {
+            torch_apply(sh, sh->torch_on);
+        }
+        break;
+    case MOS_KEY_BACK:
+    case MOS_KEY_SOFT_RIGHT:
+        sh->screen = MOS_SCREEN_APPS;   /* the torch stays as set */
+        break;
+    default:
+        break;
+    }
+}
+
+static void draw_torch(const mos_shell *sh, const mos_fb *fb)
+{
+    const mos_palette *pal = pal_of(sh);
+    mos_ui_wallpaper(fb);
+    mos_ui_status_bar(fb);
+    mos_ui_header(fb, "Đèn pin", sh->torch_sos ? "SOS" : MOS_NULL);
+    const int cx = fb->width / 2;
+    const int cy = 150;
+    const int lit = sh->torch_lit;
+    const u16 warm = MOS_RGB565(255, 214, 92);
+    if (lit) {
+        mos_fb_glow(fb, cx, cy, 86, warm, 70 + sh->torch_level * 8);
+    }
+    mos_fb_disc(fb, cx, cy, 52, lit ? warm : pal->panel_edge, 256);
+    mos_fb_disc(fb, cx, cy, 46, lit ? MOS_RGB565(255, 236, 160) : pal->status, 256);
+    mos_icon_draw_l(fb, cx - MOS_ICON_SIZE_L / 2, cy - MOS_ICON_SIZE_L / 2 - 4, MOS_ICON_TORCH,
+                    lit ? MOS_RGB565(120, 80, 0) : pal->text_dim);
+    mos_text_center(fb, cx, cy + 16, sh->torch_on ? "BẬT" : "TẮT",
+                    lit ? MOS_RGB565(120, 80, 0) : pal->text, MOS_FONT_S);
+
+    /* Level: 15 steps. */
+    const int bx = 30;
+    const int bw = fb->width - 60;
+    const int by = 236;
+    char lv[24];
+    mos_snprintf(lv, sizeof(lv), "Độ sáng %d/15", sh->torch_level);
+    mos_text_center(fb, cx, by - 22, lv, pal->text, MOS_FONT_S);
+    for (int i = 0; i < 15; i++) {
+        const int x0 = bx + i * bw / 15;
+        const int x1 = bx + (i + 1) * bw / 15 - 2;
+        mos_fb_round(fb, x0, by, x1 - x0, 8, 2, i < sh->torch_level ? warm : pal->panel_edge, 256);
+    }
+    if (sh->torch_err) {
+        mos_text_center(fb, cx, by + 18, "Chưa điều khiển được đèn ở đây", pal->text_faint,
+                        MOS_FONT_S);
+    } else {
+        mos_text_center(fb, cx, by + 18, "◀ ▶ độ sáng · 0 SOS", pal->text_faint, MOS_FONT_S);
+    }
+    mos_ui_softkeys(fb, sh->torch_sos ? "Dừng SOS" : "SOS", sh->torch_on ? "Tắt" : "Bật",
+                    "Quay lại");
 }
 
 /* ------------------------------------------------------------ diagnostics -- */
@@ -1941,6 +2081,7 @@ void mos_shell_draw(const mos_shell *sh, const mos_fb *fb)
         mos_ui_set_status_time(big);
     }
 
+    mos_ui_set_torch(sh->torch_lit || (sh->torch_on && !sh->torch_sos));
     switch (sh->screen) {
     case MOS_SCREEN_APPS:
         draw_apps(sh, fb);
@@ -1976,6 +2117,9 @@ void mos_shell_draw(const mos_shell *sh, const mos_fb *fb)
     case MOS_SCREEN_DIAG:
         draw_diag(sh, fb);
         break;
+    case MOS_SCREEN_TORCH:
+        draw_torch(sh, fb);
+        break;
     default:
         draw_home(sh, fb);
         break;
@@ -2007,6 +2151,9 @@ static void open_app(mos_shell *sh)
         break;
     case APP_CLOCK:
         sh->screen = MOS_SCREEN_CLOCK;
+        break;
+    case APP_TORCH:
+        sh->screen = MOS_SCREEN_TORCH;
         break;
     case APP_FILES:
         sh->files_sel = 0;
@@ -2550,6 +2697,9 @@ static int shell_handle_key(mos_shell *sh, int key)
     switch (sh->screen) {
     case MOS_SCREEN_DIAG:
         diag_key(sh, key);
+        return MOS_UI_NONE;
+    case MOS_SCREEN_TORCH:
+        torch_key(sh, key);
         return MOS_UI_NONE;
 
     case MOS_SCREEN_HOME:
