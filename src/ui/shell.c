@@ -512,6 +512,55 @@ static void draw_clock(const mos_shell *sh, const mos_fb *fb)
     mos_ui_softkeys(fb, "Báo thức", can_set_time() ? "Đặt giờ" : MOS_NULL, "Quay lại");
 }
 
+/* ------------------------------------------------------------------ snake -- */
+
+static void draw_snake(const mos_shell *sh, const mos_fb *fb)
+{
+    const mos_palette *pal = pal_of(sh);
+    const mos_snake *s = &sh->snake;
+    mos_ui_wallpaper(fb);
+    mos_ui_status_bar(fb);
+    char note[32];
+    mos_snprintf(note, sizeof(note), "Điểm %d · Kỷ lục %d", s->score, s->best);
+    mos_ui_header(fb, MOS_SHELL_SNAKE_NAME, note);
+    const int top = MOS_UI_HEADER_H + 2;
+    const int h = fb->height - MOS_UI_FOOTER_H - top - 2;
+    /* a Nokia-ish green screen */
+    mos_snake_draw(s, fb, 0, top, fb->width, h, MOS_RGB565(170, 204, 120),
+                   MOS_RGB565(52, 70, 40), MOS_RGB565(46, 66, 34), MOS_RGB565(20, 34, 14),
+                   MOS_RGB565(196, 58, 40));
+    const char *msg = MOS_NULL;
+    const char *sub = MOS_NULL;
+    char over[40];
+    switch (s->state) {
+    case MOS_SNAKE_READY:
+        msg = "Bấm 5 để chơi";
+        sub = "2 4 6 8 hoặc mũi tên để rẽ";
+        break;
+    case MOS_SNAKE_PAUSE:
+        msg = "Tạm dừng";
+        sub = "Bấm 5 để chơi tiếp";
+        break;
+    case MOS_SNAKE_OVER:
+    case MOS_SNAKE_WON:
+        mos_snprintf(over, sizeof(over), "%s Điểm %d",
+                     s->state == MOS_SNAKE_WON ? "Thắng rồi!" : "Thua rồi!", s->score);
+        msg = over;
+        sub = "Bấm 5 để chơi lại";
+        break;
+    default:
+        break;
+    }
+    if (msg != MOS_NULL) {
+        const int cy = top + h / 2;
+        mos_fb_round(fb, 24, cy - 30, fb->width - 48, 56, 10, MOS_RGB565(20, 30, 14), 220);
+        mos_text_center(fb, fb->width / 2, cy - 24, msg, MOS_RGB565(230, 240, 210), MOS_FONT_M);
+        mos_text_center(fb, fb->width / 2, cy + 2, sub, MOS_RGB565(170, 204, 120), MOS_FONT_S);
+    }
+    mos_ui_softkeys(fb, s->state == MOS_SNAKE_RUN ? "Dừng" : "Chơi", MOS_NULL, "Thoát");
+    (void)pal;
+}
+
 /* ------------------------------------------------- clock editors, ringing -- */
 
 static int can_set_time(void)
@@ -1182,6 +1231,7 @@ static void rebuild_games(mos_shell *sh)
     const int sel = sh->games.selected;
     const int top = sh->games.top;
     mos_ui_set_games(&sh->games, sh->img);
+    sh->snake_index = mos_ui_add_name(&sh->games, MOS_SHELL_SNAKE_NAME);
     sh->games_base = sh->games.count;
     for (int i = 0; i < sh->shortcuts; i++) {
         if (mos_ui_add_name(&sh->games, sh->shortcut_label[i]) < 0) {
@@ -2060,6 +2110,8 @@ void mos_shell_init(mos_shell *sh)
     sh->screen = MOS_SCREEN_HOME;
     sh->torch_level = MOS_SHELL_TORCH_LEVEL;
     sh->alarm_hour = 7;
+    mos_snake_reset(&sh->snake, 0x51a4e5u);
+    rebuild_games(sh);  /* Snake is listed even before (or without) an image */
     sh->alarm_last = -1;
     sh->snooze_at = -1;
     /* The platform's saved values (or the defaults when it has no store). */
@@ -2170,7 +2222,10 @@ void mos_shell_set_time(mos_shell *sh, int year, int month, int day, int hour, i
 
 int mos_shell_selected_index(const mos_shell *sh)
 {
-    return mos_ui_selected_index(&sh->games);
+    /* Only the image's games are platform-playable; Snake and the card
+     * shortcuts are handled inside the shell. */
+    const int index = mos_ui_selected_index(&sh->games);
+    return index >= 0 && index < sh->snake_index ? index : -1;
 }
 
 /* ------------------------------------------------------------------ torch -- */
@@ -2216,6 +2271,11 @@ int mos_shell_tick(mos_shell *sh, u32 now_ms)
         return 0;
     }
     int changed = 0;
+    if (sh->screen == MOS_SCREEN_SNAKE) {
+        changed |= mos_snake_tick(&sh->snake, now_ms);
+    } else if (sh->snake.state == MOS_SNAKE_RUN) {
+        sh->snake.state = MOS_SNAKE_PAUSE;  /* left by the power key or an alarm */
+    }
     if (sh->ringing) {
         const u32 t = now_ms - sh->ring_start;
         if (t >= MOS_SHELL_RING_MS) {
@@ -2481,6 +2541,9 @@ void mos_shell_draw(const mos_shell *sh, const mos_fb *fb)
         break;
     case MOS_SCREEN_RING:
         draw_ring(sh, fb);
+        break;
+    case MOS_SCREEN_SNAKE:
+        draw_snake(sh, fb);
         break;
     case MOS_SCREEN_SETTINGS:
         mos_settings_app_draw(&sh->setapp, &sh->cfg, fb);
@@ -3095,6 +3158,16 @@ static int shell_handle_key(mos_shell *sh, int key)
     case MOS_SCREEN_TORCH:
         torch_key(sh, key);
         return MOS_UI_NONE;
+    case MOS_SCREEN_SNAKE:
+        if (key == MOS_KEY_BACK || key == MOS_KEY_SOFT_RIGHT) {
+            if (sh->snake.state == MOS_SNAKE_RUN) {
+                sh->snake.state = MOS_SNAKE_PAUSE;
+            }
+            sh->screen = MOS_SCREEN_GAMES;
+        } else {
+            mos_snake_key(&sh->snake, key == MOS_KEY_SOFT_LEFT ? MOS_KEY_OK : key, now_ms());
+        }
+        return MOS_UI_NONE;
 
     case MOS_SCREEN_HOME:
         if (key == MOS_KEY_BACK || key == MOS_KEY_SOFT_RIGHT) {
@@ -3146,6 +3219,11 @@ static int shell_handle_key(mos_shell *sh, int key)
             return MOS_UI_NONE;
         }
         const int action = mos_ui_handle(&sh->games, key);
+        if (action == MOS_UI_PLAY && sh->snake_index >= 0 &&
+            sh->games.selected == sh->snake_index) {
+            sh->screen = MOS_SCREEN_SNAKE;  /* paused or new, as it was left */
+            return MOS_UI_NONE;
+        }
         if (action == MOS_UI_PLAY && sh->games.selected >= sh->games_base &&
             sh->games.selected < sh->games_base + sh->shortcuts) {
             /* A shortcut: the game is a .vxp on the card, opened like the File

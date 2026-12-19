@@ -18,6 +18,7 @@
 #include "mos_image.h"
 #include "mos_launcher.h"
 #include "mos_shell.h"
+#include "mos_snake.h"
 #include "mos_i18n.h"
 #include "mos_text.h"
 #include "mos_kpd.h"
@@ -801,8 +802,9 @@ static void test_shell(void)
     mos_shell sh;
     mos_shell_init(&sh);
     CHECK_EQ(sh.screen, MOS_SCREEN_HOME);
-    CHECK_EQ(sh.games.count, 0);
-    CHECK_EQ(mos_shell_selected_index(&sh), -1);
+    CHECK_EQ(sh.games.count, 1); /* the built-in Snake, nothing from an image */
+    CHECK_EQ(sh.snake_index, 0);
+    CHECK_EQ(mos_shell_selected_index(&sh), -1); /* Snake is not a platform game */
     CHECK_EQ(sh.app_top, 0);
 
     /* No clock source yet: the shell says so instead of inventing a time. */
@@ -897,7 +899,8 @@ static void test_shell(void)
     mos_shell sh2;
     mos_shell_init(&sh2);
     mos_shell_set_games(&sh2, &img);
-    CHECK_EQ(sh2.games.count, 4);
+    CHECK_EQ(sh2.games.count, 5); /* 4 image games, then Snake */
+    CHECK_EQ(sh2.snake_index, 4);
     CHECK_EQ(mos_shell_handle(&sh2, MOS_KEY_OK), MOS_UI_NONE); /* Menu */
     CHECK_EQ(mos_shell_handle(&sh2, MOS_KEY_OK), MOS_UI_NONE); /* Games */
     CHECK_EQ(sh2.screen, MOS_SCREEN_GAMES);
@@ -2483,6 +2486,186 @@ static void test_time_rtc_vibe(void)
 
 /* ------------------------------------------------- alarm and clock setting -- */
 
+/* Puts the food straight ahead of the head (heading right). */
+static void snake_food_ahead(mos_snake *s)
+{
+    s->food_x = s->bx[s->head] + 1;
+    s->food_y = s->by[s->head];
+}
+
+static void test_snake(void)
+{
+    static mos_snake s;
+    memset(&s, 0, sizeof(s));
+    mos_snake_reset(&s, 7);
+    CHECK_EQ(s.state, MOS_SNAKE_READY);
+    CHECK_EQ(s.len, MOS_SNAKE_START_LEN);
+    CHECK_EQ(s.score, 0);
+    CHECK(!mos_snake_occupied(&s, s.food_x, s.food_y));
+    CHECK_EQ(mos_snake_tick(&s, 100000), 0);                 /* nothing until started */
+
+    /* Start with 5; a step needs step_ms to pass, one step per tick. */
+    CHECK_EQ(mos_snake_key(&s, MOS_KEY_5, 1000), 1);
+    CHECK_EQ(s.state, MOS_SNAKE_RUN);
+    s.food_x = 0;
+    s.food_y = 0;                                             /* out of the way */
+    const int hx = s.bx[s.head];
+    CHECK_EQ(mos_snake_tick(&s, 1000 + MOS_SNAKE_STEP_MS - 1), 0);
+    CHECK_EQ(mos_snake_tick(&s, 1000 + MOS_SNAKE_STEP_MS), 1);
+    CHECK_EQ(s.bx[s.head], hx + 1);
+    CHECK_EQ(s.len, MOS_SNAKE_START_LEN);
+
+    /* Straight back is ignored; a turn is taken at the next step. */
+    u32 t = 1000 + MOS_SNAKE_STEP_MS;
+    mos_snake_key(&s, MOS_KEY_LEFT, t);
+    t += MOS_SNAKE_STEP_MS;
+    mos_snake_tick(&s, t);
+    CHECK_EQ(s.dir, MOS_SNAKE_RIGHT);
+    CHECK_EQ(s.state, MOS_SNAKE_RUN);
+    /* Quick U-turn inside one step: up then left, both taken. */
+    const int y0 = s.by[s.head];
+    const int x0 = s.bx[s.head];
+    mos_snake_key(&s, MOS_KEY_2, t);
+    mos_snake_key(&s, MOS_KEY_4, t);
+    t += MOS_SNAKE_STEP_MS;
+    mos_snake_tick(&s, t);
+    CHECK_EQ(s.dir, MOS_SNAKE_UP);
+    CHECK_EQ(s.by[s.head], y0 - 1);
+    t += MOS_SNAKE_STEP_MS;
+    mos_snake_tick(&s, t);
+    CHECK_EQ(s.dir, MOS_SNAKE_LEFT);
+    CHECK_EQ(s.bx[s.head], x0 - 1);
+    CHECK_EQ(s.state, MOS_SNAKE_RUN);
+
+    /* Pause and resume: no steps while paused, no catch-up after. */
+    CHECK_EQ(mos_snake_key(&s, MOS_KEY_OK, t), 1);
+    CHECK_EQ(s.state, MOS_SNAKE_PAUSE);
+    CHECK_EQ(mos_snake_tick(&s, t + 10000), 0);
+    mos_snake_key(&s, MOS_KEY_OK, t + 10000);
+    CHECK_EQ(s.state, MOS_SNAKE_RUN);
+    CHECK_EQ(mos_snake_tick(&s, t + 10001), 0);
+
+    /* Eating: longer, a point, faster, new food on a free cell. */
+    mos_snake_reset(&s, 9);
+    mos_snake_key(&s, MOS_KEY_6, 0);
+    snake_food_ahead(&s);
+    CHECK_EQ(mos_snake_tick(&s, MOS_SNAKE_STEP_MS), 1);
+    CHECK_EQ(s.len, MOS_SNAKE_START_LEN + 1);
+    CHECK_EQ(s.score, 1);
+    CHECK_EQ(s.best, 1);
+    CHECK_EQ(s.step_ms, MOS_SNAKE_STEP_MS - MOS_SNAKE_STEP_DEC_MS);
+    CHECK(!mos_snake_occupied(&s, s.food_x, s.food_y));
+
+    /* The wall ends the game; the best score survives a new game. */
+    t = MOS_SNAKE_STEP_MS;
+    s.food_x = 0;
+    s.food_y = 0;
+    for (int i = 0; i < MOS_SNAKE_W && s.state == MOS_SNAKE_RUN; i++) {
+        t += s.step_ms;
+        mos_snake_tick(&s, t);
+    }
+    CHECK_EQ(s.state, MOS_SNAKE_OVER);
+    CHECK_EQ(s.bx[s.head], MOS_SNAKE_W - 1);
+    CHECK_EQ(mos_snake_key(&s, MOS_KEY_5, t), 1);           /* play again */
+    CHECK_EQ(s.state, MOS_SNAKE_RUN);
+    CHECK_EQ(s.score, 0);
+    CHECK_EQ(s.best, 1);
+    CHECK_EQ(s.len, MOS_SNAKE_START_LEN);
+
+    /* Self collision: a 5-long snake turning in a tight square bites itself. */
+    mos_snake_reset(&s, 3);
+    mos_snake_key(&s, MOS_KEY_6, 0);
+    snake_food_ahead(&s);
+    t = MOS_SNAKE_STEP_MS;
+    mos_snake_tick(&s, t);                                    /* len 5 */
+    s.food_x = 0;
+    s.food_y = 0;
+    const int turns[2] = {MOS_KEY_DOWN, MOS_KEY_LEFT};
+    for (int i = 0; i < 2; i++) {
+        mos_snake_key(&s, turns[i], t);
+        t += s.step_ms;
+        mos_snake_tick(&s, t);
+        CHECK_EQ(s.state, MOS_SNAKE_RUN);
+    }
+    /* the head is now just below its own body (not the tail): up is a bite */
+    mos_snake_key(&s, MOS_KEY_UP, t);
+    t += s.step_ms;
+    mos_snake_tick(&s, t);
+    CHECK_EQ(s.state, MOS_SNAKE_OVER);
+
+    /* Moving into the tail's cell is fine: a 4-long snake can circle. */
+    mos_snake_reset(&s, 5);
+    mos_snake_key(&s, MOS_KEY_6, 0);
+    s.food_x = 0;
+    s.food_y = 0;
+    t = 0;
+    const int square[4] = {MOS_KEY_DOWN, MOS_KEY_LEFT, MOS_KEY_UP, MOS_KEY_RIGHT};
+    for (int lap = 0; lap < 3; lap++) {
+        for (int i = 0; i < 4; i++) {
+            mos_snake_key(&s, square[i], t);
+            t += s.step_ms;
+            mos_snake_tick(&s, t);
+            CHECK_EQ(s.state, MOS_SNAKE_RUN);
+        }
+    }
+
+    /* A long gap (slow frame) gives one step, not a burst. */
+    const int before = s.bx[s.head] + s.by[s.head] * 100;
+    t += 50 * s.step_ms;
+    CHECK_EQ(mos_snake_tick(&s, t), 1);
+    CHECK_EQ(mos_snake_tick(&s, t), 0);
+    CHECK(s.bx[s.head] + s.by[s.head] * 100 != before);
+
+    /* The shell: Games lists it, OK opens it, Back pauses and goes back,
+     * leaving by any other way pauses too. */
+    mos_fb fb;
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+    static mos_shell sh;
+    mos_shell_init(&sh);
+    const u32 saved_millis = g_fake_millis;
+    g_fake_millis = 2000;
+    CHECK_EQ(sh.snake_index, 0);
+    CHECK_EQ(strcmp(sh.games.names[sh.snake_index], MOS_SHELL_SNAKE_NAME), 0);
+    sh.screen = MOS_SCREEN_GAMES;
+    sh.games.selected = sh.snake_index;
+    CHECK_EQ(mos_shell_handle(&sh, MOS_KEY_OK), MOS_UI_NONE);
+    CHECK_EQ(sh.screen, MOS_SCREEN_SNAKE);
+    sh.anim_phase = 0;
+    mos_shell_draw(&sh, &fb);                                 /* READY overlay */
+    mos_shell_handle(&sh, MOS_KEY_5);
+    CHECK_EQ(sh.snake.state, MOS_SNAKE_RUN);
+    sh.snake.food_x = 0;
+    sh.snake.food_y = 0;
+    const int sx = sh.snake.bx[sh.snake.head];
+    g_fake_millis += MOS_SNAKE_STEP_MS;
+    CHECK_EQ(mos_shell_tick(&sh, g_fake_millis), 1);
+    CHECK_EQ(sh.snake.bx[sh.snake.head], sx + 1);
+    mos_shell_draw(&sh, &fb);                                 /* running */
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);                 /* "Dừng" */
+    CHECK_EQ(sh.snake.state, MOS_SNAKE_PAUSE);
+    mos_shell_draw(&sh, &fb);
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);                 /* "Chơi" */
+    CHECK_EQ(sh.snake.state, MOS_SNAKE_RUN);
+    mos_shell_handle(&sh, MOS_KEY_BACK);
+    CHECK_EQ(sh.screen, MOS_SCREEN_GAMES);
+    CHECK_EQ(sh.snake.state, MOS_SNAKE_PAUSE);
+    CHECK_EQ(mos_shell_selected_index(&sh), -1);              /* no platform play */
+    mos_shell_handle(&sh, MOS_KEY_OK);                        /* back in, still paused */
+    CHECK_EQ(sh.screen, MOS_SCREEN_SNAKE);
+    CHECK_EQ(sh.snake.state, MOS_SNAKE_PAUSE);
+    CHECK_EQ(sh.snake.bx[sh.snake.head], sx + 1);
+    mos_shell_handle(&sh, MOS_KEY_6);
+    CHECK_EQ(sh.snake.state, MOS_SNAKE_RUN);
+    sh.screen = MOS_SCREEN_HOME;                              /* e.g. the power key */
+    mos_shell_tick(&sh, g_fake_millis + 1000);
+    CHECK_EQ(sh.snake.state, MOS_SNAKE_PAUSE);
+    /* lose, then the game-over overlay draws */
+    sh.screen = MOS_SCREEN_SNAKE;
+    sh.snake.state = MOS_SNAKE_OVER;
+    mos_shell_draw(&sh, &fb);
+    g_fake_millis = saved_millis;
+}
+
 static void test_alarm_and_clock(void)
 {
     mos_fb fb;
@@ -3307,11 +3490,11 @@ static void test_home_stopwatch_scene_cache(void)
     draw_cold(&sh, &fb);
     CHECK_EQ(memcmp(warm, g_fb_pixels, sizeof(warm)), 0);
 
-    /* Game count is part of the static card: a warm cache from count 0 must
-     * not leak into the frame for count 2. */
+    /* Game count is part of the static card: a warm cache from count 1 (Snake)
+     * must not leak into the frame for count 3. */
     mos_shell_add_name(&sh, "a");
     mos_shell_add_name(&sh, "b");
-    CHECK_EQ(sh.games.count, 2);
+    CHECK_EQ(sh.games.count, 3);
     mos_shell_draw(&sh, &fb);
     memcpy(warm, g_fb_pixels, sizeof(warm));
     draw_cold(&sh, &fb);
@@ -4405,6 +4588,7 @@ int main(void)
     test_torch();
     test_time_rtc_vibe();
     test_alarm_and_clock();
+    test_snake();
     test_file_manager();
     test_file_options();
     test_fb_ops_cache();

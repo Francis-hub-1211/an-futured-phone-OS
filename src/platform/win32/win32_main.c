@@ -754,7 +754,7 @@ int main(int argc, char **argv)
     }
     /* The launcher lists the entries of games.img. There is no second
      * loader any more: the J2ME jars were removed from the OS. */
-    const int blob_count = sh.games.count;
+    const int blob_count = sh.snake_index; /* image games come before Snake */
     mos_log("menu: %d image game(s), %d jar(s)\n", blob_count, sh.games.count - blob_count);
 
     int need_redraw = 1;

@@ -71,7 +71,7 @@ COMMON="src/core/mos_string.c src/core/mos_pwrkey.c src/core/mos_time.c src/core
         src/core/mos_settings.c src/core/mos_sd.c \
         src/core/mos_hw.c src/core/mos_cap.c src/board/board_ta1272.c \
         src/board/ta1272_drivers.c src/drivers/kpd_matrix.c src/drivers/lcd_dcs.c src/drivers/lcd_gc9305.c src/drivers/pmic_sc2720.c src/drivers/audio_vbc.c \
-        src/ui/fb.c src/ui/font5x7.c src/ui/image.c src/ui/launcher.c src/ui/shell.c \
+        src/ui/fb.c src/ui/font5x7.c src/ui/image.c src/ui/launcher.c src/ui/shell.c src/ui/snake.c \
         src/ui/settings.c src/ui/apps.c \
         src/ui/text.c src/ui/font_data.c src/ui/icon_data.c src/ui/i18n.c \
         src/jvm/classfile.c src/jvm/vm.c src/jvm/natives.c src/jvm/game.c \

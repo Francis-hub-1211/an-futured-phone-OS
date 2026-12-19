@@ -24,6 +24,7 @@
 #include "mos_launcher.h"
 #include "mos_sd.h"
 #include "mos_settings.h"
+#include "mos_snake.h"
 #include "mos_time.h"
 
 enum {
@@ -39,6 +40,7 @@ enum {
     MOS_SCREEN_FILES,   /* File manager: only reachable with a memory card */
     MOS_SCREEN_TORCH,   /* Đèn pin */
     MOS_SCREEN_RING,    /* the alarm is ringing */
+    MOS_SCREEN_SNAKE,   /* Rắn săn mồi, opened from Games */
     MOS_SCREEN_LOADING, /* a .vxp from the card is being loaded / failed */
     MOS_SCREEN_DIAG     /* Chẩn đoán: what the platform reports, then its log */
 };
@@ -190,6 +192,10 @@ typedef struct {
     u32 ring_start;
     int ring_vibe;
     int ring_phase;
+    /* Snake: the game, and its place in the Games list (after the image's
+     * games, before the card shortcuts). */
+    mos_snake snake;
+    int snake_index;
 } mos_shell;
 
 void mos_shell_init(mos_shell *sh);
@@ -311,7 +317,13 @@ void mos_shell_set_diag(mos_diag_fn fn);
 #define MOS_SHELL_TORCH_LEVEL 8
 #define MOS_SHELL_SOS_UNIT_MS 200u
 
-/* Timed work outside drawing: the SOS blink and the alarm's vibration. Call it often (every loop pass
+/* Games list: the image's games, then "Rắn săn mồi" (built in), then one
+ * entry per card shortcut. In Snake, Back pauses and returns to Games; the
+ * game also pauses whenever its screen is left. */
+#define MOS_SHELL_SNAKE_NAME "Rắn săn mồi"
+
+/* Timed work outside drawing: the SOS blink, the alarm's vibration and the
+ * Snake's steps. Call it often (every loop pass
  * or frame) with a millisecond clock. Returns 1 when the screen changed and
  * should be drawn again. */
 int mos_shell_tick(mos_shell *sh, u32 now_ms);
