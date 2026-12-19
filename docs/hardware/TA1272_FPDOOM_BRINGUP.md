@@ -299,3 +299,96 @@ sửa.
 Cách thử: nạp `masstelos-dcache.dhtb` như bản thường. Mở Chẩn đoán, dòng "Bộ
 đệm dữ liệu (D-cache)" phải ghi "bật". Nếu máy không lên hình, hoặc màn hình có
 sọc hay rác, quay lại `masstelos.dhtb` và báo lại.
+
+## 11. Log qua USB
+
+Sau khi nạp, máy vẫn nối với PC qua đường USB mà boot ROM dựng để nạp
+(Spreadtrum `1782:4d00`, PC thấy như một cổng nối tiếp). Payload gửi log ring
+lên endpoint `0x85`. Trên PC:
+
+```
+pip install pyusb            # hoặc pyserial nếu PC đã có cổng COM/ttyUSB
+python tools/usblog.py       # hoặc: python tools/usblog.py --port /dev/ttyUSB0
+```
+
+| Dữ kiện | Nguồn | Mức |
+|---|---|---|
+| Bộ điều khiển USB ở `0x20200000`, DMA của endpoint ở `0x20201be0 + ep*32`, endpoint 5 IN / 6 OUT, mô tả thiết bị `1782:4d00` | fpdoom `ums9117/usbio.c`, public domain | STRONGLY_SUPPORTED |
+
+Khác fpdoom: không bao giờ chờ PC đọc (fpdoom chờ mãi, máy không cắm PC sẽ
+treo). Mỗi vòng lặp chỉ kiểm tra lần gửi trước xong chưa. Không nhận gì từ PC,
+nên bộ điều khiển không ghi vào bộ nhớ của payload. Điểm chưa chắc: vòng đọc gói
+setup của fpdoom tăng `i` hai lần mỗi vòng; ở đây đọc 8 byte theo thứ tự. Nếu
+PC không mở lại được cổng sau khi máy đã chạy, xem chỗ này trước. Chẩn đoán có
+dòng "USB log".
+
+## 12. Thẻ nhớ (microSD)
+
+| Dữ kiện | Nguồn | Mức |
+|---|---|---|
+| SDIO0 ở `0x20300000`, bật/reset ở `0x20e01000`/`0x20e01004`, nguồn thẻ LDO_SDCORE `0xd00` và LDO_SDIO `0xd0c` trong SC2720 (bit 0 = tắt), chân thẻ, xung gốc 26 MHz ở `0x2150006c` | fpdoom `ums9117/sdio.c`, public domain | STRONGLY_SUPPORTED |
+| Trình tự khởi tạo thẻ (CMD0, CMD8, ACMD41, CMD2/3/9/7, ACMD6, CMD16) | Chuẩn SD | CONFIRMED |
+| Hệ thống tệp FAT12/16/32 | Đặc tả FAT của Microsoft (fatgen103) | CONFIRMED |
+
+Khác fpdoom:
+- Mọi vòng chờ có giới hạn thời gian.
+- Truyền qua bộ đệm 512 byte thẳng hàng theo dòng cache.
+- Kiểu địa chỉ theo bit CCS của thẻ. fpdoom coi mọi thẻ SD 2.0 là SDHC, nên
+  thẻ ≤ 2 GB sẽ đọc sai.
+- Không bật tốc độ cao; chạy 25 MHz.
+
+Hệ thống tệp: chỉ thư mục gốc (thư mục con không hiện), tên dài UTF-8. Thẻ exFAT
+(thẻ > 32 GB như khi mua) và NTFS không đọc được; hãy format FAT32. Ghi theo thứ
+tự để mất điện giữa chừng chỉ để lại cluster thất lạc (chkdsk/fsck dọn). Ngoại
+lệ duy nhất: đổi tên mà tên mới phải sang sector khác có thể để lại hai tên cho
+cùng dữ liệu, giống Linux vfat; khi đó xoá một tên sẽ không giải phóng dữ liệu
+tên kia đang dùng. `tests/fat/run.py` cắt điện sau từng lần ghi sector (252 điểm)
+và kiểm thẻ bằng `tools/fatcheck.py`, viết riêng với driver C.
+
+Game `.vxp` trên thẻ: Quản lý tệp hoặc lối tắt trong Trò chơi nạp tệp (tối đa
+4 MB, ở `0x81000000`) rồi chạy trong MCR với 8 MB bộ nhớ khách (ở `0x81400000`),
+cả hai trong cửa sổ 32 MB của payload. Giữ Back 1,5 giây hoặc bấm phím nguồn
+để thoát.
+
+Chẩn đoán: dòng "Thẻ nhớ" (FAT mấy, bao nhiêu tệp, số lỗi SD, hoặc bước khởi tạo
+bị dừng). Phím 2 trên màn Chẩn đoán đọc lại thẻ sau khi thay thẻ.
+
+## 13. Tiết kiệm pin (thử)
+
+Mặc định tắt. Phím 1 trên màn Chẩn đoán bật cho lần chạy này; khởi động lại là
+tắt. Khi bật, vòng lặp chính cho CPU ngủ (`WFI`) 10 ms mỗi khi không có gì để vẽ
+và không có phím.
+
+Chỉ dùng các phần có trong kiến trúc ARM, không lấy gì từ firmware:
+- GIC tìm qua thanh ghi CP15 CBAR (distributor ở +0x1000, giao diện CPU ở
+  +0x2000, theo TRM của Cortex-A7 MPCore). Chuỗi `gic_phy.c` trong firmware cho
+  thấy máy có GIC.
+- Ngắt của Generic Timer: PPI 29 (secure) và 30 (non-secure).
+- Ngắt vẫn bị che trong CPU: không cần bảng vector, ngắt đang chờ chỉ để đánh
+  thức `WFI`.
+
+Trước khi bật, máy kiểm: CBAR khác 0, GIC là của ARM (IIDR `0x43b`), Generic
+Timer chạy (đo theo bộ đếm 1 ms), và ngắt timer hiện "pending" ở GIC. Hỏng bước
+nào thì từ chối bật, và dòng "Tiết kiệm pin" trên Chẩn đoán ghi rõ bước đó. Nếu
+máy vẫn đứng sau khi bật, khởi động lại (payload chạy trong RAM, không lưu gì)
+và báo lại.
+
+## 14. Âm thanh: vẫn chưa có
+
+Không tìm thấy nguồn công khai nào cho phần âm thanh của UMS9117:
+
+| Cần | Trạng thái |
+|---|---|
+| Địa chỉ và cách lập trình VBC (DAC số) | UNKNOWN |
+| Kênh DMA cấp mẫu âm cho VBC | UNKNOWN |
+| Thanh ghi codec analog trong SC2720 (qua ADI) | UNKNOWN |
+| Bật ampli loa ngoài (firmware dùng chuỗi lệnh lưu trong NV, `__sprd_codec_ext_pa_ctl`) | UNKNOWN |
+
+- fpdoom trên UMS9117 không có âm thanh.
+- Driver âm thanh public domain duy nhất tìm được (fpmre/fpsms) viết cho
+  SC6531DA, chip khác, ngoại vi ở 0x82xxxxxx/0x8Axxxxxx. Dùng cho máy này là đoán
+  địa chỉ, nên không dùng.
+
+Phần mềm âm thanh (trộn tiếng, MIDI, `src/audio`) đã chạy trên bản web;
+`src/drivers/audio_vbc.c` giữ chỗ cho phần cứng và báo "silent" cho tới khi có
+nguồn đáng tin.
