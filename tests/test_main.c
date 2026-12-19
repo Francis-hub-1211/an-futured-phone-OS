@@ -2927,6 +2927,28 @@ static int fake_fast_refresh(const mos_fb *fb)
     return g_fast_fail ? -1 : 0;
 }
 
+/* Panel link model for the emulator's Nokia mode (mos_lcd_send_us). */
+static void test_lcd_send_time(void)
+{
+    /* LCDC: always the whole 240x320 frame, 18 bits a pixel at 48 MHz. */
+    CHECK_EQ(mos_lcd_send_us(MOS_LCD_PATH_DMA, 240, 320, 240, 320), 28800u + MOS_LCD_DMA_START_US);
+    CHECK_EQ(mos_lcd_send_us(MOS_LCD_PATH_DMA, 1, 1, 240, 320),
+             mos_lcd_send_us(MOS_LCD_PATH_DMA, 240, 320, 240, 320));
+    /* So no more than 34 frames a second can reach the panel. */
+    CHECK(1000000u / mos_lcd_send_us(MOS_LCD_PATH_DMA, 240, 320, 240, 320) == 34u);
+    /* Byte path: 11 window bytes plus 2 a pixel, 2 us each. */
+    CHECK_EQ(mos_lcd_send_us(MOS_LCD_PATH_BYTES, 240, 320, 240, 320), (11u + 153600u) * 2u);
+    CHECK_EQ(mos_lcd_send_us(MOS_LCD_PATH_BYTES, 10, 10, 240, 320), (11u + 200u) * 2u);
+    /* A small change is far cheaper by bytes than a full DMA frame. */
+    CHECK(mos_lcd_send_us(MOS_LCD_PATH_BYTES, 30, 12, 240, 320) <
+          mos_lcd_send_us(MOS_LCD_PATH_DMA, 30, 12, 240, 320));
+    /* Areas larger than the panel are clipped; empty areas cost nothing. */
+    CHECK_EQ(mos_lcd_send_us(MOS_LCD_PATH_BYTES, 999, 999, 240, 320),
+             mos_lcd_send_us(MOS_LCD_PATH_BYTES, 240, 320, 240, 320));
+    CHECK_EQ(mos_lcd_send_us(MOS_LCD_PATH_BYTES, 0, 10, 240, 320), 0u);
+    CHECK_EQ(mos_lcd_send_us(MOS_LCD_PATH_DMA, 10, 0, 240, 320), 0u);
+}
+
 static void test_lcd_changed_only(void)
 {
     static u16 a[240 * 320];
@@ -3393,6 +3415,7 @@ int main(void)
     test_lcd_driver();
     test_lcd_vendor_seq();
     test_lcd_changed_only();
+    test_lcd_send_time();
     test_shell_anim();
     test_file_manager();
     test_file_options();

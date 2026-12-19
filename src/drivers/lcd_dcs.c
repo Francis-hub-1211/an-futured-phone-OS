@@ -296,3 +296,25 @@ int mos_lcd_changed_rect(const u16 *now, const u16 *before, int w, int h, int *x
     *rh = bottom - top + 1;
     return 1;
 }
+
+u32 mos_lcd_send_us(int path, int w, int h, int panel_w, int panel_h)
+{
+    /* 32-bit math only (no 64-bit division on the ARM payload); panels up to
+     * 1024x1024 fit. */
+    if (w <= 0 || h <= 0 || panel_w <= 0 || panel_h <= 0 || panel_w > 1024 || panel_h > 1024) {
+        return 0;
+    }
+    if (w > panel_w) {
+        w = panel_w;
+    }
+    if (h > panel_h) {
+        h = panel_h;
+    }
+    if (path == MOS_LCD_PATH_DMA) {
+        const u32 bits = (u32)panel_w * (u32)panel_h * MOS_LCD_DMA_BITS_PER_PX;
+        return (bits + MOS_LCD_SPI_MHZ - 1u) / MOS_LCD_SPI_MHZ + MOS_LCD_DMA_START_US;
+    }
+    /* CASET + 4, RASET + 4, RAMWR, then the pixels. */
+    const u32 bytes = 11u + (u32)w * (u32)h * 2u;
+    return bytes * (MOS_LCD_BYTE_NS / 1000u) + (bytes * (MOS_LCD_BYTE_NS % 1000u) + 999u) / 1000u;
+}

@@ -27,6 +27,7 @@
 #include "mos_fb.h"
 #include "mos_image.h"
 #include "mos_launcher.h"
+#include "mos_lcd.h"
 #include "mos_platform.h"
 #include "mos_shell.h"
 #include "mos_string.h"
@@ -82,7 +83,8 @@ static const mos_sd_ops g_sd_ops = {web_sd_present, web_sd_count, web_sd_entry, 
 #define PANEL_W 240
 #define PANEL_H 320
 
-static u16 g_pixels[PANEL_W * PANEL_H];
+static u16 g_pixels[PANEL_W * PANEL_H];    /* what the OS or game drew */
+static u16 g_panel[PANEL_W * PANEL_H];     /* what the emulated panel shows; the page draws this */
 static mos_fb g_fb;
 static mos_shell g_shell;
 static mos_image g_img;
@@ -221,9 +223,15 @@ static char g_status[128];
  *            LIM_NS_PER_CALL  per vm_* API call       (ESTIMATE)
  *          While that time has not passed, no callback runs: timers fire late
  *          and frames drop, the way an overloaded phone behaves.
- *   LCD    one frame to the panel every LIM_FRAME_MS (ESTIMATE: 240x320x16 bit
- *          over SPI is ~1.2 Mbit a frame, about 30 frames/s at the clocks such
- *          panels run at). The GC9305 SPI clock on this board is UNKNOWN.
+ *   LCD    the panel link as the TA-1272 payload drives it now, for the OS and
+ *          for games alike (mos_lcd_send_us in lcd_dcs.c): a frame identical
+ *          to the one on the panel is not sent; a changed frame goes out by
+ *          LCDC DMA, the whole 240x320 at 48 MHz SPI (~29 ms, so at most ~34
+ *          frames/s), or, if the LCDC does not come up on the phone, as the
+ *          changed rectangle one byte at a time (~0.3 s for the whole panel).
+ *          While a frame is going out the panel keeps the previous one; the
+ *          newest frame drawn meanwhile goes next. SPI clock: RESEARCHED
+ *          (fpdoom); bits a pixel and the byte cost: ESTIMATE.
  *
  * Nothing here is measured on the phone; the numbers are a test fixture for
  * "would this run", not a promise. Change them in one place. */
@@ -231,11 +239,15 @@ static char g_status[128];
 #define LIM_NS_PER_INSN   40u
 #define LIM_NS_PER_PIXEL  4u
 #define LIM_NS_PER_CALL   300u
-#define LIM_FRAME_MS      33u
 
 static int g_limit;
 static u32 g_busy_until;      /* ms: the emulated CPU is busy until then */
-static u32 g_next_present;    /* ms: next frame the panel can take */
+static int g_panel_path = MOS_LCD_PATH_DMA;
+static int g_panel_pending;   /* a new frame is waiting for the panel */
+static u64 g_panel_free_us;   /* the panel link is busy until then */
+static u32 g_panel_last_us;   /* time the last frame took on the link */
+static u32 g_panel_sent;      /* frames sent, since start */
+static u32 g_panel_dropped;   /* frames replaced by a newer one while waiting */
 static u32 g_backing_used;    /* bytes of backing handed to this app */
 /* One-second windows for the page's meters. */
 static u32 g_win_start;
@@ -297,6 +309,52 @@ static void meter_tick(u32 now)
     }
 }
 
+/* Hands the newest frame to the emulated panel. Returns 1 when the page has
+ * a new picture to draw. Without the limit every changed frame shows at once;
+ * with it, a frame waits while the link is busy. */
+static int panel_present(u32 now)
+{
+    if (g_need_redraw) {
+        if (g_panel_pending) {
+            g_panel_dropped++;
+        }
+        g_panel_pending = 1;
+        g_need_redraw = 0;
+    }
+    if (!g_panel_pending) {
+        return 0;
+    }
+    const u64 now_us = (u64)now * 1000u;
+    if (g_limit && g_panel_free_us > now_us) {
+        return 0;
+    }
+    g_panel_pending = 0;
+    int x;
+    int y;
+    int rw;
+    int rh;
+    if (!mos_lcd_changed_rect(g_pixels, g_panel, PANEL_W, PANEL_H, &x, &y, &rw, &rh)) {
+        return 0;                       /* same picture: nothing goes out */
+    }
+    for (int row = y; row < y + rh; row++) {
+        mos_memcpy(&g_panel[row * PANEL_W + x], &g_pixels[row * PANEL_W + x],
+                   (size_t)rw * sizeof(u16));
+    }
+    g_win_frames++;
+    g_panel_sent++;
+    g_panel_last_us = mos_lcd_send_us(g_panel_path, rw, rh, PANEL_W, PANEL_H);
+    if (g_limit) {
+        /* A frame that was already waiting starts the moment the link frees
+         * (within one browser step), not at this step's later time. */
+        u64 start = now_us;
+        if (g_panel_free_us != 0 && now_us - g_panel_free_us < 20000u) {
+            start = g_panel_free_us;
+        }
+        g_panel_free_us = start + g_panel_last_us;
+    }
+    return 1;
+}
+
 static void set_status(const char *a, const char *b)
 {
     g_status[0] = '\0';
@@ -324,7 +382,7 @@ static void draw_message(const char *title, const char *line1, const char *line2
 
 WEB_EXPORT("web_framebuffer") u16 *web_framebuffer(void)
 {
-    return g_pixels;
+    return g_panel;
 }
 
 WEB_EXPORT("web_status") const char *web_status(void)
@@ -581,7 +639,6 @@ static void step_mre_body(u32 now)
     int key;
     mcr_status st;
 
-    meter_tick(now);
     /* Limit mode: the phone's CPU is still on the last callback. Keys wait
      * in the queue, timers fire late, the screen keeps its last frame. */
     if (g_limit && (s32)(g_busy_until - now) > 0) {
@@ -621,19 +678,14 @@ static void step_mre_body(u32 now)
             g_mre_active = 0;
         }
     }
-    /* What the game shows: copied every frame (150 KB), because a game may
-     * draw into its base layer without flushing. In limit mode the panel
-     * only takes a frame every LIM_FRAME_MS. */
-    if (g_limit && (s32)(g_next_present - now) > 0) {
-        return;
-    }
+    /* What the game shows: copied every step (150 KB), because a game may
+     * draw into its base layer without flushing. panel_present decides what
+     * reaches the panel and when. */
     {
         const u16 *scr = mre_runtime_screen(&g_mre);
         if (scr != MOS_NULL) {
             mos_memcpy(g_pixels, scr, sizeof(g_pixels));
             g_need_redraw = 1;
-            g_win_frames++;
-            g_next_present = now + LIM_FRAME_MS;
         }
     }
 }
@@ -645,16 +697,13 @@ static int g_splash_done;
 
 WEB_EXPORT("web_step") int web_step(u32 now)
 {
-    int changed;
     g_now = now;
     if (!g_splash_done) {
         if (g_splash_until == 0) {
             g_splash_until = now + SPLASH_MS;
         }
         if ((s32)(now - g_splash_until) < 0) {
-            changed = g_need_redraw != 0;
-            g_need_redraw = 0;
-            return changed;
+            return panel_present(now);
         }
         g_splash_done = 1;
         g_need_redraw = 2;
@@ -665,9 +714,8 @@ WEB_EXPORT("web_step") int web_step(u32 now)
     } else {
         step_shell();
     }
-    changed = g_need_redraw != 0;
-    g_need_redraw = 0;
-    return changed;
+    meter_tick(now);
+    return panel_present(now);
 }
 
 WEB_EXPORT("web_vxp_buffer") u8 *web_vxp_buffer(u32 size)
@@ -712,7 +760,6 @@ static int vxp_start(u32 size, int year, int mon, int day, int hour, int min, in
     }
     mre_runtime_set_time(&g_mre, year, mon, day, hour, min, sec);
     g_busy_until = js_now();
-    g_next_present = g_busy_until;
     g_skipped = 0;
     {
         const work_mark m = mark_now();
@@ -796,7 +843,28 @@ WEB_EXPORT("web_set_limit") void web_set_limit(int on)
 {
     g_limit = on != 0;
     g_busy_until = js_now();
-    g_next_present = g_busy_until;
+    g_panel_free_us = 0;
+}
+
+/* Which path the Nokia mode models: 0 = LCDC DMA (the payload's normal
+ * path), 1 = changed area one byte at a time (its fallback). */
+WEB_EXPORT("web_set_panel_path") void web_set_panel_path(int path)
+{
+    g_panel_path = path == MOS_LCD_PATH_BYTES ? MOS_LCD_PATH_BYTES : MOS_LCD_PATH_DMA;
+    g_panel_free_us = 0;
+}
+
+/* Panel counters for the page. */
+WEB_EXPORT("web_panel_info") u32 web_panel_info(int what)
+{
+    switch (what) {
+    case 0: return (u32)g_panel_path;
+    case 1: return g_fps;                 /* frames sent to the panel, last second */
+    case 2: return g_panel_last_us;       /* link time of the last frame */
+    case 3: return g_panel_sent;
+    case 4: return g_panel_dropped;
+    default: return 0;
+    }
 }
 
 WEB_EXPORT("web_get_limit") int web_get_limit(void)

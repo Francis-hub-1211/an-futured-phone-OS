@@ -137,14 +137,18 @@ pre{overflow:auto;max-height:240px;margin:0;font:13px/1.45 ui-monospace,Menlo,mo
     </div>
     <div class="meters">
       <div><b id="mCpu">0%</b><span>Tải CPU máy 215</span><div class="bar"><i id="bCpu"></i></div></div>
-      <div><b id="mFps">0</b><span>Khung hình/giây</span></div>
+      <div><b id="mFps">0</b><span id="mFpsL">Khung hình/giây lên màn hình</span></div>
       <div><b id="mRam">0 KB</b><span id="mRamL">RAM game đang dùng</span><div class="bar"><i id="bRam"></i></div></div>
       <div><b id="mSkip">0</b><span>Nhịp bị trễ do CPU</span></div>
+    </div>
+    <div class="seg" role="group" aria-label="Đường gửi hình lên màn hình">
+      <button id="pathDma" aria-pressed="true">Màn hình: LCDC/DMA<small>Đường chính của bản nạp hiện tại</small></button>
+      <button id="pathBytes" aria-pressed="false">Màn hình: gửi từng byte<small>Dự phòng nếu LCDC không chạy trên máy</small></button>
     </div>
     <ul class="limits" id="limits">
       <li>CPU: 1 nhân Cortex-A7 1 GHz (chip T117). Game chạy qua trình thông dịch ARM: ước tính 40 ns/lệnh, 4 ns/điểm ảnh, 0,3 µs/lần gọi API.</li>
       <li>RAM cho mỗi game: 5 MiB, trong tổng 64 MB của máy (OS chạy thẳng từ RAM, không có firmware gốc). Game cần nhiều hơn sẽ không mở được.</li>
-      <li>Màn hình 240×320 qua SPI: tối đa ~30 khung hình/giây (ước tính).</li>
+      <li>Màn hình 240×320 qua SPI 48 MHz, áp cho cả giao diện OS lẫn game. Khung không đổi thì không gửi. LCDC/DMA: mỗi khung có thay đổi gửi cả màn hình, ~29 ms, tối đa ~34 khung/giây. Gửi từng byte: chỉ gửi vùng thay đổi, cả màn hình ~0,3 giây (ước tính).</li>
     </ul>
     <p class="note">Tải CPU trên 100% nghĩa là máy thật không theo kịp: game sẽ giật. Các con số là ước tính, chưa đo trên máy thật. Đổi chế độ RAM có hiệu lực từ lần mở game sau.</p>
   </div>
@@ -262,7 +266,9 @@ function showInfo(force) {
   $('mCpu').textContent = cpu + '%';
   $('bCpu').style.width = Math.min(cpu, 100) + '%';
   $('bCpu').classList.toggle('hot', cpu > 100);
-  $('mFps').textContent = active ? w.web_mre_info(6) : 0;
+  $('mFps').textContent = w.web_panel_info(1);
+  const lastMs = w.web_get_limit() ? w.web_panel_info(2) / 1000 : 0;
+  $('mFpsL').textContent = 'Khung hình/giây lên màn hình' + (lastMs ? ' · khung cuối ' + lastMs.toLocaleString('vi-VN', { maximumFractionDigits: 1 }) + ' ms' : '');
   $('mRam').textContent = Math.round(ram / 1024).toLocaleString('vi-VN') + ' KB';
   $('mRamL').textContent = block ? 'RAM game / ' + (block / 1048576).toLocaleString('vi-VN', { maximumFractionDigits: 1 }) + ' MiB' : 'RAM game đang dùng';
   $('bRam').style.width = heap ? Math.min(100, ram * 100 / heap) + '%' : '0';
@@ -277,6 +283,15 @@ function setMode(on) {
   try { localStorage.setItem('fos-limit', on ? '1' : '0'); } catch (e) {}
   showInfo(true);
 }
+function setPath(bytes) {
+  w.web_set_panel_path(bytes ? 1 : 0);
+  $('pathDma').setAttribute('aria-pressed', String(!bytes));
+  $('pathBytes').setAttribute('aria-pressed', String(bytes));
+  try { localStorage.setItem('fos-panel-path', bytes ? '1' : '0'); } catch (e) {}
+  showInfo(true);
+}
+$('pathDma').addEventListener('click', () => setPath(false));
+$('pathBytes').addEventListener('click', () => setPath(true));
 $('modeFree').addEventListener('click', () => setMode(false));
 $('modeLimit').addEventListener('click', () => setMode(true));
 
@@ -552,6 +567,9 @@ WebAssembly.instantiate(bytes(WASM_B64), { env }).then(({ instance }) => {
   let saved = false;
   try { saved = localStorage.getItem('fos-limit') === '1'; } catch (e) {}
   setMode(saved);
+  let bytesPath = false;
+  try { bytesPath = localStorage.getItem('fos-panel-path') === '1'; } catch (e) {}
+  setPath(bytesPath);
   setSound(soundOn);
   setTime();
   draw();

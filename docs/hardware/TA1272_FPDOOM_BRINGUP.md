@@ -131,3 +131,16 @@ Chưa xác nhận trên máy. Dấu hiệu nếu sai:
 | Log `LCDC refresh failed` | LCDC không chạy xong khung thử: nguồn/clock của LCDC hoặc cấu hình capture |
 | Hình lệch, sọc hoặc sai màu chỉ khi LCDC bật | Định dạng ảnh (5), thứ tự byte (2) hoặc độ dài kênh 17 bit |
 | Hình bị xé khi chuyển cảnh | Khung được vẽ tiếp trong lúc DMA còn đọc; cần hai bộ đệm khung |
+
+### Xem trước trên trình giả lập web
+
+Chế độ "Nokia 215 4G" của `build/francis-os.html` dùng cùng mô hình
+(`mos_lcd_send_us`) cho cả giao diện OS lẫn game:
+- Khung không đổi thì không gửi.
+- Nút chọn đường gửi: LCDC/DMA (~29 ms mỗi khung) hoặc gửi từng byte vùng
+  thay đổi (2 µs mỗi byte, ước tính).
+- Trình duyệt chỉ vẽ ở nhịp 60 Hz, nên trên trang giả lập trần DMA hiện ra
+  là 30 khung/giây, trong khi mô hình cho ~34.
+
+Đo bằng harness Node, 5 giây, mỗi nhịp đổi hình một lần: không giới hạn
+60 khung/giây, LCDC/DMA 30, gửi từng byte 11.

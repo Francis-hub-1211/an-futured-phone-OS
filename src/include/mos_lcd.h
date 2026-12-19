@@ -115,6 +115,24 @@ int mos_lcd_flush(mos_lcd *lcd, const mos_fb *fb, int x, int y, int w, int h);
 int mos_lcd_changed_rect(const u16 *now, const u16 *before, int w, int h, int *x, int *y,
                          int *rw, int *rh);
 
+/* How long the TA-1272 panel link takes to show a changed w x h area, in
+ * microseconds: a model of the two paths in ta1272_drivers.c / t117_hw.c, for
+ * the emulator's Nokia mode. Not measured on the phone.
+ *   MOS_LCD_PATH_DMA    LCDC sends the whole panel_w x panel_h frame at
+ *                       MOS_LCD_SPI_MHZ (fpdoom, RESEARCHED), about
+ *                       MOS_LCD_DMA_BITS_PER_PX bits a pixel (ESTIMATE: a
+ *                       17-bit channel, rounded up), plus MOS_LCD_DMA_START_US.
+ *   MOS_LCD_PATH_BYTES  the CPU sends the window commands and w*h*2 bytes one
+ *                       at a time, MOS_LCD_BYTE_NS each (ESTIMATE: 9 bit times
+ *                       plus the register writes and status polls per byte). */
+#define MOS_LCD_PATH_DMA 0
+#define MOS_LCD_PATH_BYTES 1
+#define MOS_LCD_SPI_MHZ 48u
+#define MOS_LCD_DMA_BITS_PER_PX 18u
+#define MOS_LCD_DMA_START_US 20u
+#define MOS_LCD_BYTE_NS 2000u
+u32 mos_lcd_send_us(int path, int w, int h, int panel_w, int panel_h);
+
 /* SLPIN / SLPOUT (+120 ms). */
 int mos_lcd_sleep(mos_lcd *lcd, int sleep);
 
