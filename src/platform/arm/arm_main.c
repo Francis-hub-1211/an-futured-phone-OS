@@ -10,6 +10,7 @@
  */
 #include "mos_fb.h"
 #include "mos_audio_vbc.h"
+#include "mos_usblog.h"
 #include "mos_game.h"
 #include "mos_image.h"
 #include "mos_shell.h"
@@ -35,9 +36,11 @@
 static u16 g_framebuffer[MOS_PANEL_W * MOS_PANEL_H] __attribute__((aligned(32)));
 static mos_fb g_fb;
 
-/* Log ring: readable from a debugger as `g_log_ring`/`g_log_len`. */
-static char g_log_ring[4096];
+/* Log ring: readable from a debugger as `g_log_ring`/`g_log_len`, and sent
+ * to the PC over USB (tools/usblog.py) as it grows. */
+static char g_log_ring[16384];
 static volatile u32 g_log_len;
+static mos_usblog g_usblog;
 
 static u32 g_ticks;
 static mos_shell g_ui;
@@ -76,8 +79,8 @@ static void arm_uart_write(const char *data, unsigned len)
         g_log_ring[g_log_len % sizeof(g_log_ring)] = data[i];
         g_log_len++;
     }
-    /* TODO(phase-3): write to the UART once its base address is known from the
-     * firmware dump. Do not invent one: a wrong address can hang the bus. */
+    /* No UART: the ring goes out over USB from the main loop (usb_log_poll).
+     * A wrong UART address could hang the bus, so none is guessed. */
 }
 
 static void arm_panel_present(const u16 *pixels, int width, int height)
@@ -273,7 +276,7 @@ static const char *batt_state_text(void)
 }
 
 /* Status first, then the log ring (oldest to newest). */
-#define DIAG_STATUS_LINES 12
+#define DIAG_STATUS_LINES 13
 
 static int diag_line(int i, char *out, int cap)
 {
@@ -344,6 +347,12 @@ static int diag_line(int i, char *out, int cap)
         case 9:
             mos_snprintf(out, (size_t)cap, "Log: %u byte (giữ %u byte cuối)", (unsigned)g_log_len,
                          (unsigned)sizeof(g_log_ring));
+            return 1;
+        case 11:
+            mos_snprintf(out, (size_t)cap, "USB log: %u lần gửi, %u byte mất, %u yêu cầu PC%s",
+                         (unsigned)g_usblog.transfers, (unsigned)g_usblog.dropped,
+                         (unsigned)t117_usb_events(),
+                         g_usblog.inflight || g_usblog.note ? " · đang chờ PC đọc" : "");
             return 1;
         case 10:
             mos_strlcpy(out,
@@ -425,6 +434,7 @@ int kmain(void)
     const int dcache = t117_cache_init();
     mos_fb_attach(&g_fb, g_framebuffer, MOS_PANEL_W, MOS_PANEL_H);
 
+    mos_usblog_init(&g_usblog);     /* the boot log goes out from the start */
     mos_log("MasstelOS payload %s\n", "0.1");
     mos_log("cache: D-cache %s\n", dcache ? "on (MMU, RAM write-back)" : "off");
     mos_ui_draw_splash(&g_fb, 100);
@@ -489,6 +499,8 @@ int kmain(void)
         }
         battery_poll();
         clock_poll();
+        t117_usb_poll();
+        mos_usblog_poll(&g_usblog, t117_usb_log_port(), g_log_ring, sizeof(g_log_ring), g_log_len);
         if (mos_shell_tick(&g_ui, t117_millis())) {
             g_need_redraw = 1;          /* SOS blink: status bar and torch screen */
         }

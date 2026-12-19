@@ -19,6 +19,7 @@
 #include "mos_launcher.h"
 #include "mos_shell.h"
 #include "mos_snake.h"
+#include "mos_usblog.h"
 #include "mos_i18n.h"
 #include "mos_text.h"
 #include "mos_kpd.h"
@@ -2565,6 +2566,146 @@ static void test_cover_table(void)
     CHECK_EQ(bad, 0);
 }
 
+/* A USB port that only finishes a transfer when the test says the PC read. */
+typedef struct {
+    int busy;
+    int refuse;
+    int starts;
+    char got[4096];
+    u32 got_len;
+    const u8 *last;
+    u32 last_len;
+} fake_usb;
+
+static int fake_usb_start(void *ctx, const u8 *buf, u32 len)
+{
+    fake_usb *f = (fake_usb *)ctx;
+    if (f->refuse) {
+        return -1;
+    }
+    f->starts++;
+    f->busy = 1;
+    f->last = buf;
+    f->last_len = len;
+    return 0;
+}
+
+static int fake_usb_busy(void *ctx)
+{
+    return ((fake_usb *)ctx)->busy;
+}
+
+/* The PC reads the transfer in flight. */
+static void fake_usb_read(fake_usb *f)
+{
+    if (f->busy) {
+        for (u32 i = 0; i < f->last_len && f->got_len < sizeof(f->got) - 1; i++) {
+            f->got[f->got_len++] = (char)f->last[i];
+        }
+        f->got[f->got_len] = 0;
+        f->busy = 0;
+    }
+}
+
+static void test_usblog(void)
+{
+    static fake_usb f;
+    static mos_usblog u;
+    memset(&f, 0, sizeof(f));
+    const mos_usblog_port port = {fake_usb_start, fake_usb_busy, &f};
+    char ring[64];
+    u32 len = 0;
+    mos_usblog_init(&u);
+#define PUT(s)                                                                                   \
+    do {                                                                                         \
+        for (const char *p_ = (s); *p_; p_++) {                                                  \
+            ring[len++ % sizeof(ring)] = *p_;                                                    \
+        }                                                                                        \
+    } while (0)
+
+    CHECK_EQ(mos_usblog_poll(&u, &port, ring, sizeof(ring), len), 0);   /* nothing yet */
+    PUT("boot\n");
+    CHECK_EQ(mos_usblog_poll(&u, &port, ring, sizeof(ring), len), 1);
+    CHECK_EQ(u.inflight, 5);
+    /* No PC: polling again and again never starts a second transfer. */
+    PUT("more\n");
+    for (int i = 0; i < 100; i++) {
+        CHECK_EQ(mos_usblog_poll(&u, &port, ring, sizeof(ring), len), 0);
+    }
+    CHECK_EQ(f.starts, 1);
+    /* The PC reads: the rest follows. */
+    fake_usb_read(&f);
+    CHECK_EQ(mos_usblog_poll(&u, &port, ring, sizeof(ring), len), 1);
+    fake_usb_read(&f);
+    CHECK_EQ(mos_usblog_poll(&u, &port, ring, sizeof(ring), len), 0);
+    CHECK_EQ(strcmp(f.got, "boot\nmore\n"), 0);
+    CHECK_EQ(u.sent, len);
+    CHECK_EQ(u.transfers, 2);
+    CHECK_EQ(u.dropped, 0);
+
+    /* The ring wraps past unsent bytes: a note, then what is still there. */
+    f.got_len = 0;
+    f.got[0] = 0;
+    for (int i = 0; i < 10; i++) {
+        PUT("0123456789");
+    }
+    CHECK_EQ(mos_usblog_poll(&u, &port, ring, sizeof(ring), len), 1);
+    fake_usb_read(&f);
+    CHECK(strstr(f.got, "36 byte mất") != NULL);              /* 100 - 64 */
+    CHECK_EQ(u.dropped, 36);
+    CHECK_EQ(mos_usblog_poll(&u, &port, ring, sizeof(ring), len), 1);
+    fake_usb_read(&f);
+    CHECK_EQ(mos_usblog_poll(&u, &port, ring, sizeof(ring), len), 0);
+    CHECK_EQ(u.sent, len);
+    /* the last 64 bytes, in order, after the note */
+    CHECK_EQ(memcmp(f.got + f.got_len - 64, "6789012345678901234567890123456789"
+                                            "012345678901234567890123456789", 64), 0);
+
+    /* Bytes written while a transfer is in flight are kept for the next. */
+    PUT("a");
+    mos_usblog_poll(&u, &port, ring, sizeof(ring), len);
+    PUT("b");
+    mos_usblog_poll(&u, &port, ring, sizeof(ring), len);
+    fake_usb_read(&f);
+    mos_usblog_poll(&u, &port, ring, sizeof(ring), len);
+    fake_usb_read(&f);
+    CHECK_EQ(f.got[f.got_len - 2], 'a');
+    CHECK_EQ(f.got[f.got_len - 1], 'b');
+
+    /* A port that refuses: counted, nothing marked as sent, retried later. */
+    f.refuse = 1;
+    PUT("c");
+    CHECK_EQ(mos_usblog_poll(&u, &port, ring, sizeof(ring), len), 0);
+    CHECK_EQ(u.errors, 1);
+    CHECK_EQ(u.sent, len - 1);
+    f.refuse = 0;
+    CHECK_EQ(mos_usblog_poll(&u, &port, ring, sizeof(ring), len), 1);
+    fake_usb_read(&f);
+    CHECK_EQ(f.got[f.got_len - 1], 'c');
+
+    /* Large logs go out in MOS_USBLOG_TX pieces. */
+    static char big[2048];
+    for (u32 i = 0; i < sizeof(big); i++) {
+        big[i] = (char)('a' + i % 26);
+    }
+    mos_usblog_init(&u);
+    f.got_len = 0;
+    CHECK_EQ(mos_usblog_poll(&u, &port, big, sizeof(big), sizeof(big)), 1);
+    CHECK_EQ(f.last_len, MOS_USBLOG_TX);
+    int pieces = 1;
+    for (int i = 0; i < 10; i++) {
+        fake_usb_read(&f);
+        pieces += mos_usblog_poll(&u, &port, big, sizeof(big), sizeof(big));
+    }
+    CHECK_EQ(pieces, (int)(sizeof(big) / MOS_USBLOG_TX));
+    CHECK_EQ(u.sent, sizeof(big));
+    CHECK_EQ(memcmp(f.got, big, sizeof(big)), 0);
+    /* Bad arguments do nothing. */
+    CHECK_EQ(mos_usblog_poll(&u, MOS_NULL, big, sizeof(big), 0), 0);
+    CHECK_EQ(mos_usblog_poll(&u, &port, MOS_NULL, sizeof(big), 0), 0);
+#undef PUT
+}
+
 static void test_snake(void)
 {
     static mos_snake s;
@@ -4678,6 +4819,7 @@ int main(void)
     test_time_rtc_vibe();
     test_alarm_and_clock();
     test_snake();
+    test_usblog();
     test_cover_table();
     test_file_manager();
     test_file_options();

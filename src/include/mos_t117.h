@@ -15,6 +15,19 @@
 int t117_cache_init(void);
 int t117_dcache_on(void);
 
+/* Clean [start, end) from the data cache to RAM before a DMA reads it; a
+ * no-op while the cache is off. */
+void t117_dcache_clean(const void *start, const void *end);
+
+/* USB log port (after fpdoom ums9117/usbio.c): the bulk-IN endpoint 5 of the
+ * USB link the boot ROM set up for the download, as a mos_usblog_port. Never
+ * waits. t117_usb_poll answers the PC's control requests (port opened, port
+ * settings) and must be called often. */
+struct mos_usblog_port;
+const struct mos_usblog_port *t117_usb_log_port(void);
+void t117_usb_poll(void);
+u32 t117_usb_events(void);   /* control requests answered so far */
+
 /* System timer, 1 ms per step. */
 u32 t117_millis(void);
 void t117_wait_ms(u32 ms);

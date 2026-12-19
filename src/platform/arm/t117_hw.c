@@ -32,6 +32,7 @@
 #include "mos_pmic.h"
 #include "mos_t117.h"
 #include "mos_ta1272.h"
+#include "mos_usblog.h"
 
 #define MEM4(a) (*(volatile u32 *)(a))
 
@@ -125,6 +126,18 @@ static void dcache_clean_range(const void *start, const void *end)
 }
 #endif
 
+void t117_dcache_clean(const void *start, const void *end)
+{
+#ifdef MOS_DCACHE
+    if (g_dcache) {
+        dcache_clean_range(start, end);
+    }
+#else
+    (void)start;
+    (void)end;
+#endif
+}
+
 int t117_cache_init(void)
 {
 #ifdef MOS_DCACHE
@@ -155,6 +168,205 @@ int t117_cache_init(void)
     g_dcache = 1;
 #endif
     return g_dcache;
+}
+
+/* -------------------------------------------------------------- USB log -- */
+
+/* After fpdoom ums9117/usbio.c (public domain). The payload is loaded through
+ * the boot ROM's USB download mode, so the controller is on and enumerated
+ * (Spreadtrum 1782:4d00, a serial port on the PC) when kmain starts; fpdoom
+ * relies on the same. Addresses and bits are fpdoom's:
+ *   0x20200000  USB device controller (EP0 FIFO at +0x20, flags at +0x12)
+ *   0x20201be0 + ep * 32  per-endpoint DMA: +4 start, +8 control/status
+ *               (bit 18 done, bit 26 acknowledge), +0x14 transfer descriptor
+ *   endpoint 5  bulk IN (to the PC); endpoint 6 bulk OUT (not used here)
+ * Differences: fpdoom's usb_write spins until the PC has read the data; here
+ * a transfer is started and checked later, so with no PC the OS never stops.
+ * The EP0 waits are bounded. Nothing is received: the OUT endpoint is left
+ * unarmed, so the controller never writes into this payload's memory.
+ * Evidence for the TA-1272: CODE IMPLEMENTED. */
+#define USB_DEV 0x20200000u
+#define USB_EP_DMA(ep) (0x20201be0u + (u32)(ep) * 32u)
+#define MEM1(a) (*(volatile u8 *)(a))
+#define MEM2(a) (*(volatile u16 *)(a))
+
+typedef struct {
+    u32 ptr;
+    u16 len1, len2;
+    u32 flags;
+} usb_trans;
+
+static usb_trans g_usb_tx __attribute__((aligned(16)));
+static int g_usb_size64;
+static u32 g_usb_events;
+
+/* Waits (at most 5 ms) for the EP0 stage to finish; 0 when it did. */
+static int usb_ep0_wait(void)
+{
+    const u32 t0 = t117_millis();
+    while (!(MEM2(USB_DEV + 0x2u) & 1u)) {
+        if (t117_millis() - t0 > 5u) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static const u8 k_usb_dev_desc[18] __attribute__((aligned(4))) = {
+    0x12, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x40, 0x82,
+    0x17, 0x00, 0x4d, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01};
+
+static u8 g_usb_config_desc[32] __attribute__((aligned(4))) = {
+    0x09, 0x02, 0x20, 0x00, 0x01, 0x01, 0x00, 0xc0, 0x32, 0x09, 0x04,
+    0x00, 0x00, 0x02, 0xff, 0x00, 0x00, 0x00, 0x07, 0x05, 0x85, 0x02,
+    0x00, 0x02, 0x00, 0x07, 0x05, 0x06, 0x02, 0x00, 0x02, 0x00};
+
+static void usb_ep_config(void)
+{
+    const u32 b = USB_DEV;
+    const u16 n = g_usb_size64 ? 64u : 0x200u;
+    MEM1(b + 0xe) = 5;
+    MEM2(b + 0x6) = 0x21;
+    MEM2(b + 0x8) = 0x40;
+    MEM1(b + 0x62) = 0x17;
+    MEM2(b + 0x64) = 0x108;
+    MEM2(b + 0x150) = n;
+    MEM1(b + 0x152) = 0x48;
+    MEM1(b + 0x153) = 0x20;
+    MEM1(b + 0x153) |= 0x94;
+    MEM1(b + 0xe) = 6;
+    MEM1(b + 0x63) = 0x17;
+    MEM2(b + 0x66) = 8;
+    MEM2(b + 0x164) = n;
+    MEM1(b + 0x166) = 0x90;
+    MEM1(b + 0x167) |= 0xa8;
+}
+
+static void usb_send_desc(const u8 *setup)
+{
+    MEM1(USB_DEV + 0x12u) |= 0x40;
+    const u32 type = setup[3];
+    u32 n = setup[6];
+    const u8 *d;
+    u32 size;
+    if (type == 1) {
+        d = k_usb_dev_desc;
+        size = sizeof(k_usb_dev_desc);
+    } else if (type == 2) {
+        if (g_usb_size64) {             /* full speed: 64-byte bulk packets */
+            g_usb_config_desc[9 + 9 + 4] = 64;
+            g_usb_config_desc[9 + 9 + 5] = 0;
+            g_usb_config_desc[9 + 9 + 7 + 4] = 64;
+            g_usb_config_desc[9 + 9 + 7 + 5] = 0;
+        }
+        d = g_usb_config_desc;
+        size = sizeof(g_usb_config_desc);
+    } else {
+        return;
+    }
+    if (n > size) {
+        n = size;
+    }
+    for (u32 i = 0; i < n; i++) {
+        MEM1(USB_DEV + 0x20u) = d[i];
+    }
+    MEM1(USB_DEV + 0x12u) |= 0x0a;
+}
+
+/* One EP0 setup packet, as fpdoom's usb_sys_events. fpdoom's loop reads the
+ * FIFO with i incremented twice per pass (4 reads into buf[0], [2], [4],
+ * [6]); the FIFO register at +0x20 is read as a byte. Here the 8 bytes of
+ * the setup packet are read in order. UNVERIFIED which of the two the
+ * controller expects: if the PC cannot open the port, this is the first
+ * place to look. */
+static void usb_ep0_event(void)
+{
+    if (!(MEM1(USB_DEV + 0x12u) & 1u)) {
+        return;
+    }
+    u8 setup[8];
+    for (int i = 0; i < 8; i++) {
+        setup[i] = MEM1(USB_DEV + 0x20u);
+    }
+    g_usb_events++;
+    if (setup[0] & 0x60) {              /* class request, e.g. the port opened */
+        MEM1(USB_DEV + 0x12u) |= 0x48;
+        if (usb_ep0_wait() == 0 && (setup[0] & 0x7f) == 0x21 && setup[2]) {
+            usb_ep_config();
+        }
+    } else if (setup[1] == 5) {         /* SET_ADDRESS */
+        MEM1(USB_DEV + 0x12u) |= 0x48;
+        if (usb_ep0_wait() == 0) {
+            MEM1(USB_DEV) = setup[2];
+        }
+    } else if (setup[1] == 6) {         /* GET_DESCRIPTOR */
+        usb_send_desc(setup);
+    } else if (setup[1] == 9) {         /* SET_CONFIGURATION */
+        MEM1(USB_DEV + 0x12u) |= 0x48;
+        (void)usb_ep0_wait();
+    } else if (setup[1] == 0) {         /* GET_STATUS and the like: zeros */
+        MEM1(USB_DEV + 0x12u) |= 0x40;
+        const u32 n = setup[6] | (u32)setup[7] << 8;
+        for (u32 i = 0; i < n && i < 64u; i++) {
+            MEM1(USB_DEV + 0x20u) = 0;
+        }
+        MEM1(USB_DEV + 0x12u) |= 0x0a;
+    }
+}
+
+void t117_usb_poll(void)
+{
+    if (MEM1(USB_DEV + 0xau) & 4u) {
+        g_usb_size64 = (MEM1(USB_DEV + 0x1u) & 0x10u) == 0;
+    }
+    if (MEM2(USB_DEV + 0x2u) & 1u) {
+        MEM1(USB_DEV + 0xeu) = 0;
+        usb_ep0_event();
+    }
+}
+
+u32 t117_usb_events(void)
+{
+    return g_usb_events;
+}
+
+static int usb_tx_start(void *ctx, const u8 *buf, u32 len)
+{
+    (void)ctx;
+    if (len == 0 || len > 0xffffu) {
+        return -1;
+    }
+    usb_trans *tr = &g_usb_tx;
+    tr->ptr = (u32)(uintptr_t)buf;
+    tr->len1 = 0x20;
+    tr->len2 = (u16)len;
+    tr->flags = 5;
+    t117_dcache_clean(buf, buf + len);
+    t117_dcache_clean(tr, (const u8 *)tr + sizeof(*tr));
+    const u32 b = USB_EP_DMA(5);
+    MEM4(b + 8u) |= 4u;
+    MEM4(b + 0x14u) = (u32)(uintptr_t)tr;
+    MEM4(b + 4u) |= 1u;
+    return 0;
+}
+
+static int usb_tx_busy(void *ctx)
+{
+    (void)ctx;
+    const u32 b = USB_EP_DMA(5);
+    const u32 a = MEM4(b + 8u);
+    if (!(a & 1u << 18)) {
+        return 1;
+    }
+    MEM4(b + 8u) = a | 1u << 26;        /* acknowledge, as fpdoom */
+    return 0;
+}
+
+static const mos_usblog_port k_usb_port = {usb_tx_start, usb_tx_busy, MOS_NULL};
+
+const mos_usblog_port *t117_usb_log_port(void)
+{
+    return &k_usb_port;
 }
 
 /* ----------------------------------------------------------------- timer -- */
