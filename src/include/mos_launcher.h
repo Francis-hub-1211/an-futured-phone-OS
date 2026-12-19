@@ -67,6 +67,9 @@ const mos_palette *mos_ui_palette(void);
  * ("18:57"; NULL or "" hides it). Both are set by the shell once per frame. */
 void mos_ui_set_wallpaper(int style);
 void mos_ui_set_status_time(const char *text);
+/* Battery shown in the status bar: percent 0..100, or -1 when the platform
+ * cannot read it (the icon keeps its plain look). charging adds a bolt. */
+void mos_ui_set_battery(int percent, int charging);
 
 void mos_ui_wallpaper(const mos_fb *fb);
 void mos_ui_status_bar(const mos_fb *fb);

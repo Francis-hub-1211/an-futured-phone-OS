@@ -22,6 +22,7 @@
 #include "mos_text.h"
 #include "mos_kpd.h"
 #include "mos_lcd.h"
+#include "mos_pmic.h"
 #include "mos_ta1272.h"
 #include "mos_platform.h"
 #include "mos_printf.h"
@@ -1835,6 +1836,218 @@ static void test_shell_anim_more(void)
     CHECK_EQ(sh.anim_phase, 0);
 }
 
+/* ------------------------------------------------- SC2720 PMIC (battery) -- */
+
+/* A fake SC2720: registers by offset, an eFuse controller that answers reads,
+ * and a record of every write so the test can prove no fuse was burned. */
+typedef struct {
+    u32 reg[0x1000];
+    u32 fuse[32];
+    u32 clock;
+    int writes;
+    int pg_start_written;
+    int forbidden_written;      /* data-write, global control, timing */
+    int efuse_writes;           /* any write inside the eFuse controller */
+    int pgm_busy_after_rd;      /* the fake goes into "programming" on a read */
+} fake_pmic;
+
+static int fake_pmic_read(void *ctx, u32 reg, u32 *value)
+{
+    fake_pmic *f = (fake_pmic *)ctx;
+    if (reg >= 0x1000u) {
+        return -1;
+    }
+    *value = f->reg[reg];
+    return 0;
+}
+
+static int fake_pmic_write(void *ctx, u32 reg, u32 value)
+{
+    fake_pmic *f = (fake_pmic *)ctx;
+    if (reg >= 0x1000u) {
+        return -1;
+    }
+    f->writes++;
+    if (reg >= SC2720_EFUSE_BASE && reg < SC2720_EFUSE_BASE + 0x30u) {
+        f->efuse_writes++;
+    }
+    if (reg == SC2720_EFUSE_DATA_WR || reg == SC2720_EFUSE_GLB_CTRL ||
+        (reg >= SC2720_EFUSE_BASE + 0x20u && reg < SC2720_EFUSE_BASE + 0x30u)) {
+        f->forbidden_written++;
+    }
+    if (reg == SC2720_EFUSE_MODE_CTRL) {
+        if (value & SC2720_EFUSE_PG_START) {
+            f->pg_start_written++;
+        }
+        const int powered = (f->reg[SC2720_MODULE_EN0] & SC2720_MODULE_EN0_EFUSE) &&
+                            (f->reg[SC2720_RTC_CLK_EN0] & SC2720_RTC_CLK_EN0_EFUSE);
+        if ((value & SC2720_EFUSE_RD_START) && powered) {
+            f->reg[SC2720_EFUSE_DATA_RD] = f->fuse[f->reg[SC2720_EFUSE_BLOCK_INDEX] & 0x1fu];
+            f->reg[SC2720_EFUSE_STATUS] |= SC2720_EFUSE_RD_DONE;
+            if (f->pgm_busy_after_rd) {
+                f->reg[SC2720_EFUSE_STATUS] |= SC2720_EFUSE_PGM_BUSY;
+            }
+        }
+        if (value & SC2720_EFUSE_CLR_RDDONE) {
+            f->reg[SC2720_EFUSE_STATUS] &= ~SC2720_EFUSE_RD_DONE;
+        }
+        f->reg[reg] = 0;            /* start / clear bits are self-clearing */
+        return 0;
+    }
+    f->reg[reg] = value & 0xffffu;
+    return 0;
+}
+
+static u32 fake_pmic_millis(void *ctx)
+{
+    fake_pmic *f = (fake_pmic *)ctx;
+    return f->clock++;
+}
+
+static void fake_pmic_reset(fake_pmic *f)
+{
+    memset(f, 0, sizeof(*f));
+    f->reg[SC2720_CHIP_ID_LOW] = SC2720_ID_LOW;
+    f->reg[SC2720_CHIP_ID_HIGH] = SC2720_ID_HIGH;
+    f->reg[SC2720_EFUSE_STATUS] = SC2720_EFUSE_STANDBY;
+    f->reg[SC2720_EFUSE_BLOCK_INDEX] = 7;           /* left by someone else */
+    f->reg[SC2720_MODULE_EN0] = 0x0021;             /* unrelated bits stay */
+    f->reg[SC2720_RTC_CLK_EN0] = 0x0004;
+    f->fuse[3] = 0xa000u | 500u;                    /* trim 500 + upper bits */
+    f->fuse[4] = 0x1234u;
+    /* gauge running with a valid sample */
+    f->reg[SC2720_FGU_STATUS] = SC2720_FGU_STATUS_TOP_SELECTED;
+    f->reg[SC2720_FGU_INT_RAW] = SC2720_FGU_INT_RAW_VOLTAGE_VALID;
+}
+
+static void test_pmic_battery(void)
+{
+    static fake_pmic f;
+    const mos_pmic_bus bus = {fake_pmic_read, fake_pmic_write, fake_pmic_millis, &f};
+    mos_sc2720_battery b;
+
+    /* Identity. */
+    fake_pmic_reset(&f);
+    CHECK_EQ(mos_sc2720_probe(&bus), 1);
+    f.reg[SC2720_CHIP_ID_HIGH] = 0x2731u;
+    CHECK_EQ(mos_sc2720_probe(&bus), 0);
+    CHECK_EQ(mos_sc2720_battery_init(&b, &bus), MOS_PMIC_ERR);
+    CHECK_EQ(f.writes, 0);                          /* a stranger is not touched */
+
+    /* Calibration from eFuse block 3, and the controller put back. */
+    fake_pmic_reset(&f);
+    CHECK_EQ(mos_sc2720_battery_init(&b, &bus), MOS_PMIC_OK);
+    CHECK_EQ(b.codes_per_1000mv, (u32)((500u + 2611u) * 10u + 21u) / 42u);   /* 741 */
+    CHECK_EQ(b.codes_per_1000mv, 741u);
+    CHECK_EQ(b.ready, 1);
+    CHECK_EQ(f.pg_start_written, 0);
+    CHECK_EQ(f.forbidden_written, 0);
+    CHECK_EQ(f.reg[SC2720_EFUSE_BLOCK_INDEX], 7u);
+    CHECK_EQ(f.reg[SC2720_MODULE_EN0] & SC2720_MODULE_EN0_EFUSE, 0u);
+    CHECK_EQ(f.reg[SC2720_RTC_CLK_EN0] & SC2720_RTC_CLK_EN0_EFUSE, 0u);
+    CHECK_EQ(f.reg[SC2720_EFUSE_STATUS] & SC2720_EFUSE_RD_DONE, 0u);
+    /* gauge clock and module on; unrelated bits kept */
+    CHECK_EQ(f.reg[SC2720_MODULE_EN0], 0x0021u | SC2720_MODULE_EN0_FGU);
+    CHECK_EQ(f.reg[SC2720_RTC_CLK_EN0], 0x0004u | SC2720_RTC_CLK_EN0_FGU);
+
+    /* Any block reads the same way. */
+    u32 word = 0;
+    CHECK_EQ(mos_sc2720_efuse_read(&bus, 4, &word), MOS_PMIC_OK);
+    CHECK_EQ(word, 0x1234u);
+    CHECK_EQ(mos_sc2720_efuse_read(&bus, 32, &word), MOS_PMIC_ERR);
+
+    /* Voltage: median of three codes, scaled by the trim. */
+    int mv = 0;
+    f.reg[SC2720_FGU_VOLTAGE] = 2800u;
+    CHECK_EQ(mos_sc2720_battery_mv(&b, &mv), MOS_PMIC_OK);
+    CHECK_EQ(mv, (int)((2800u * 1000u + 370u) / 741u));      /* 3779 */
+    CHECK_EQ(mv, 3779);
+    /* No valid sample yet, or a reading with reserved bits: no data. */
+    f.reg[SC2720_FGU_INT_RAW] = 0;
+    CHECK_EQ(mos_sc2720_battery_mv(&b, &mv), MOS_PMIC_NODATA);
+    f.reg[SC2720_FGU_INT_RAW] = SC2720_FGU_INT_RAW_VOLTAGE_VALID;
+    f.reg[SC2720_FGU_VOLTAGE] = 0x1800u;
+    CHECK_EQ(mos_sc2720_battery_mv(&b, &mv), MOS_PMIC_NODATA);
+    f.reg[SC2720_FGU_VOLTAGE] = 2800u;
+    f.reg[SC2720_FGU_ADC_CONFIG] = SC2720_FGU_ADC_CONFIG_POWER_DOWN;
+    CHECK_EQ(mos_sc2720_battery_mv(&b, &mv), MOS_PMIC_NODATA);
+    f.reg[SC2720_FGU_ADC_CONFIG] = 0;
+    f.reg[SC2720_FGU_CONFIG] = SC2720_FGU_CONFIG_DISABLE;
+    CHECK_EQ(mos_sc2720_battery_mv(&b, &mv), MOS_PMIC_NODATA);
+    f.reg[SC2720_FGU_CONFIG] = 0;
+    f.reg[SC2720_MODULE_EN0] &= ~SC2720_MODULE_EN0_FGU;     /* someone turned it off */
+    CHECK_EQ(mos_sc2720_battery_mv(&b, &mv), MOS_PMIC_ERR);
+
+    /* Charger. */
+    CHECK_EQ(mos_sc2720_charger_on(&bus), 0);
+    f.reg[SC2720_CHGR_STATUS] = SC2720_CHGR_STATUS_CHARGER_ON;
+    CHECK_EQ(mos_sc2720_charger_on(&bus), 1);
+
+    /* A controller set up for programming is left exactly as found. */
+    fake_pmic_reset(&f);
+    f.reg[SC2720_EFUSE_GLB_CTRL] = 1;
+    CHECK_EQ(mos_sc2720_battery_init(&b, &bus), MOS_PMIC_UNSAFE);
+    CHECK_EQ(f.writes, 0);
+    fake_pmic_reset(&f);
+    f.reg[SC2720_EFUSE_STATUS] |= SC2720_EFUSE_PGM_BUSY;
+    CHECK_EQ(mos_sc2720_battery_init(&b, &bus), MOS_PMIC_UNSAFE);
+    CHECK_EQ(f.writes, 0);
+    /* ... and one that starts programming mid-read gets nothing more. */
+    fake_pmic_reset(&f);
+    f.pgm_busy_after_rd = 1;
+    CHECK_EQ(mos_sc2720_efuse_read(&bus, 3, &word), MOS_PMIC_UNSAFE);
+    const int writes_then = f.writes;
+    CHECK_EQ(mos_sc2720_efuse_read(&bus, 3, &word), MOS_PMIC_UNSAFE);
+    CHECK_EQ(f.writes, writes_then);
+    CHECK_EQ(f.pg_start_written, 0);
+
+    /* A gauge held in reset: calibrated, but not started. */
+    fake_pmic_reset(&f);
+    f.reg[SC2720_SOFT_RST0] = SC2720_SOFT_RST0_FGU;
+    CHECK_EQ(mos_sc2720_battery_init(&b, &bus), MOS_PMIC_NODATA);
+    CHECK_EQ(b.ready, 0);
+    CHECK_EQ(f.reg[SC2720_MODULE_EN0] & SC2720_MODULE_EN0_FGU, 0u);
+    CHECK_EQ(mos_sc2720_battery_mv(&b, &mv), MOS_PMIC_ERR);
+
+    /* Even a fully hostile bus never sees a fuse-burning write. */
+    CHECK_EQ(f.pg_start_written, 0);
+    CHECK_EQ(f.forbidden_written, 0);
+
+    /* Charge estimate. */
+    CHECK_EQ(mos_battery_percent(3000), 0);
+    CHECK_EQ(mos_battery_percent(3400), 0);
+    CHECK_EQ(mos_battery_percent(3800), 50);
+    CHECK_EQ(mos_battery_percent(3775), 42);
+    CHECK_EQ(mos_battery_percent(4180), 100);
+    CHECK_EQ(mos_battery_percent(4400), 100);
+    for (int v = 3300; v < 4300; v += 7) {
+        CHECK(mos_battery_percent(v) <= mos_battery_percent(v + 7));
+    }
+
+    /* Status bar: a reading changes the icon; -1 brings the plain one back. */
+    mos_fb fb;
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+    static u16 plain[FB_W * FB_H];
+    static u16 low[FB_W * FB_H];
+    mos_fb_clear(&fb, 0);
+    mos_ui_set_battery(-1, 0);
+    mos_ui_status_bar(&fb);
+    memcpy(plain, g_fb_pixels, sizeof(plain));
+    mos_fb_clear(&fb, 0);
+    mos_ui_set_battery(10, 0);
+    mos_ui_status_bar(&fb);
+    memcpy(low, g_fb_pixels, sizeof(low));
+    CHECK(memcmp(plain, low, sizeof(low)) != 0);
+    mos_fb_clear(&fb, 0);
+    mos_ui_set_battery(10, 1);
+    mos_ui_status_bar(&fb);
+    CHECK(memcmp(low, g_fb_pixels, sizeof(low)) != 0);      /* the bolt */
+    mos_fb_clear(&fb, 0);
+    mos_ui_set_battery(-1, 0);
+    mos_ui_status_bar(&fb);
+    CHECK(memcmp(plain, g_fb_pixels, sizeof(plain)) == 0);
+}
+
 /* ------------------------------------------------ memory card (mos_sd) -- */
 
 /* A small RAM card: up to 8 files of up to 4 KB. */
@@ -3582,6 +3795,7 @@ int main(void)
     test_lcd_send_time();
     test_shell_anim();
     test_shell_anim_more();
+    test_pmic_battery();
     test_file_manager();
     test_file_options();
     test_fb_ops_cache();

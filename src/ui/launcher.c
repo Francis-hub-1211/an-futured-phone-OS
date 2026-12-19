@@ -199,6 +199,14 @@ const mos_palette *mos_ui_palette(void)
 
 static int g_wallpaper;
 static char g_status_time[16];
+static int g_batt_percent = -1;
+static int g_batt_charging;
+
+void mos_ui_set_battery(int percent, int charging)
+{
+    g_batt_percent = percent < 0 ? -1 : (percent > 100 ? 100 : percent);
+    g_batt_charging = charging != 0;
+}
 
 void mos_ui_set_wallpaper(int style)
 {
@@ -293,10 +301,33 @@ void mos_ui_status_bar(const mos_fb *fb)
         mos_fb_round(fb, sx + i * 5, base - bh, 3, bh, 1, i < 3 ? p->text : p->text_faint, 256);
     }
 
-    /* Battery: outlined pill with a green fill and a nub. */
+    /* Battery: outlined pill with a fill and a nub. Without a reading the
+     * fill keeps its fixed look; with one it follows the charge (red at 15 %
+     * and below), and a bolt shows while charging. */
     const int bx = fb->width - 33;
     mos_fb_round_ring(fb, bx, 6, 20, 11, 3, 1, p->text_dim);
-    mos_fb_round(fb, bx + 2, 8, 12, 7, 1, MOS_COL_OK, 256);
+    if (g_batt_percent < 0) {
+        mos_fb_round(fb, bx + 2, 8, 12, 7, 1, MOS_COL_OK, 256);
+    } else {
+        const int fill = (16 * g_batt_percent + 50) / 100;          /* 0..16 px */
+        if (fill > 0) {
+            mos_fb_round(fb, bx + 2, 8, fill, 7, 1,
+                         g_batt_percent <= 15 && !g_batt_charging ? MOS_COL_WARN : MOS_COL_OK,
+                         256);
+        }
+        if (g_batt_charging) {
+            /* bolt: two slanted strokes through the middle */
+            const u16 c = p->text;
+            const int cx = bx + 10;
+            for (int i = 0; i < 4; i++) {
+                mos_fb_pixel(fb, cx + 1 - i / 2, 7 + i, c);
+                mos_fb_pixel(fb, cx - i / 2, 7 + i, c);
+                mos_fb_pixel(fb, cx + 1 - i / 2, 11 + i, c);
+                mos_fb_pixel(fb, cx + 2 - i / 2, 11 + i, c);
+            }
+            mos_fb_fill(fb, cx - 1, 10, 4, 2, c);
+        }
+    }
     mos_fb_round(fb, bx + 21, 9, 2, 5, 1, p->text_dim, 256);
 }
 

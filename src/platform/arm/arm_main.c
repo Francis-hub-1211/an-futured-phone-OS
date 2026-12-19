@@ -18,6 +18,7 @@
 #include "mos_platform.h"
 #include "mos_string.h"
 #include "mos_ta1272.h"
+#include "mos_pmic.h"
 #include "mos_t117.h"
 
 #define MOS_PANEL_W 240
@@ -111,6 +112,61 @@ static const mos_platform g_platform = {
     .settings_write = MOS_NULL,
 };
 const mos_platform *mos_plat = &g_platform;
+
+/* Battery: the SC2720 fuel gauge (mos_pmic.h), read at boot and every
+ * BATT_PERIOD_MS. Until a reading succeeds the status bar keeps its plain
+ * icon. Failures are logged once, so the log ring says why. */
+#define BATT_PERIOD_MS 30000u
+static mos_sc2720_battery g_batt;
+static int g_batt_init_rc = 99;     /* 99: not tried yet */
+static u32 g_batt_next;
+static int g_batt_shown = -2;
+static int g_batt_logged;
+
+static void battery_poll(void)
+{
+    const u32 now = t117_millis();
+    if (g_batt_init_rc != 99 && (s32)(now - g_batt_next) < 0) {
+        return;
+    }
+    g_batt_next = now + BATT_PERIOD_MS;
+    if (g_batt_init_rc != MOS_PMIC_OK) {
+        const int rc = mos_sc2720_battery_init(&g_batt, t117_pmic_bus());
+        if (rc != g_batt_init_rc) {
+            mos_log("battery: init %s\n", rc == MOS_PMIC_OK       ? "ok"
+                                       : rc == MOS_PMIC_NODATA   ? "gauge held, retrying"
+                                       : rc == MOS_PMIC_UNSAFE   ? "efuse busy, left alone"
+                                                                 : "no SC2720 answer");
+        }
+        g_batt_init_rc = rc;
+        if (rc == MOS_PMIC_UNSAFE) {
+            g_batt_next = now + 0x7fffffffu;    /* do not touch the eFuse again */
+        }
+        if (rc != MOS_PMIC_OK) {
+            return;
+        }
+        mos_log("battery: %u codes per volt\n", (unsigned)g_batt.codes_per_1000mv);
+    }
+    int mv = 0;
+    const int rc = mos_sc2720_battery_mv(&g_batt, &mv);
+    const int charging = mos_sc2720_charger_on(t117_pmic_bus()) == 1;
+    int percent = -1;
+    if (rc == MOS_PMIC_OK) {
+        percent = mos_battery_percent(mv);
+        if (!g_batt_logged) {
+            mos_log("battery: %d mV, ~%d%%, charger %s\n", mv, percent, charging ? "on" : "off");
+            g_batt_logged = 1;
+        }
+    } else if (rc == MOS_PMIC_NODATA) {
+        g_batt_next = now + 1000u;              /* gauge warming up: look again soon */
+    }
+    const int shown = percent < 0 ? -1 : percent * 2 + charging;
+    if (shown != g_batt_shown) {
+        g_batt_shown = shown;
+        mos_ui_set_battery(percent, charging);
+        g_need_redraw = 1;
+    }
+}
 
 /* There is no timer driver yet and g_ticks advances once per main-loop pass,
  * not once per millisecond. Feeding it to the transition would stretch the
@@ -227,6 +283,7 @@ int kmain(void)
              * redrawing until it settles. */
             g_need_redraw = draw_frame();
         }
+        battery_poll();
         const int key = arm_key_poll();
         if (key != MOS_KEY_NONE) {
             const int action = mos_shell_handle(&g_ui, key);

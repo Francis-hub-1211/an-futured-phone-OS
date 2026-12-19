@@ -5,6 +5,7 @@
 
 #include "mos_kpd.h"
 #include "mos_lcd.h"
+#include "mos_pmic.h"
 #include "mos_types.h"
 
 /* System timer, 1 ms per step. */
@@ -30,6 +31,10 @@ const mos_lcd_bus *t117_lcd_bus(void);
  * previous frame, starts this one and returns; -1 on any timeout. */
 int t117_lcdc_init(void);
 int t117_lcd_refresh(const mos_fb *fb);
+
+/* The SC2720 PMIC's registers over the ADI (offset r at 0x40608000 + r), for
+ * the battery driver in mos_pmic.h. */
+const mos_pmic_bus *t117_pmic_bus(void);
 
 /* Keypad: the chip's scanning controller, reported as a key matrix for
  * mos_kpd (debounce and repeat stay there). */

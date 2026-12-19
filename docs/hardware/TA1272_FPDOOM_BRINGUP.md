@@ -89,7 +89,7 @@ máy trở lại bình thường.
 ## 4. Chưa có
 
 - **Âm thanh:** fpdoom cũng không có cho T117.
-- **Đọc % pin.**
+- **Đọc % pin:** đã có code (`docs/hardware/TA1272_BATTERY.md`), chưa kiểm trên máy.
 - **Thẻ nhớ:** fpdoom có `sdio.c` và `microfat`, nhưng chưa ghép vào OS.
 - **UART:** log chỉ nằm trong RAM.
 - **LCDC chỉ làm mới một vùng:** hiện LCDC luôn gửi cả khung, khoảng 26 ms ở

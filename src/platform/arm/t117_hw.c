@@ -29,6 +29,7 @@
  */
 #include "mos_kpd.h"
 #include "mos_lcd.h"
+#include "mos_pmic.h"
 #include "mos_t117.h"
 #include "mos_ta1272.h"
 
@@ -92,6 +93,54 @@ static int adi_write(u32 addr, u32 val)
     }
     MEM4(addr) = val;
     return 0;
+}
+
+/* PMIC registers through the ADI, for src/drivers/pmic_sc2720.c. The SC2720
+ * sees offset r at 0x40600000 + 0x8000 + r (mainline spi-sprd-adi.c,
+ * ADI_10BIT_SLAVE_OFFSET; the backlight registers above sit in the same
+ * window). The read has a time limit, unlike adi_read. */
+#define T117_PMIC_WINDOW (ADI_BASE + 0x8000u)
+
+static int pmic_read(void *ctx, u32 reg, u32 *value)
+{
+    (void)ctx;
+    if (reg >= 0x1000u) {
+        return -1;
+    }
+    const u32 t0 = t117_millis();
+    MEM4(ADI_BASE + 0x28u) = T117_PMIC_WINDOW + reg;     /* REG_ADI_RD_CMD */
+    for (;;) {
+        const u32 a = MEM4(ADI_BASE + 0x2cu);            /* REG_ADI_RD_DATA */
+        if (!(a & 0x80000000u)) {                        /* BIT_RD_CMD_BUSY */
+            *value = a & 0xffffu;
+            return 0;
+        }
+        if (t117_millis() - t0 > 3u) {
+            return -1;
+        }
+    }
+}
+
+static int pmic_write(void *ctx, u32 reg, u32 value)
+{
+    (void)ctx;
+    if (reg >= 0x1000u) {
+        return -1;
+    }
+    return adi_write(T117_PMIC_WINDOW + reg, value & 0xffffu);
+}
+
+static u32 pmic_millis(void *ctx)
+{
+    (void)ctx;
+    return t117_millis();
+}
+
+static const mos_pmic_bus k_pmic = {pmic_read, pmic_write, pmic_millis, MOS_NULL};
+
+const mos_pmic_bus *t117_pmic_bus(void)
+{
+    return &k_pmic;
 }
 
 /* ------------------------------------------------------------------- pins -- */
