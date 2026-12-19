@@ -143,6 +143,41 @@ const mos_pmic_bus *t117_pmic_bus(void)
     return &k_pmic;
 }
 
+/* Power key: the PMIC's EIC, debounced level of input 1 at 0x40608280 (low =
+ * pressed). Set-up as fpdoom ums9117/syscode.c eic_enable (public domain):
+ * the same five read-modify-writes and the debounce mask for input 1. */
+static int g_pwr_ready;
+
+static int pmic_or(u32 reg, u32 bits)
+{
+    u32 v;
+    if (pmic_read(MOS_NULL, reg, &v) != 0) {
+        return -1;
+    }
+    return pmic_write(MOS_NULL, reg, v | bits);
+}
+
+int t117_power_key_init(void)
+{
+    if (pmic_or(0x0c8u, 0x10u) != 0 || pmic_write(MOS_NULL, 0x298u, 0) != 0 ||
+        pmic_or(0xc08u, 0x08u) != 0 || pmic_or(0xe40u, 0x01u) != 0 ||
+        pmic_or(0xc10u, 0x08u) != 0 || pmic_or(0x284u, 1u << 1) != 0) {   /* EIC_DBNC_DMSK */
+        g_pwr_ready = 0;
+        return -1;
+    }
+    g_pwr_ready = 1;
+    return 0;
+}
+
+int t117_power_key(void)
+{
+    u32 v;
+    if (!g_pwr_ready || pmic_read(MOS_NULL, 0x280u, &v) != 0) {          /* EIC_DBNC_DATA */
+        return -1;
+    }
+    return ((v >> 1) & 1u) ^ 1u;
+}
+
 /* ------------------------------------------------------------------- pins -- */
 
 /* fpdoom syscode.c pin_init: (address, value) pairs until an address outside

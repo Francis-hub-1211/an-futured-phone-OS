@@ -33,7 +33,10 @@ enum {
     MOS_KEY_8,
     MOS_KEY_9,
     MOS_KEY_STAR,
-    MOS_KEY_HASH
+    MOS_KEY_HASH,
+    /* The power (red) key, from mos_pwrkey: a short press, and a hold. */
+    MOS_KEY_POWER,
+    MOS_KEY_POWER_LONG
 };
 
 typedef struct {

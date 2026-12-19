@@ -36,6 +36,12 @@ int t117_lcd_refresh(const mos_fb *fb);
  * the battery driver in mos_pmic.h. */
 const mos_pmic_bus *t117_pmic_bus(void);
 
+/* Power (red) key through the PMIC's EIC, set up as fpdoom does. _init
+ * returns 0 when the PMIC answered; t117_power_key: 1 pressed, 0 released,
+ * -1 not available. */
+int t117_power_key_init(void);
+int t117_power_key(void);
+
 /* Keypad: the chip's scanning controller, reported as a key matrix for
  * mos_kpd (debounce and repeat stay there). */
 const mos_kpd_backend *t117_kpd_backend(void);

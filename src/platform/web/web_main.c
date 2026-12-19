@@ -28,6 +28,8 @@
 #include "mos_image.h"
 #include "mos_launcher.h"
 #include "mos_lcd.h"
+#include "mos_printf.h"
+#include "mos_pwrkey.h"
 #include "mos_platform.h"
 #include "mos_shell.h"
 #include "mos_string.h"
@@ -151,9 +153,17 @@ static int pop_mre_ev(int *action, int *key)
 
 /* ------------------------------------------------------ platform hooks -- */
 
+/* The last 4 KiB of the log, for the Diagnostics screen. */
+static char g_log_ring[4096];
+static u32 g_log_len;
+
 static void web_uart_write(const char *data, unsigned len)
 {
     js_log(data, len);
+    for (unsigned i = 0; i < len; i++) {
+        g_log_ring[g_log_len % sizeof(g_log_ring)] = data[i];
+        g_log_len++;
+    }
 }
 
 static void web_panel_present(const u16 *pixels, int width, int height)
@@ -378,6 +388,48 @@ static void draw_message(const char *title, const char *line1, const char *line2
     g_need_redraw = 1;
 }
 
+/* Power key level from the page (End, or the ⏻ button); web_step turns it
+ * into events with mos_pwrkey. */
+static int g_power_level;
+static mos_pwrkey g_pwr;
+
+/* Diagnostics screen (hold the power key): the emulator's state, then the
+ * log ring. */
+#define WEB_DIAG_STATUS 5
+
+static int web_diag_line(int i, char *out, int cap)
+{
+    if (i < WEB_DIAG_STATUS) {
+        switch (i) {
+        case 0:
+            mos_strlcpy(out, "Trình giả lập web (không phải máy thật)", (size_t)cap);
+            return 1;
+        case 1:
+            mos_snprintf(out, (size_t)cap, "Chế độ: %s",
+                         g_limit ? "giới hạn như Nokia 215 4G" : "không giới hạn");
+            return 1;
+        case 2:
+            mos_snprintf(out, (size_t)cap, "Màn hình giả lập: %s, %u khung/giây, khung cuối %u us",
+                         g_panel_path == MOS_LCD_PATH_BYTES ? "gửi từng byte" : "LCDC/DMA",
+                         (unsigned)g_fps, (unsigned)g_panel_last_us);
+            return 1;
+        case 3:
+            mos_snprintf(out, (size_t)cap, "Game: %s", g_mre_active ? "đang chạy" : "không");
+            return 1;
+        default:
+            mos_strlcpy(out, "-- Log, mới nhất ở cuối --", (size_t)cap);
+            return 1;
+        }
+    }
+    const int n = mos_log_ring_lines(g_log_ring, sizeof(g_log_ring), g_log_len, -1, MOS_NULL, 0);
+    const int k = i - WEB_DIAG_STATUS;
+    if (k >= n) {
+        return 0;
+    }
+    mos_log_ring_lines(g_log_ring, sizeof(g_log_ring), g_log_len, k, out, cap);
+    return 1;
+}
+
 /* ------------------------------------------------------------- exports -- */
 
 WEB_EXPORT("web_framebuffer") u16 *web_framebuffer(void)
@@ -406,6 +458,8 @@ WEB_EXPORT("web_images_buffer") u8 *web_images_buffer(u32 size)
 WEB_EXPORT("web_init") int web_init(void)
 {
     mos_fb_attach(&g_fb, g_pixels, PANEL_W, PANEL_H);
+    mos_shell_set_diag(web_diag_line);
+    mos_pwrkey_init(&g_pwr);
     mos_audio_init();
     mos_shell_init(&g_shell);
     mos_sd_set_ops(&g_sd_ops, MOS_NULL);
@@ -439,6 +493,10 @@ static u32 g_back_since;
 
 WEB_EXPORT("web_key") void web_key(int down, int key)
 {
+    if (key == MOS_KEY_POWER) {
+        g_power_level = down != 0;
+        return;
+    }
     if (key <= MOS_KEY_NONE || key > MOS_KEY_HASH) {
         return;
     }
@@ -710,6 +768,15 @@ WEB_EXPORT("web_step") int web_step(u32 now)
         g_splash_done = 1;
         g_need_redraw = 2;
         g_key_head = g_key_tail = 0;     /* keys pressed during boot are dropped */
+    }
+    {
+        const int pk = mos_pwrkey_feed(&g_pwr, g_power_level, now);
+        if (pk == MOS_KEY_POWER && g_mre_active) {
+            stop_mre("power key");           /* the red key leaves the app */
+            push_key(MOS_KEY_POWER);
+        } else if (pk != MOS_KEY_NONE && !g_mre_active) {
+            push_key(pk);
+        }
     }
     if (g_mre_active) {
         step_mre(now);

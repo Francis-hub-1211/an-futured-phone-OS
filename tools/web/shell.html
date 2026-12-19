@@ -34,6 +34,7 @@ canvas{display:block;width:100%;aspect-ratio:3/4;image-rendering:pixelated;borde
 .k:focus-visible{outline:2px solid var(--hot);outline-offset:2px}
 .k.ok{background:linear-gradient(#ff7a5c,var(--hot));color:#fff;box-shadow:0 2px 0 #8a2a14}
 .k.soft{font-size:13px}
+.k.pwr{color:#ff8a8a;font-size:18px}
 .nav{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 </style>
 <main>
@@ -48,7 +49,7 @@ canvas{display:block;width:100%;aspect-ratio:3/4;image-rendering:pixelated;borde
       <button class="k" data-k="3" aria-label="Left">◀</button>
       <button class="k ok" data-k="5">OK</button>
       <button class="k" data-k="4" aria-label="Right">▶</button>
-      <button class="k soft" data-k="8">C</button>
+      <button class="k soft pwr" data-k="21" aria-label="Power key">⏻</button>
       <button class="k" data-k="2" aria-label="Down">▼</button>
       <button class="k soft" data-k="8">Back</button>
     </div>
@@ -182,6 +183,7 @@ pre{overflow:auto;max-height:240px;margin:0;font:13px/1.45 ui-monospace,Menlo,mo
       <dt>Esc, Backspace</dt><dd>Back. Trong game: giữ 1,5 giây để thoát game</dd>
       <dt>F1, F2</dt><dd>Phím mềm trái, phải</dd>
       <dt>0–9, *, #</dt><dd>Bàn phím số</dd>
+      <dt>End (nút ⏻)</dt><dd>Phím nguồn: bấm nhanh để về màn hình chính (trong game: thoát game), giữ 1,5 giây để mở màn hình Chẩn đoán</dd>
     </dl>
   </div>
 
@@ -355,7 +357,7 @@ for (const b of document.querySelectorAll('.k')) {
   b.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); press(k, e.repeat ? 2 : 1, b); } });
   b.addEventListener('keyup', e => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); press(k, 0, b); } });
 }
-const keyMap = { ArrowUp: 1, ArrowDown: 2, ArrowLeft: 3, ArrowRight: 4, Enter: 5, ' ': 5, F1: 6, F2: 7, Escape: 8, Backspace: 8, '*': 19, '#': 20 };
+const keyMap = { ArrowUp: 1, ArrowDown: 2, ArrowLeft: 3, ArrowRight: 4, Enter: 5, ' ': 5, F1: 6, F2: 7, Escape: 8, Backspace: 8, '*': 19, '#': 20, End: 21 };
 for (let i = 0; i <= 9; i++) keyMap[String(i)] = 9 + i;
 function keyFor(e) { return keyMap[e.key]; }
 addEventListener('keydown', e => {

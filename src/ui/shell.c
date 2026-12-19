@@ -1752,7 +1752,8 @@ static void draw_files_layer(const mos_shell *sh, const mos_fb *fb)
 int mos_shell_needs_frames(const mos_shell *sh)
 {
     return sh != MOS_NULL &&
-           (sh->screen == MOS_SCREEN_LOADING || mos_shell_toast_active(sh) ||
+           (sh->screen == MOS_SCREEN_LOADING || sh->screen == MOS_SCREEN_DIAG ||
+            mos_shell_toast_active(sh) ||
             (sh->screen == MOS_SCREEN_FILES && sh->files_mode == MOS_FILES_EDIT));
 }
 
@@ -1811,6 +1812,132 @@ int mos_shell_selected_index(const mos_shell *sh)
     return mos_ui_selected_index(&sh->games);
 }
 
+/* ------------------------------------------------------------ diagnostics -- */
+
+static mos_diag_fn g_diag_fn;
+
+void mos_shell_set_diag(mos_diag_fn fn)
+{
+    g_diag_fn = fn;
+}
+
+#define DIAG_TOP (MOS_UI_HEADER_H + 2)
+#define DIAG_ROW_H 15
+#define DIAG_PAD 10
+
+static int diag_rows_visible(const mos_fb *fb)
+{
+    return (fb->height - MOS_UI_FOOTER_H - DIAG_TOP - 4) / DIAG_ROW_H;
+}
+
+/* Bytes of utf8 that fit in max_w, broken at a space when one is near, never
+ * inside a UTF-8 sequence. At least one character. */
+static int diag_fit(const char *t, int max_w)
+{
+    char buf[MOS_SHELL_DIAG_LINE];
+    int best = 0;
+    int space = 0;
+    int i = 0;
+    while (t[i] != '\0') {
+        int n = i + 1;
+        while ((t[n] & 0xc0) == 0x80) {
+            n++;
+        }
+        if (n >= (int)sizeof(buf)) {
+            break;
+        }
+        mos_memcpy(buf, t, (u32)n);
+        buf[n] = '\0';
+        if (mos_text_width(&mos_font_s, buf) > max_w) {
+            break;
+        }
+        if (t[i] == ' ') {
+            space = n;
+        }
+        best = n;
+        i = n;
+    }
+    if (t[best] == '\0') {
+        return best;
+    }
+    if (space > best / 2) {
+        return space;
+    }
+    if (best == 0) {
+        int n = 1;
+        while ((t[n] & 0xc0) == 0x80) {
+            n++;
+        }
+        return n;
+    }
+    return best;
+}
+
+/* Walks the wrapped rows; row `want` is copied into out (if not NULL).
+ * Returns the total number of rows. */
+static int diag_rows(int max_w, int want, char *out, int cap)
+{
+    if (g_diag_fn == MOS_NULL) {
+        static const char *const k_none[] = {"Nền tảng này không có",
+                                             "thông tin chẩn đoán."};
+        if (out != MOS_NULL && want >= 0 && want < 2) {
+            mos_strlcpy(out, k_none[want], (size_t)cap);
+        }
+        return 2;
+    }
+    int rows = 0;
+    char line[MOS_SHELL_DIAG_LINE];
+    for (int i = 0; i < 4096; i++) {
+        line[0] = '\0';
+        if (!g_diag_fn(i, line, (int)sizeof(line))) {
+            break;
+        }
+        line[sizeof(line) - 1] = '\0';
+        const char *p = line;
+        do {
+            const int n = p[0] == '\0' ? 0 : diag_fit(p, max_w);
+            if (rows == want && out != MOS_NULL && cap > 0) {
+                const int m = n < cap - 1 ? n : cap - 1;
+                mos_memcpy(out, p, (u32)m);
+                out[m] = '\0';
+            }
+            rows++;
+            p += n;
+            while (*p == ' ') {
+                p++;
+            }
+        } while (*p != '\0');
+    }
+    return rows;
+}
+
+static void draw_diag(const mos_shell *sh, const mos_fb *fb)
+{
+    const mos_palette *pal = pal_of(sh);
+    mos_ui_wallpaper(fb);
+    mos_fb_blend(fb, 0, MOS_UI_STATUS_H, fb->width, fb->height - MOS_UI_STATUS_H, MOS_RGB565(0, 0, 0),
+                 140);
+    mos_ui_status_bar(fb);
+    const int max_w = fb->width - 2 * DIAG_PAD;
+    const int total = diag_rows(max_w, -1, MOS_NULL, 0);
+    const int vis = diag_rows_visible(fb);
+    char note[24];
+    mos_snprintf(note, sizeof(note), "%d/%d", total == 0 ? 0 : sh->diag_top + 1, total);
+    mos_ui_header(fb, "Chẩn đoán", note);
+    char row[MOS_SHELL_DIAG_LINE];
+    for (int r = 0; r < vis; r++) {
+        const int idx = sh->diag_top + r;
+        if (idx >= total) {
+            break;
+        }
+        diag_rows(max_w, idx, row, (int)sizeof(row));
+        const int log_head = row[0] == '-' && row[1] == '-';
+        mos_text_draw(fb, DIAG_PAD, DIAG_TOP + r * DIAG_ROW_H, row,
+                      log_head ? pal->sel_edge : pal->text, MOS_FONT_S);
+    }
+    mos_ui_softkeys(fb, "Cuối", MOS_NULL, "Quay lại");
+}
+
 void mos_shell_draw(const mos_shell *sh, const mos_fb *fb)
 {
     /* One palette and wallpaper for the whole frame, the launcher grid
@@ -1858,6 +1985,9 @@ void mos_shell_draw(const mos_shell *sh, const mos_fb *fb)
         break;
     case MOS_SCREEN_LOADING:
         draw_loading(sh, fb);
+        break;
+    case MOS_SCREEN_DIAG:
+        draw_diag(sh, fb);
         break;
     default:
         draw_home(sh, fb);
@@ -2351,9 +2481,90 @@ int mos_shell_draw_anim(mos_shell *sh, const mos_fb *fb, u32 now_ms)
     return 1;
 }
 
+/* Red key: home from anywhere, the way out of every screen kept tidy. */
+static void shell_go_home(mos_shell *sh)
+{
+    if (sh->screen == MOS_SCREEN_LOADING && sh->launch_state == 2) {
+        return;                     /* a game is running: the platform ends it */
+    }
+    if (sh->screen == MOS_SCREEN_SETTINGS) {
+        mos_settings_save(&sh->cfg);
+    }
+    if (sh->screen == MOS_SCREEN_LOADING || sh->launch_state == 1 || sh->launch_state == 3) {
+        sh->launch_state = 0;       /* cancel: the platform drops the read */
+    }
+    sh->files_mode = MOS_FILES_LIST;
+    sh->games.menu_open = 0;
+    sh->games.info_open = 0;
+    sh->screen = MOS_SCREEN_HOME;
+}
+
+/* Diagnostics geometry for key handling (the shell draws 240x320). */
+#define DIAG_SCREEN_W 240
+#define DIAG_SCREEN_H 320
+
+static void diag_key(mos_shell *sh, int key)
+{
+    const int vis = (DIAG_SCREEN_H - MOS_UI_FOOTER_H - DIAG_TOP - 4) / DIAG_ROW_H;
+    const int total = diag_rows(DIAG_SCREEN_W - 2 * DIAG_PAD, -1, MOS_NULL, 0);
+    const int max_top = total > vis ? total - vis : 0;
+    int top = sh->diag_top;
+    switch (key) {
+    case MOS_KEY_UP:
+        top--;
+        break;
+    case MOS_KEY_DOWN:
+        top++;
+        break;
+    case MOS_KEY_LEFT:
+        top -= vis;
+        break;
+    case MOS_KEY_RIGHT:
+        top += vis;
+        break;
+    case MOS_KEY_SOFT_LEFT:
+        top = max_top;
+        break;
+    case MOS_KEY_BACK:
+    case MOS_KEY_SOFT_RIGHT:
+        sh->screen = (sh->diag_from == MOS_SCREEN_DIAG || sh->diag_from < MOS_SCREEN_HOME ||
+                      sh->diag_from > MOS_SCREEN_DIAG)
+                         ? MOS_SCREEN_HOME
+                         : sh->diag_from;
+        return;
+    default:
+        break;
+    }
+    sh->diag_top = top < 0 ? 0 : (top > max_top ? max_top : top);
+}
+
 static int shell_handle_key(mos_shell *sh, int key)
 {
+    if (key == MOS_KEY_POWER) {
+        shell_go_home(sh);
+        return MOS_UI_NONE;
+    }
+    if (key == MOS_KEY_POWER_LONG) {
+        if (sh->screen == MOS_SCREEN_LOADING && sh->launch_state == 2) {
+            return MOS_UI_NONE;
+        }
+        if (sh->screen != MOS_SCREEN_DIAG) {
+            if (sh->screen == MOS_SCREEN_LOADING) {
+                sh->launch_state = 0;
+                sh->diag_from = sh->launch_from;
+            } else {
+                sh->diag_from = sh->screen;
+            }
+        }
+        sh->screen = MOS_SCREEN_DIAG;
+        sh->diag_top = 0;
+        return MOS_UI_NONE;
+    }
     switch (sh->screen) {
+    case MOS_SCREEN_DIAG:
+        diag_key(sh, key);
+        return MOS_UI_NONE;
+
     case MOS_SCREEN_HOME:
         if (key == MOS_KEY_BACK || key == MOS_KEY_SOFT_RIGHT) {
             return MOS_UI_EXIT;

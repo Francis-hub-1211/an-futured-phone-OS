@@ -157,3 +157,33 @@ Chế độ "Nokia 215 4G" của `build/francis-os.html` dùng cùng mô hình
 
 Đo bằng harness Node, 5 giây, mỗi nhịp đổi hình một lần: không giới hạn
 60 khung/giây, LCDC/DMA 30, gửi từng byte 11.
+
+## 6. Phím nguồn và màn hình Chẩn đoán
+
+Phím nguồn (phím đỏ) được đọc qua bộ EIC của PMIC: mức đã lọc nhiễu của đầu
+vào 1 ở `0x40608280`, mức thấp là đang bấm. Cách bật làm đúng như
+`eic_enable` của fpdoom (public domain). Mức bằng chứng: RESEARCHED, chưa
+DEVICE VERIFIED.
+
+- Bấm nhanh: về màn hình chính từ bất kỳ đâu trong shell. Pop-up được đóng,
+  việc tải game bị huỷ, Cài đặt được lưu.
+- Giữ 1,5 giây: mở màn hình **Chẩn đoán**. Back quay lại màn hình trước đó.
+
+Màn hình Chẩn đoán trên máy hiện:
+- Phiên bản và thời gian đã chạy.
+- Mã màn hình, đã khởi tạo hay chưa, số lỗi bus.
+- Đường gửi hình (LCDC/DMA hay từng byte), số khung đã gửi và bỏ qua.
+- Pin (mV, %, đang sạc hay không) hoặc lý do chưa đọc được; hệ số hiệu chuẩn.
+- Phím nguồn đang bấm hay nhả.
+- Toàn bộ log trong RAM, dòng mới nhất ở cuối. Phím mềm trái nhảy xuống cuối.
+
+### Lần nạp thử đầu tiên: nên chụp gì
+
+1. Màn hình có sáng không, hình có đúng màu, đúng chiều không.
+2. Các phím trong menu có ăn không.
+3. Giữ phím nguồn 1,5 giây, chụp màn hình Chẩn đoán. Bấm phím mềm trái để
+   xuống cuối log, chụp thêm một tấm.
+4. Rút cáp USB, đợi 30 giây, mở lại Chẩn đoán và xem dòng "Pin".
+
+Nếu phím nguồn không ăn (EIC không trả lời), vẫn còn cách khác: có thể đổi
+sang mở Chẩn đoán bằng tổ hợp phím thường. Ghi lại triệu chứng.

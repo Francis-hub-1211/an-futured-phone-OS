@@ -19,6 +19,9 @@
 #include "mos_string.h"
 #include "mos_ta1272.h"
 #include "mos_pmic.h"
+#include "mos_lcd.h"
+#include "mos_printf.h"
+#include "mos_pwrkey.h"
 #include "mos_t117.h"
 
 #define MOS_PANEL_W 240
@@ -122,6 +125,7 @@ static int g_batt_init_rc = 99;     /* 99: not tried yet */
 static u32 g_batt_next;
 static int g_batt_shown = -2;
 static int g_batt_logged;
+static int g_batt_mv;
 
 static void battery_poll(void)
 {
@@ -152,6 +156,7 @@ static void battery_poll(void)
     const int charging = mos_sc2720_charger_on(t117_pmic_bus()) == 1;
     int percent = -1;
     if (rc == MOS_PMIC_OK) {
+        g_batt_mv = mv;
         percent = mos_battery_percent(mv);
         if (!g_batt_logged) {
             mos_log("battery: %d mV, ~%d%%, charger %s\n", mv, percent, charging ? "on" : "off");
@@ -166,6 +171,81 @@ static void battery_poll(void)
         mos_ui_set_battery(percent, charging);
         g_need_redraw = 1;
     }
+}
+
+/* Power key and the Diagnostics screen (hold the power key). */
+static mos_pwrkey g_pwr;
+
+static const char *batt_state_text(void)
+{
+    switch (g_batt_init_rc) {
+    case 99: return "chưa đọc";
+    case MOS_PMIC_NODATA: return "bộ đo pin đang bị giữ, thử lại sau";
+    case MOS_PMIC_UNSAFE: return "eFuse không ở trạng thái nghỉ, không đụng tới";
+    case MOS_PMIC_ERR: return "PMIC không trả lời đúng SC2720";
+    default: return "?";
+    }
+}
+
+/* Status first, then the log ring (oldest to newest). */
+#define DIAG_STATUS_LINES 8
+
+static int diag_line(int i, char *out, int cap)
+{
+    if (i < DIAG_STATUS_LINES) {
+        const mos_lcd *lcd = ta1272_lcd();
+        ta1272_lcd_stats st;
+        ta1272_lcd_get_stats(&st);
+        const u32 up = t117_millis() / 1000u;
+        switch (i) {
+        case 0:
+            mos_snprintf(out, (size_t)cap, "MasstelOS 0.1 · TA-1272 · chạy %u:%02u:%02u",
+                         (unsigned)(up / 3600u), (unsigned)(up / 60u % 60u), (unsigned)(up % 60u));
+            return 1;
+        case 1:
+            mos_snprintf(out, (size_t)cap, "Màn hình: id 0x%06x, %s, %u lỗi bus", (unsigned)lcd->id,
+                         lcd->ready ? "đã khởi tạo" : "CHƯA khởi tạo", (unsigned)lcd->bus_errors);
+            return 1;
+        case 2:
+            mos_snprintf(out, (size_t)cap, "Gửi hình: %s · đã gửi %u, bỏ qua %u",
+                         st.fast ? "LCDC/DMA" : "từng byte", (unsigned)st.sent, (unsigned)st.skipped);
+            return 1;
+        case 3:
+            if (g_batt_init_rc == MOS_PMIC_OK && g_batt_shown >= 0) {
+                mos_snprintf(out, (size_t)cap, "Pin: %d mV, ~%d%%, %s", g_batt_mv, g_batt_shown / 2,
+                             (g_batt_shown & 1) ? "đang sạc" : "không sạc");
+            } else if (g_batt_init_rc == MOS_PMIC_OK) {
+                mos_snprintf(out, (size_t)cap, "Pin: chưa có mẫu đo hợp lệ");
+            } else {
+                mos_snprintf(out, (size_t)cap, "Pin: %s", batt_state_text());
+            }
+            return 1;
+        case 4:
+            mos_snprintf(out, (size_t)cap, "Hiệu chuẩn pin: %u mã/1 V",
+                         (unsigned)g_batt.codes_per_1000mv);
+            return 1;
+        case 5: {
+            const int lv = t117_power_key();
+            mos_snprintf(out, (size_t)cap, "Phím nguồn: %s",
+                         lv < 0 ? "không đọc được" : (lv ? "đang bấm" : "nhả"));
+            return 1;
+        }
+        case 6:
+            mos_snprintf(out, (size_t)cap, "Log: %u byte (giữ %u byte cuối)", (unsigned)g_log_len,
+                         (unsigned)sizeof(g_log_ring));
+            return 1;
+        default:
+            mos_strlcpy(out, "-- Log, mới nhất ở cuối --", (size_t)cap);
+            return 1;
+        }
+    }
+    const int n = mos_log_ring_lines(g_log_ring, sizeof(g_log_ring), g_log_len, -1, MOS_NULL, 0);
+    const int k = i - DIAG_STATUS_LINES;
+    if (k >= n) {
+        return 0;
+    }
+    mos_log_ring_lines(g_log_ring, sizeof(g_log_ring), g_log_len, k, out, cap);
+    return 1;
 }
 
 /* There is no timer driver yet and g_ticks advances once per main-loop pass,
@@ -237,6 +317,7 @@ int kmain(void)
     /* Pins and SPI1 first, then the registry runs the GC9305 init through the
      * attached bus; the backlight comes on only if the panel answered. */
     t117_board_init();
+    const int pwr_rc = t117_power_key_init();
     ta1272_attach_lcd_bus(t117_lcd_bus());
     ta1272_attach_kpd_backend(t117_kpd_backend());
     mos_hw_note_platform(&g_platform);
@@ -272,7 +353,10 @@ int kmain(void)
      * reports "silent" and leaves mos_audio_output() at 0. */
     mos_audio_vbc_init();
 
+    mos_log("power key: %s\n", pwr_rc == 0 ? "ok" : "no PMIC answer");
     mos_shell_init(&g_ui);
+    mos_shell_set_diag(diag_line);
+    mos_pwrkey_init(&g_pwr);
     if (have_image) {
         mos_shell_set_games(&g_ui, &img);
     }
@@ -284,7 +368,13 @@ int kmain(void)
             g_need_redraw = draw_frame();
         }
         battery_poll();
-        const int key = arm_key_poll();
+        int key = arm_key_poll();
+        if (key == MOS_KEY_NONE) {
+            const int level = t117_power_key();
+            if (level >= 0) {
+                key = mos_pwrkey_feed(&g_pwr, level, t117_millis());
+            }
+        }
         if (key != MOS_KEY_NONE) {
             const int action = mos_shell_handle(&g_ui, key);
             g_need_redraw = 1;

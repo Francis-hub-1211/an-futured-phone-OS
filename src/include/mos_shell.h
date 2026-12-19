@@ -36,7 +36,8 @@ enum {
     MOS_SCREEN_STOPWATCH,
     MOS_SCREEN_CONVERTER,
     MOS_SCREEN_FILES,   /* File manager: only reachable with a memory card */
-    MOS_SCREEN_LOADING  /* a .vxp from the card is being loaded / failed */
+    MOS_SCREEN_LOADING, /* a .vxp from the card is being loaded / failed */
+    MOS_SCREEN_DIAG     /* Chẩn đoán: what the platform reports, then its log */
 };
 
 /* Apps in the menu without a memory card. With a card, "Quản lý tệp" (File
@@ -155,6 +156,10 @@ typedef struct {
     int shortcuts;
     char shortcut_file[MOS_SHELL_SHORTCUTS][MOS_SD_NAME_LEN];
     char shortcut_label[MOS_SHELL_SHORTCUTS][MOS_IMAGE_NAME_LEN];
+    /* Diagnostics: first visible (wrapped) row, and the screen it was opened
+     * from, which Back returns to. */
+    int diag_top;
+    int diag_from;
 } mos_shell;
 
 void mos_shell_init(mos_shell *sh);
@@ -239,6 +244,19 @@ void mos_shell_game_ended(mos_shell *sh);
 /* Starts the loading screen for a card file, as OK in the File manager does.
  * Returns 0 if there is no card or no such file. */
 int mos_shell_open_vxp(mos_shell *sh, const char *file);
+
+/* Power key (MOS_KEY_POWER / MOS_KEY_POWER_LONG, see mos_pwrkey.h):
+ *   short  back to the home screen from anywhere in the shell, closing
+ *          pop-ups, cancelling a load and saving Settings on the way, as the
+ *          red key does on a Nokia
+ *   hold   the Diagnostics screen (Chẩn đoán)
+ * Diagnostics shows lines from the platform: line(i) writes line i into out
+ * and returns 1, or returns 0 past the last one. Long lines wrap. Up/Down
+ * scroll a row, Left/Right a page, the left soft key jumps to the end (the
+ * newest log lines), Back returns. Without a source the screen says so. */
+typedef int (*mos_diag_fn)(int line, char *out, int cap);
+void mos_shell_set_diag(mos_diag_fn fn);
+#define MOS_SHELL_DIAG_LINE 96
 
 /* 1 while the shell draws something that changes by itself (loading dots, a
  * note timing out, the editor's open letter): keep redrawing every frame. */

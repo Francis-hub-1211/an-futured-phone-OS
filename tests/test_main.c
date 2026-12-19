@@ -23,6 +23,7 @@
 #include "mos_kpd.h"
 #include "mos_lcd.h"
 #include "mos_pmic.h"
+#include "mos_pwrkey.h"
 #include "mos_ta1272.h"
 #include "mos_platform.h"
 #include "mos_printf.h"
@@ -2048,6 +2049,163 @@ static void test_pmic_battery(void)
     CHECK(memcmp(plain, g_fb_pixels, sizeof(plain)) == 0);
 }
 
+/* ------------------------------------------- power key and diagnostics -- */
+
+static int g_diag_lines_n;
+static int test_diag_source(int i, char *out, int cap)
+{
+    if (i >= g_diag_lines_n) {
+        return 0;
+    }
+    if (i == 3) {
+        /* long enough to wrap over several rows */
+        mos_strlcpy(out, "mre: tick stopped (5): unanswered import vm_graphic_blt at pc=0x1234 op=0xe12fff1e",
+                    (size_t)cap);
+    } else {
+        mos_snprintf(out, (size_t)cap, "dòng %d", i);
+    }
+    return 1;
+}
+
+static void test_power_key_and_diag(void)
+{
+    /* Short press: the event comes on release. Hold: once, at the limit. */
+    mos_pwrkey k;
+    mos_pwrkey_init(&k);
+    CHECK_EQ(mos_pwrkey_feed(&k, 0, 0), MOS_KEY_NONE);
+    CHECK_EQ(mos_pwrkey_feed(&k, 1, 100), MOS_KEY_NONE);
+    CHECK_EQ(mos_pwrkey_feed(&k, 1, 300), MOS_KEY_NONE);
+    CHECK_EQ(mos_pwrkey_feed(&k, 0, 400), MOS_KEY_POWER);
+    CHECK_EQ(mos_pwrkey_feed(&k, 0, 500), MOS_KEY_NONE);
+    CHECK_EQ(mos_pwrkey_feed(&k, 1, 1000), MOS_KEY_NONE);
+    CHECK_EQ(mos_pwrkey_feed(&k, 1, 1000 + MOS_PWRKEY_LONG_MS - 1), MOS_KEY_NONE);
+    CHECK_EQ(mos_pwrkey_feed(&k, 1, 1000 + MOS_PWRKEY_LONG_MS), MOS_KEY_POWER_LONG);
+    CHECK_EQ(mos_pwrkey_feed(&k, 1, 5000), MOS_KEY_NONE);
+    CHECK_EQ(mos_pwrkey_feed(&k, 0, 5100), MOS_KEY_NONE);     /* no short press after */
+    /* clock wrap during a press */
+    CHECK_EQ(mos_pwrkey_feed(&k, 1, 0xfffffff0u), MOS_KEY_NONE);
+    CHECK_EQ(mos_pwrkey_feed(&k, 1, 0xfffffff0u + MOS_PWRKEY_LONG_MS), MOS_KEY_POWER_LONG);
+    CHECK_EQ(mos_pwrkey_feed(&k, 0, 0x10000), MOS_KEY_NONE);
+
+    /* Log ring lines. */
+    char line[32];
+    const char flat[] = "ab\ncd\nef";
+    CHECK_EQ(mos_log_ring_lines(flat, 16, 8, -1, MOS_NULL, 0), 3);
+    mos_log_ring_lines(flat, 16, 8, 1, line, sizeof(line));
+    CHECK_STR(line, "cd");
+    mos_log_ring_lines(flat, 16, 8, 2, line, sizeof(line));
+    CHECK_STR(line, "ef");
+    CHECK_EQ(mos_log_ring_lines(flat, 16, 6, -1, MOS_NULL, 0), 2);  /* ends on a newline */
+    /* "hello\nworld\nxy" in an 8-byte ring: the line the wrap cut is dropped */
+    char ring[8];
+    const char *msg = "hello\nworld\nxy";
+    for (int i = 0; msg[i]; i++) {
+        ring[i % 8] = msg[i];
+    }
+    CHECK_EQ(mos_log_ring_lines(ring, 8, 14, -1, MOS_NULL, 0), 1);
+    mos_log_ring_lines(ring, 8, 14, 0, line, sizeof(line));
+    CHECK_STR(line, "xy");
+    mos_log_ring_lines(ring, 8, 14, 5, line, sizeof(line));
+    CHECK_STR(line, "");
+    mos_log_ring_lines(flat, 16, 8, 0, line, 2);                /* short buffer */
+    CHECK_STR(line, "a");
+
+    /* Shell: the red key goes home from anywhere, tidying up. */
+    mos_fb fb;
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+    static mos_shell sh;
+    mos_shell_init(&sh);
+    mos_shell_handle(&sh, MOS_KEY_OK);                   /* menu */
+    sh.anim_phase = 0;
+    sh.app = 1;
+    mos_shell_handle(&sh, MOS_KEY_OK);                   /* Calculator */
+    sh.anim_phase = 0;
+    CHECK_EQ(sh.screen, MOS_SCREEN_CALC);
+    mos_shell_handle(&sh, MOS_KEY_POWER);
+    CHECK_EQ(sh.screen, MOS_SCREEN_HOME);
+    CHECK_EQ(sh.anim_kind, MOS_ANIM_FADE);
+    sh.anim_phase = 0;
+    mos_shell_handle(&sh, MOS_KEY_POWER);                /* at home: stays */
+    CHECK_EQ(sh.screen, MOS_SCREEN_HOME);
+    sh.anim_phase = 0;
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    sh.anim_phase = 0;
+    sh.app = 0;
+    mos_shell_handle(&sh, MOS_KEY_OK);                   /* Games */
+    sh.anim_phase = 0;
+    mos_shell_add_name(&sh, "Tank City");
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);            /* Options */
+    CHECK_EQ(sh.games.menu_open, 1);
+    mos_shell_handle(&sh, MOS_KEY_POWER);
+    CHECK_EQ(sh.screen, MOS_SCREEN_HOME);
+    CHECK_EQ(sh.games.menu_open, 0);
+    sh.anim_phase = 0;
+    /* A load in progress is cancelled. */
+    sh.screen = MOS_SCREEN_LOADING;
+    sh.launch_state = 1;
+    sh.launch_from = MOS_SCREEN_FILES;
+    mos_shell_handle(&sh, MOS_KEY_POWER);
+    CHECK_EQ(sh.screen, MOS_SCREEN_HOME);
+    CHECK_EQ(sh.launch_state, 0);
+    sh.anim_phase = 0;
+    /* While a game runs the platform owns the key. */
+    sh.screen = MOS_SCREEN_LOADING;
+    sh.launch_state = 2;
+    mos_shell_handle(&sh, MOS_KEY_POWER);
+    CHECK_EQ(sh.screen, MOS_SCREEN_LOADING);
+    mos_shell_handle(&sh, MOS_KEY_POWER_LONG);
+    CHECK_EQ(sh.screen, MOS_SCREEN_LOADING);
+    sh.launch_state = 0;
+    sh.screen = MOS_SCREEN_HOME;
+    sh.anim_phase = 0;
+
+    /* Hold: Diagnostics, and Back returns where it came from. */
+    mos_shell_set_diag(MOS_NULL);
+    mos_shell_handle(&sh, MOS_KEY_OK);                   /* menu */
+    sh.anim_phase = 0;
+    mos_shell_handle(&sh, MOS_KEY_POWER_LONG);
+    CHECK_EQ(sh.screen, MOS_SCREEN_DIAG);
+    CHECK_EQ(sh.diag_from, MOS_SCREEN_APPS);
+    CHECK_EQ(mos_shell_needs_frames(&sh), 1);
+    sh.anim_phase = 0;
+    mos_fb_clear(&fb, 0);
+    mos_shell_draw(&sh, &fb);                            /* "no source" note */
+    static u16 empty_src[FB_W * FB_H];
+    memcpy(empty_src, g_fb_pixels, sizeof(empty_src));
+    mos_shell_handle(&sh, MOS_KEY_DOWN);                 /* nothing to scroll */
+    CHECK_EQ(sh.diag_top, 0);
+
+    g_diag_lines_n = 40;
+    mos_shell_set_diag(test_diag_source);
+    mos_shell_draw(&sh, &fb);
+    CHECK(memcmp(empty_src, g_fb_pixels, sizeof(empty_src)) != 0);
+    mos_shell_handle(&sh, MOS_KEY_DOWN);
+    mos_shell_handle(&sh, MOS_KEY_DOWN);
+    CHECK_EQ(sh.diag_top, 2);
+    mos_shell_handle(&sh, MOS_KEY_UP);
+    CHECK_EQ(sh.diag_top, 1);
+    mos_shell_handle(&sh, MOS_KEY_UP);
+    mos_shell_handle(&sh, MOS_KEY_UP);
+    CHECK_EQ(sh.diag_top, 0);
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);            /* the newest lines */
+    const int end_top = sh.diag_top;
+    CHECK(end_top > 40 - 20);                            /* 40 lines + wraps, ~14 visible */
+    mos_shell_handle(&sh, MOS_KEY_DOWN);
+    CHECK_EQ(sh.diag_top, end_top);                      /* clamped */
+    mos_shell_handle(&sh, MOS_KEY_LEFT);
+    CHECK(sh.diag_top < end_top);
+    mos_shell_handle(&sh, MOS_KEY_RIGHT);
+    CHECK_EQ(sh.diag_top, end_top);
+    /* the long line wrapped: more rows than lines */
+    g_diag_lines_n = 4;
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);
+    CHECK_EQ(sh.diag_top, 0);                            /* everything fits */
+    mos_shell_draw(&sh, &fb);
+    mos_shell_handle(&sh, MOS_KEY_BACK);
+    CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
+    mos_shell_set_diag(MOS_NULL);
+}
+
 /* ------------------------------------------------ memory card (mos_sd) -- */
 
 /* A small RAM card: up to 8 files of up to 4 KB. */
@@ -3796,6 +3954,7 @@ int main(void)
     test_shell_anim();
     test_shell_anim_more();
     test_pmic_battery();
+    test_power_key_and_diag();
     test_file_manager();
     test_file_options();
     test_fb_ops_cache();
