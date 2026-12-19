@@ -2539,6 +2539,30 @@ static void test_cover_table(void)
     }
     CHECK(shapes > 1500);
     CHECK_EQ(bad, 0);
+
+    /* Discs and glows: centres inside, on the edge and off the frame. */
+    bad = 0;
+    shapes = 0;
+    for (int r = 1; r <= 60; r += (r < 12 ? 1 : 7)) {
+        for (int cy = -r; cy <= TH + r; cy += 13) {
+            for (int cx = -r / 2; cx <= TW + r / 2; cx += 17) {
+                const int alpha = 3 + (r * 29 + cx + cy * 3) % 254;
+                for (int pass = 0; pass < 2; pass++) {
+                    mos_fb *f = pass ? &slow : &fast;
+                    mos_fb_slow_paths = pass;
+                    memcpy(f->pixels, bg, sizeof(bg));
+                    mos_fb_disc(f, cx, cy, r, 0xFFE0, alpha);
+                    mos_fb_disc(f, cx + 5, cy - 3, r, 0x07FF, 256);
+                    mos_fb_glow(f, cx - 4, cy + 2, r, 0xF800, alpha);
+                }
+                mos_fb_slow_paths = 0;
+                bad += memcmp(fast_px, slow_px, sizeof(fast_px)) != 0;
+                shapes++;
+            }
+        }
+    }
+    CHECK(shapes > 1000);
+    CHECK_EQ(bad, 0);
 }
 
 static void test_snake(void)

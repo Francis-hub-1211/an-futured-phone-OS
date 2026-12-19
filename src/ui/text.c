@@ -263,13 +263,35 @@ static inline const u8 *cov_table(int r)
     return g_cov + (r - 1) * r * (2 * r - 1) / 6;
 }
 
+/* The radius round_cover really uses, in pixels: it clamps the radius to
+ * half the box in 1/8 px (min(8r, 4w, 4h)). When that lands on a whole pixel
+ * the box draws exactly like one with that radius; -1 when it does not. */
+static int whole_radius(int w, int h, int r)
+{
+    if (r < 0) {
+        return -1;
+    }
+    int rr = r * 8;
+    if (rr > 4 * w) {
+        rr = 4 * w;
+    }
+    if (rr > 4 * h) {
+        rr = 4 * h;
+    }
+    return (rr & 7) == 0 ? rr / 8 : -1;
+}
+
 static int cover_fast(int px, int py, int x, int y, int w, int h, int r)
 {
     if (w <= 0 || h <= 0) {
         return 0;
     }
-    if (!FAST_OK || r < 0 || r * 2 > w || r * 2 > h || r > COV_MAX_R) {
-        return round_cover(px, py, x, y, w, h, r);
+    const int r0 = r;
+    if (r * 2 > w || r * 2 > h) {
+        r = whole_radius(w, h, r);  /* e.g. a pill on an even height */
+    }
+    if (!FAST_OK || r < 0 || r > COV_MAX_R) {
+        return round_cover(px, py, x, y, w, h, r0);
     }
     if (px < x || px >= x + w || py < y || py >= y + h) {
         return 0;
@@ -390,7 +412,9 @@ void mos_fb_round_grad(const mos_fb *fb, int x, int y, int w, int h, int r, u16 
     }
 }
 
-void mos_fb_glow(const mos_fb *fb, int cx, int cy, int r, u16 color, int alpha)
+#ifdef MOS_SELFTEST
+/* Reference for the tests: the per-pixel loop the fast version replaced. */
+static void glow_ref(const mos_fb *fb, int cx, int cy, int r, u16 color, int alpha)
 {
     if (r <= 0 || alpha <= 0 || fb->pixels == MOS_NULL) {
         return;
@@ -427,6 +451,64 @@ void mos_fb_glow(const mos_fb *fb, int cx, int cy, int r, u16 color, int alpha)
         }
     }
 }
+#endif
+
+void mos_fb_glow(const mos_fb *fb, int cx, int cy, int r, u16 color, int alpha)
+{
+    if (r <= 0 || alpha <= 0 || fb->pixels == MOS_NULL) {
+        return;
+    }
+#ifdef MOS_SELFTEST
+    if (mos_fb_slow_paths) {
+        glow_ref(fb, cx, cy, r, color, alpha);
+        return;
+    }
+#endif
+    /* The strength depends only on the distance, so each (|dx|, |dy|) is
+     * worked out once (one division) and used for up to four pixels. */
+    const s32 r2 = (s32)r * r;
+    for (int dy = 0; dy < r; dy++) {
+        const int ya = cy + dy, yb = cy - dy;
+        const int row_a = (unsigned)ya < (unsigned)fb->height;
+        const int row_b = dy > 0 && (unsigned)yb < (unsigned)fb->height;
+        if (!row_a && !row_b) {
+            continue;
+        }
+        for (int dx = 0; dx < r; dx++) {
+            const s32 d2 = (s32)dx * dx + (s32)dy * dy;
+            if (d2 >= r2) {
+                break;                          /* the rest of the row is outside */
+            }
+            /* f = 1 - d^2/r^2, squared for a soft shoulder. */
+            const s32 f = ((r2 - d2) << 8) / r2; /* r <= 2896 keeps this in 32 bits */
+            const int a = (int)((f * f >> 8) * alpha >> 8);
+            if (a <= 0) {
+                continue;
+            }
+            const int xa = cx + dx, xb = cx - dx;
+            const int col_a = (unsigned)xa < (unsigned)fb->width;
+            const int col_b = dx > 0 && (unsigned)xb < (unsigned)fb->width;
+            if (row_a) {
+                u16 *q = fb->pixels + ya * fb->width;
+                if (col_a) {
+                    q[xa] = mix565_dither(q[xa], color, a, xa, ya);
+                }
+                if (col_b) {
+                    q[xb] = mix565_dither(q[xb], color, a, xb, ya);
+                }
+            }
+            if (row_b) {
+                u16 *q = fb->pixels + yb * fb->width;
+                if (col_a) {
+                    q[xa] = mix565_dither(q[xa], color, a, xa, yb);
+                }
+                if (col_b) {
+                    q[xb] = mix565_dither(q[xb], color, a, xb, yb);
+                }
+            }
+        }
+    }
+}
 
 void mos_fb_round_ring(const mos_fb *fb, int x, int y, int w, int h, int r, int t, u16 color)
 {
@@ -436,13 +518,15 @@ void mos_fb_round_ring(const mos_fb *fb, int x, int y, int w, int h, int r, int 
     const int ir = r - t > 0 ? r - t : 0;
     const int iw = w - 2 * t, ih = h - 2 * t;
     const int inner_empty = iw <= 0 || ih <= 0;
-    if (FAST_OK && r >= 0 && r * 2 <= w && r * 2 <= h && r <= COV_MAX_R &&
-        (inner_empty || (ir * 2 <= iw && ir * 2 <= ih && ir <= COV_MAX_R))) {
-        /* Only the K = max(r, t) columns at each end of a row can be partly
-         * covered. Between them the outer box covers fully and the inner box
-         * covers fully on its own rows, nothing elsewhere: so the middle of a
-         * row is either solid ring or hollow. */
-        const int k = r > t ? r : t;
+    /* The radii the two boxes really draw with (see whole_radius). */
+    const int re = whole_radius(w, h, r);
+    const int ire = inner_empty ? 0 : whole_radius(iw, ih, ir);
+    if (FAST_OK && re >= 0 && re <= COV_MAX_R && ire >= 0 && ire <= COV_MAX_R) {
+        /* Only the K = max(re, t + ire) columns at each end of a row can be
+         * partly covered. Between them the outer box covers fully and the
+         * inner box covers fully on its own rows, nothing elsewhere: so the
+         * middle of a row is either solid ring or hollow. */
+        const int k = re > t + ire ? re : t + ire;
         const int left = k < w ? x + k : x + w;
         const int right = x + w - k > left ? x + w - k : left;
         for (int py = y; py < y + h; py++) {
@@ -482,7 +566,9 @@ void mos_fb_round_ring(const mos_fb *fb, int x, int y, int w, int h, int r, int 
     }
 }
 
-void mos_fb_disc(const mos_fb *fb, int cx, int cy, int r, u16 color, int alpha)
+#ifdef MOS_SELFTEST
+/* Reference for the tests: the per-pixel loop the fast version replaced. */
+static void disc_ref(const mos_fb *fb, int cx, int cy, int r, u16 color, int alpha)
 {
     if (r <= 0) {
         return;
@@ -521,6 +607,89 @@ void mos_fb_disc(const mos_fb *fb, int cx, int cy, int r, u16 color, int alpha)
             }
             if (n > 0) {
                 blend_px(fb, px, py, color, n * alpha / 16);
+            }
+        }
+    }
+}
+#endif
+
+/* Coverage 0..16 of the pixel (dx, dy) away from the centre pixel, for a disc
+ * of radius R (1/8 px); samples sit at -3, -1, 1, 3 around the pixel centre. */
+static int disc_cover(int dx, int dy, int lim)
+{
+    int n = 0;
+    for (int j = 0; j < 4; j++) {
+        const int sy = dy * 8 + k_sub[j] - 4;
+        for (int i = 0; i < 4; i++) {
+            const int sx = dx * 8 + k_sub[i] - 4;
+            if (sx * sx + sy * sy <= lim) {
+                n++;
+            }
+        }
+    }
+    return n;
+}
+
+void mos_fb_disc(const mos_fb *fb, int cx, int cy, int r, u16 color, int alpha)
+{
+    if (r <= 0) {
+        return;
+    }
+#ifdef MOS_SELFTEST
+    if (mos_fb_slow_paths) {
+        disc_ref(fb, cx, cy, r, color, alpha);
+        return;
+    }
+#endif
+    /* Centre at the middle of pixel (cx, cy). A pixel's samples lie within
+     * 3*sqrt(2) < 5 (1/8 px) of its centre, so a centre within R-5 has all 16
+     * inside and one beyond R+5 has none: exact. The samples are symmetric
+     * about the centre, so (|dx|, |dy|) gives the coverage of up to four
+     * pixels; the solid middle of each row is one span. */
+    const int R = r * 8, lim = R * R;
+    const int full = R > 5 ? (R - 5) * (R - 5) : -1;
+    const int none = (R + 5) * (R + 5);
+    for (int dy = 0; dy <= r + 1; dy++) {
+        const int ya = cy + dy, yb = cy - dy;
+        const int row_a = (unsigned)ya < (unsigned)fb->height;
+        const int row_b = dy > 0 && (unsigned)yb < (unsigned)fb->height;
+        if (!row_a && !row_b) {
+            continue;
+        }
+        const int pcy = dy * 8;
+        int dx = r + 1;
+        for (; dx >= 0; dx--) {
+            const int pcx = dx * 8;
+            const int d2 = pcx * pcx + pcy * pcy;
+            if (d2 >= none) {
+                continue;
+            }
+            if (d2 <= full) {
+                break;                          /* dx and everything nearer: solid */
+            }
+            const int n = disc_cover(dx, dy, lim);
+            if (n > 0) {
+                const int a = n * alpha / 16;
+                if (row_a) {
+                    blend_px(fb, cx + dx, ya, color, a);
+                    if (dx > 0) {
+                        blend_px(fb, cx - dx, ya, color, a);
+                    }
+                }
+                if (row_b) {
+                    blend_px(fb, cx + dx, yb, color, a);
+                    if (dx > 0) {
+                        blend_px(fb, cx - dx, yb, color, a);
+                    }
+                }
+            }
+        }
+        if (dx >= 0) {
+            if (row_a) {
+                mos_fb_blend(fb, cx - dx, ya, 2 * dx + 1, 1, color, alpha);
+            }
+            if (row_b) {
+                mos_fb_blend(fb, cx - dx, yb, 2 * dx + 1, 1, color, alpha);
             }
         }
     }
