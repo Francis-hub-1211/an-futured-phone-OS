@@ -195,7 +195,8 @@ typedef struct {
     /* Snake: the game, and its place in the Games list (after the image's
      * games, before the card shortcuts). */
     mos_snake snake;
-    int snake_index;
+    int snake_index;    /* -1 when the list was already full */
+    int image_games;    /* entries 0..image_games-1 come from games.img */
 } mos_shell;
 
 void mos_shell_init(mos_shell *sh);

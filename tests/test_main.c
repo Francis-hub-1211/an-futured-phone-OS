@@ -2650,6 +2650,23 @@ static void test_snake(void)
     CHECK_EQ(sh.screen, MOS_SCREEN_GAMES);
     CHECK_EQ(sh.snake.state, MOS_SNAKE_PAUSE);
     CHECK_EQ(mos_shell_selected_index(&sh), -1);              /* no platform play */
+
+    /* A full image leaves no room for Snake: the image's games stay playable. */
+    {
+        static mos_shell full;
+        mos_shell_init(&full);
+        mos_ui_set_games(&full.games, MOS_NULL);
+        for (int i = 0; i < MOS_LAUNCHER_MAX_GAMES; i++) {
+            mos_ui_add_name(&full.games, "g");
+        }
+        full.image_games = MOS_LAUNCHER_MAX_GAMES;    /* as rebuild_games would set */
+        full.snake_index = mos_ui_add_name(&full.games, MOS_SHELL_SNAKE_NAME);
+        CHECK_EQ(full.snake_index, -1);
+        full.screen = MOS_SCREEN_GAMES;
+        full.games.selected = 0;
+        CHECK_EQ(mos_shell_selected_index(&full), 0);
+        CHECK_EQ(mos_shell_handle(&full, MOS_KEY_OK), MOS_UI_PLAY);
+    }
     mos_shell_handle(&sh, MOS_KEY_OK);                        /* back in, still paused */
     CHECK_EQ(sh.screen, MOS_SCREEN_SNAKE);
     CHECK_EQ(sh.snake.state, MOS_SNAKE_PAUSE);

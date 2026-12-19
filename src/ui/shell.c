@@ -1231,6 +1231,7 @@ static void rebuild_games(mos_shell *sh)
     const int sel = sh->games.selected;
     const int top = sh->games.top;
     mos_ui_set_games(&sh->games, sh->img);
+    sh->image_games = sh->games.count;
     sh->snake_index = mos_ui_add_name(&sh->games, MOS_SHELL_SNAKE_NAME);
     sh->games_base = sh->games.count;
     for (int i = 0; i < sh->shortcuts; i++) {
@@ -2225,7 +2226,7 @@ int mos_shell_selected_index(const mos_shell *sh)
     /* Only the image's games are platform-playable; Snake and the card
      * shortcuts are handled inside the shell. */
     const int index = mos_ui_selected_index(&sh->games);
-    return index >= 0 && index < sh->snake_index ? index : -1;
+    return index >= 0 && index < sh->image_games ? index : -1;
 }
 
 /* ------------------------------------------------------------------ torch -- */

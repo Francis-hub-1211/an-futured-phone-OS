@@ -754,7 +754,7 @@ int main(int argc, char **argv)
     }
     /* The launcher lists the entries of games.img. There is no second
      * loader any more: the J2ME jars were removed from the OS. */
-    const int blob_count = sh.snake_index; /* image games come before Snake */
+    const int blob_count = sh.image_games; /* Snake and shortcuts come after */
     mos_log("menu: %d image game(s), %d jar(s)\n", blob_count, sh.games.count - blob_count);
 
     int need_redraw = 1;
@@ -770,6 +770,13 @@ int main(int argc, char **argv)
             }
         }
         if (sh.screen == MOS_SCREEN_STOPWATCH && sh.stopwatch.running) {
+            need_redraw = 1;
+        }
+        /* Snake steps, the alarm's vibration and time-out, the SOS blink. */
+        if (mos_shell_tick(&sh, win32_millis())) {
+            need_redraw = 1;
+        }
+        if (mos_shell_needs_frames(&sh)) {
             need_redraw = 1;
         }
         if (need_redraw) {
