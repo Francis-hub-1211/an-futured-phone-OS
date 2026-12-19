@@ -208,3 +208,58 @@ theo cách khác. Mở Chẩn đoán xem dòng "Đèn pin": thanh ghi `0xdf4` đ
 - 0 hoặc phím mềm trái: SOS (... --- ..., 200 ms một chấm).
 - Thoát ứng dụng thì đèn vẫn giữ nguyên trạng thái; thanh trạng thái có biểu
   tượng đèn khi đèn đang sáng.
+
+## 8. Đồng hồ thời gian thực (RTC), báo thức và rung
+
+Mọi mục dưới đây ở mức CODE IMPLEMENTED / HOST TESTED. Chưa có mục nào DEVICE
+VERIFIED.
+
+| Dữ kiện | Nguồn | Mức |
+|---|---|---|
+| RTC nằm trong SC2720, gốc `0x200`: SEC/MIN/HOUR/DAY ở `+0x0..+0xc`, số ngày tính từ 1980-01-01 | FPLinux, driver RTC SC27xx (GPL, chỉ đọc lấy dữ kiện) | INFERRED cho TA-1272 |
+| Ghi giờ qua thanh ghi UPD `+0x10..+0x1c`, chờ INT_RAW `+0x34` bit 11:8, xoá ở INT_CLR `+0x38` | như trên | INFERRED |
+| PWR_STS `+0x5c` = `0x96` nghĩa là RTC đã mất nguồn; lần đặt giờ đầu tiên ghi PWR_CTRL `+0x58` = `0xff` rồi `0x6900` | như trên | INFERRED |
+| Bật xung nhịp RTC: `0xc08` bit 1 và `0xc10` bit 1 | như trên | INFERRED |
+| Mô-tơ rung qua LDO_VIBR `0xe00`: bit 8 tắt nguồn, bit 9 tắt khi ngủ, bit 2:0 điện áp 0–7 | FPLinux, driver vibrator SC27xx | INFERRED |
+| Firmware của máy có `GPIO_SetVibrator` | chuỗi trong firmware | RESEARCHED |
+
+Giống đèn pin, chuỗi `GPIO_SetVibrator` cho thấy mô-tơ rung có thể nối qua GPIO
+chứ không qua LDO của PMIC. Nếu báo thức reo mà máy không rung, đó là nghi vấn
+đầu tiên.
+
+Cách OS dùng:
+- Đọc RTC mỗi giây (đọc lại giây, thử tối đa 3 lần để có giá trị khớp), đưa vào
+  shell; trang Chẩn đoán có dòng "RTC" và "Rung".
+- Đặt giờ: Đồng hồ → phím mềm "Đặt giờ" (chỉ hiện khi nền tảng có `time_set`).
+  Gõ số theo thứ tự năm, tháng, ngày, giờ, phút.
+- Báo thức: Đồng hồ → "Báo thức". Gõ giờ và phút, OK để lưu và bật. Khi reo:
+  OK/5 để tắt, phím mềm phải để báo lại sau 5 phút. Không ai bấm thì tự dừng
+  sau 60 giây. Rung theo nhịp 700 ms bật / 500 ms tắt.
+- Lớp ARM tự tắt mô-tơ nếu nó bật liên tục quá 5 giây, phòng khi code phía trên
+  quên tắt.
+- Giờ báo thức chỉ giữ trong RAM. Tắt máy là mất, vì chưa lưu vào blob Settings
+  29 byte (không đổi định dạng blob đó tại chỗ).
+
+### Lần nạp thử: nên xem gì
+
+| Thấy | Nghĩa |
+|---|---|
+| Chẩn đoán "RTC" hiện giờ và giây tăng dần | Đọc RTC qua ADI đúng |
+| "RTC: không có giờ (mất nguồn)" | Đọc được, nhưng RTC chưa có giờ; đặt trong Đồng hồ |
+| "RTC: lỗi đọc" | Địa chỉ hoặc cách đọc chưa đúng cho máy này |
+| Báo thức reo nhưng không rung | Mô-tơ có thể nối qua GPIO, không qua `0xe00` |
+
+## 9. Rắn săn mồi
+
+Trò chơi có sẵn trong thư mục Trò chơi, xếp sau các game trong `games.img` và
+trước các lối tắt từ thẻ nhớ. Không cần phần cứng mới.
+
+- Sân 19 × 18 ô, mỗi ô 12 px trên màn 240 × 320.
+- 5 hoặc OK: chơi, tạm dừng, chơi lại. 2/4/6/8 hoặc mũi tên để rẽ (không quay
+  ngược vào thân). Hai lần rẽ nhanh trong một bước đều được giữ, nên quay đầu
+  chữ U được.
+- Mỗi lần ăn: +1 điểm, dài thêm 1, nhanh hơn 6 ms (từ 220 ms xuống tối thiểu
+  90 ms một bước). Kỷ lục giữ trong lúc máy chạy.
+- Back hoặc phím mềm phải: tạm dừng và về Trò chơi. Rời màn hình bằng cách
+  khác (phím nguồn, báo thức reo) cũng tự tạm dừng.
+- Rắn chỉ vẽ lại khi có bước đi, nên không tốn khung hình khi đứng yên.
