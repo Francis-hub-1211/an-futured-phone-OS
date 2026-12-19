@@ -308,6 +308,133 @@ int mos_sc2720_torch_set(const mos_pmic_bus *bus, int on, int level, u32 *raw)
     return MOS_PMIC_OK;
 }
 
+/* -------------------------------------------------------------------- RTC -- */
+
+int mos_sc2720_rtc_init(const mos_pmic_bus *bus)
+{
+    if (!mos_sc2720_probe(bus)) {
+        return MOS_PMIC_ERR;
+    }
+    if (set_bits(bus, SC2720_MODULE_EN0, SC2720_MODULE_EN0_RTC, SC2720_MODULE_EN0_RTC) != 0 ||
+        set_bits(bus, SC2720_RTC_CLK_EN0, SC2720_RTC_CLK_EN0_RTC, SC2720_RTC_CLK_EN0_RTC) != 0) {
+        return MOS_PMIC_ERR;
+    }
+    return MOS_PMIC_OK;
+}
+
+int mos_sc2720_rtc_read(const mos_pmic_bus *bus, mos_datetime *out)
+{
+    if (bus == MOS_NULL || out == MOS_NULL) {
+        return MOS_PMIC_ERR;
+    }
+    u32 pwr;
+    if (rd(bus, SC2720_RTC_PWR_STS, &pwr) != 0) {
+        return MOS_PMIC_ERR;
+    }
+    if ((pwr & 0xffffu) == SC2720_RTC_POWER_RESET) {
+        return MOS_PMIC_NODATA;             /* lost power: time not set */
+    }
+    for (int attempt = 0; attempt < 3; attempt++) {
+        u32 sec;
+        u32 min;
+        u32 hour;
+        u32 day;
+        u32 again;
+        if (rd(bus, SC2720_RTC_SEC, &sec) != 0 || rd(bus, SC2720_RTC_MIN, &min) != 0 ||
+            rd(bus, SC2720_RTC_HOUR, &hour) != 0 || rd(bus, SC2720_RTC_DAY, &day) != 0 ||
+            rd(bus, SC2720_RTC_SEC, &again) != 0) {
+            return MOS_PMIC_ERR;
+        }
+        sec &= 0x3fu;
+        min &= 0x3fu;
+        hour &= 0x1fu;
+        day &= 0xffffu;
+        if (sec > 59 || min > 59 || hour > 23) {
+            return MOS_PMIC_NODATA;
+        }
+        if ((again & 0x3fu) != sec) {
+            continue;                       /* a carry ran between the reads */
+        }
+        int y;
+        int mo;
+        int d;
+        mos_date_from_days_1980((s32)day, &y, &mo, &d);
+        if (y > 2099) {
+            return MOS_PMIC_NODATA;
+        }
+        out->year = y;
+        out->month = mo;
+        out->day = d;
+        out->hour = (int)hour;
+        out->minute = (int)min;
+        out->second = (int)sec;
+        return MOS_PMIC_OK;
+    }
+    return MOS_PMIC_ERR;
+}
+
+int mos_sc2720_rtc_write(const mos_pmic_bus *bus, const mos_datetime *in)
+{
+    if (!mos_datetime_valid(in) || !mos_sc2720_probe(bus)) {
+        return MOS_PMIC_ERR;
+    }
+    const s32 days = mos_days_since_1980(in->year, in->month, in->day);
+    u32 pwr;
+    if (rd(bus, SC2720_RTC_PWR_STS, &pwr) != 0) {
+        return MOS_PMIC_ERR;
+    }
+    if (wr(bus, SC2720_RTC_SEC_UPD, (u32)in->second) != 0 ||
+        wr(bus, SC2720_RTC_MIN_UPD, (u32)in->minute) != 0 ||
+        wr(bus, SC2720_RTC_HOUR_UPD, (u32)in->hour) != 0 ||
+        wr(bus, SC2720_RTC_DAY_UPD, (u32)days) != 0) {
+        return MOS_PMIC_ERR;
+    }
+    const u32 t0 = bus->millis(bus->ctx);
+    for (;;) {
+        u32 raw;
+        if (rd(bus, SC2720_RTC_INT_RAW, &raw) != 0) {
+            return MOS_PMIC_ERR;
+        }
+        if ((raw & SC2720_RTC_TIME_UPD_DONE) == SC2720_RTC_TIME_UPD_DONE) {
+            break;
+        }
+        if (bus->millis(bus->ctx) - t0 > 400u) {    /* mainline allows 200 ms */
+            return MOS_PMIC_ERR;
+        }
+    }
+    if (wr(bus, SC2720_RTC_INT_CLR, SC2720_RTC_TIME_UPD_DONE) != 0) {
+        return MOS_PMIC_ERR;
+    }
+    if ((pwr & 0xffffu) == SC2720_RTC_POWER_RESET) {
+        /* first time set after a power loss: mark the time valid */
+        if (wr(bus, SC2720_RTC_PWR_CTRL, 0x00ffu) != 0 ||
+            wr(bus, SC2720_RTC_PWR_CTRL, SC2720_RTC_POWER_VALID) != 0) {
+            return MOS_PMIC_ERR;
+        }
+    }
+    return MOS_PMIC_OK;
+}
+
+/* ------------------------------------------------------------- vibrator -- */
+
+int mos_sc2720_vibrate(const mos_pmic_bus *bus, int on, int level)
+{
+    if (!mos_sc2720_probe(bus)) {
+        return MOS_PMIC_ERR;
+    }
+    level = level < 0 ? 0 : (level > 7 ? 7 : level);
+    u32 v;
+    if (rd(bus, SC2720_VIBR, &v) != 0) {
+        return MOS_PMIC_ERR;
+    }
+    if (on) {
+        v = (v & ~(SC2720_VIBR_PD | SC2720_VIBR_SLP_PD | SC2720_VIBR_V)) | (u32)level;
+    } else {
+        v |= SC2720_VIBR_PD | SC2720_VIBR_SLP_PD;
+    }
+    return wr(bus, SC2720_VIBR, v & 0xffffu) == 0 ? MOS_PMIC_OK : MOS_PMIC_ERR;
+}
+
 /* ------------------------------------------------------------- % estimate -- */
 
 int mos_battery_percent(int mv)

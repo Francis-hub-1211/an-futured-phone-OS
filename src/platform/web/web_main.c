@@ -197,6 +197,38 @@ static int web_torch_set(int on, int level)
     return 0;
 }
 
+/* The page's clock, shifted by what Clock > Đặt giờ set (the browser's own
+ * clock cannot be changed from here). */
+static mos_datetime g_js_now;
+static s64 g_time_offset;            /* seconds */
+
+static s64 dt_seconds(const mos_datetime *t)
+{
+    return (s64)mos_datetime_minutes(t) * 60 + t->second;
+}
+
+static int web_time_set(const mos_datetime *t)
+{
+    if (!mos_datetime_valid(t) || !mos_datetime_valid(&g_js_now)) {
+        return -1;
+    }
+    const s64 off = dt_seconds(t) - dt_seconds(&g_js_now);
+    if (off > 0x7fffffffLL || off < -0x7fffffffLL) {
+        return -1;
+    }
+    g_time_offset = off;
+    return 0;
+}
+
+/* Vibrator: the page shakes the phone while it is on. */
+static int g_vibe_shown;
+
+static int web_vibrate_set(int on)
+{
+    g_vibe_shown = on != 0;
+    return 0;
+}
+
 static const mos_platform g_platform = {web_uart_write,
                                         web_panel_present,
                                         web_key_poll,
@@ -204,7 +236,9 @@ static const mos_platform g_platform = {web_uart_write,
                                         web_halt,
                                         js_settings_read,
                                         js_settings_write,
-                                        web_torch_set};
+                                        web_torch_set,
+                                        web_vibrate_set,
+                                        web_time_set};
 const mos_platform *mos_plat = &g_platform;
 
 /* ---------------------------------------------------------- MRE (.vxp) -- */
@@ -488,7 +522,13 @@ WEB_EXPORT("web_init") int web_init(void)
 
 WEB_EXPORT("web_set_time") void web_set_time(int y, int mo, int d, int h, int mi, int s)
 {
-    mos_shell_set_time(&g_shell, y, mo, d, h, mi, s);
+    const mos_datetime js = {y, mo, d, h, mi, s};
+    g_js_now = js;
+    mos_datetime t = js;
+    if (g_time_offset != 0 && mos_datetime_valid(&t)) {
+        mos_datetime_add_seconds(&t, (s32)g_time_offset);
+    }
+    mos_shell_set_time(&g_shell, t.year, t.month, t.day, t.hour, t.minute, t.second);
 }
 
 /* down = 1 press, 0 release, 2 auto-repeat. */
@@ -932,6 +972,12 @@ WEB_EXPORT("web_set_limit") void web_set_limit(int on)
 WEB_EXPORT("web_torch") int web_torch(void)
 {
     return g_torch_level_shown;
+}
+
+/* 1 while the vibrator runs. */
+WEB_EXPORT("web_vibrate") int web_vibrate(void)
+{
+    return g_vibe_shown;
 }
 
 /* Which path the Nokia mode models: 0 = LCDC DMA (the payload's normal

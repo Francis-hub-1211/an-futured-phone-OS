@@ -51,7 +51,8 @@ static void sim_halt(void) {}
 static int sim_sread(u8 *d, int c) { (void)d; (void)c; return 0; }
 static int sim_swrite(const u8 *s, int n) { (void)s; (void)n; return 0; }
 static const mos_platform sim_platform = {sim_uart,  sim_present, sim_key,   sim_millis,
-                                          sim_halt,  sim_sread,   sim_swrite, MOS_NULL};
+                                          sim_halt,  sim_sread,   sim_swrite, MOS_NULL,
+                                          MOS_NULL, MOS_NULL};
 const mos_platform *mos_plat = &sim_platform;
 
 /* ----------------------------------------------------- mock GC9305 panel -- */

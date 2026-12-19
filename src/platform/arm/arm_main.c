@@ -114,6 +114,71 @@ static int arm_torch_set(int on, int level)
     return g_torch_rc == MOS_PMIC_OK ? 0 : -1;
 }
 
+/* Clock: the SC2720 RTC (mos_pmic.h), read once a second into the shell. */
+static int g_rtc_rc = 99;            /* last read: OK, NODATA (lost power), ERR */
+static mos_datetime g_rtc_now;
+static u32 g_rtc_next;
+
+static int arm_time_set(const mos_datetime *t)
+{
+    const int rc = mos_sc2720_rtc_write(t117_pmic_bus(), t);
+    mos_log("rtc: set %04d-%02d-%02d %02d:%02d:%02d -> %s\n", t->year, t->month, t->day, t->hour,
+            t->minute, t->second, rc == MOS_PMIC_OK ? "ok" : "failed");
+    g_rtc_next = 0;                  /* read it back at once */
+    return rc == MOS_PMIC_OK ? 0 : -1;
+}
+
+/* Vibrator: never left on for more than SC2720_VIBR_MAX_ON_MS. */
+static int g_vibe_on;
+static u32 g_vibe_since;
+static int g_vibe_rc = 99;
+
+static int arm_vibrate_set(int on)
+{
+    g_vibe_rc = mos_sc2720_vibrate(t117_pmic_bus(), on, 3);
+    g_vibe_on = on && g_vibe_rc == MOS_PMIC_OK;
+    g_vibe_since = t117_millis();
+    return g_vibe_rc == MOS_PMIC_OK ? 0 : -1;
+}
+
+static void clock_poll(void)
+{
+    const u32 now = t117_millis();
+    if (g_vibe_on && now - g_vibe_since > SC2720_VIBR_MAX_ON_MS) {
+        arm_vibrate_set(0);          /* a stuck caller cannot run the motor on */
+        mos_log("vibrator: stopped after %u ms\n", (unsigned)SC2720_VIBR_MAX_ON_MS);
+    }
+    if (g_rtc_rc != 99 && (s32)(now - g_rtc_next) < 0) {
+        return;
+    }
+    g_rtc_next = now + 1000u;
+    if (g_rtc_rc == 99 && mos_sc2720_rtc_init(t117_pmic_bus()) != MOS_PMIC_OK) {
+        g_rtc_rc = MOS_PMIC_ERR;
+        mos_log("rtc: no SC2720 answer\n");
+        return;
+    }
+    mos_datetime t;
+    const int rc = mos_sc2720_rtc_read(t117_pmic_bus(), &t);
+    if (rc != g_rtc_rc) {
+        if (rc == MOS_PMIC_OK) {
+            mos_log("rtc: %04d-%02d-%02d %02d:%02d:%02d\n", t.year, t.month, t.day, t.hour, t.minute,
+                    t.second);
+        } else {
+            mos_log("rtc: %s\n", rc == MOS_PMIC_NODATA ? "no time (lost power): set it in Clock"
+                                                       : "read failed");
+        }
+    }
+    g_rtc_rc = rc;
+    if (rc != MOS_PMIC_OK) {
+        return;
+    }
+    if (t.second != g_rtc_now.second || t.minute != g_rtc_now.minute) {
+        g_rtc_now = t;
+        mos_shell_set_time(&g_ui, t.year, t.month, t.day, t.hour, t.minute, t.second);
+        g_need_redraw = 1;
+    }
+}
+
 static const mos_platform g_platform = {
     .uart_write = arm_uart_write,
     .panel_present = arm_panel_present,
@@ -129,6 +194,9 @@ static const mos_platform g_platform = {
     /* Torch through the SC2720 current sink (mos_pmic.h: INFERRED for this
      * phone from the Nokia 2660, same chip and PMIC). */
     .torch_set = arm_torch_set,
+    /* Vibrator and clock through the SC2720 (mos_pmic.h). */
+    .vibrate_set = arm_vibrate_set,
+    .time_set = arm_time_set,
 };
 const mos_platform *mos_plat = &g_platform;
 
@@ -205,7 +273,7 @@ static const char *batt_state_text(void)
 }
 
 /* Status first, then the log ring (oldest to newest). */
-#define DIAG_STATUS_LINES 9
+#define DIAG_STATUS_LINES 11
 
 static int diag_line(int i, char *out, int cap)
 {
@@ -256,6 +324,24 @@ static int diag_line(int i, char *out, int cap)
             }
             return 1;
         case 7:
+            if (g_rtc_rc == MOS_PMIC_OK) {
+                mos_snprintf(out, (size_t)cap, "Đồng hồ RTC: %04d-%02d-%02d %02d:%02d:%02d",
+                             g_rtc_now.year, g_rtc_now.month, g_rtc_now.day, g_rtc_now.hour,
+                             g_rtc_now.minute, g_rtc_now.second);
+            } else {
+                mos_snprintf(out, (size_t)cap, "Đồng hồ RTC: %s",
+                             g_rtc_rc == MOS_PMIC_NODATA ? "mất giờ, hãy đặt giờ trong Đồng hồ"
+                             : g_rtc_rc == 99            ? "chưa đọc"
+                                                         : "đọc lỗi");
+            }
+            return 1;
+        case 8:
+            mos_snprintf(out, (size_t)cap, "Rung: %s",
+                         g_vibe_rc == 99 ? "chưa dùng"
+                         : g_vibe_rc != MOS_PMIC_OK ? "PMIC từ chối"
+                         : g_vibe_on ? "đang rung" : "tắt");
+            return 1;
+        case 9:
             mos_snprintf(out, (size_t)cap, "Log: %u byte (giữ %u byte cuối)", (unsigned)g_log_len,
                          (unsigned)sizeof(g_log_ring));
             return 1;
@@ -393,6 +479,7 @@ int kmain(void)
             g_need_redraw = draw_frame();
         }
         battery_poll();
+        clock_poll();
         if (mos_shell_tick(&g_ui, t117_millis())) {
             g_need_redraw = 1;          /* SOS blink: status bar and torch screen */
         }

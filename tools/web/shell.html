@@ -36,6 +36,9 @@ canvas{display:block;width:100%;aspect-ratio:3/4;image-rendering:pixelated;borde
 .k.soft{font-size:13px}
 .k.pwr{color:#ff8a8a;font-size:18px}
 .torch{width:44px;height:7px;margin:-12px auto 6px;border-radius:5px;background:#3a3f47;box-shadow:inset 0 1px 2px #0008;transition:background .08s,box-shadow .08s}
+.phone.buzz{animation:buzz .07s linear infinite}
+@keyframes buzz{0%{transform:translate(0,0)}25%{transform:translate(-2px,1px)}50%{transform:translate(2px,-1px)}75%{transform:translate(-1px,-1px)}100%{transform:translate(1px,1px)}}
+@media (prefers-reduced-motion:reduce){.phone.buzz{animation:none;outline:3px solid #ffd76a;outline-offset:3px}}
 .torch.on{background:#fff2c2;box-shadow:0 0 calc(6px + var(--tl,8) * 1.6px) calc(2px + var(--tl,8) * .6px) #ffd76acc}
 .nav{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 </style>
@@ -282,6 +285,7 @@ function showInfo(force) {
 }
 
 function showTorch() {
+  document.querySelector('.phone').classList.toggle('buzz', w.web_vibrate() > 0);
   const t = w.web_torch(), el = $('torch');
   el.classList.toggle('on', t > 0);
   if (t > 0) el.style.setProperty('--tl', t);

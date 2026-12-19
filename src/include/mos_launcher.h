@@ -72,6 +72,8 @@ void mos_ui_set_status_time(const char *text);
 void mos_ui_set_battery(int percent, int charging);
 /* 1 shows a small torch in the status bar (the LED is lit). */
 void mos_ui_set_torch(int lit);
+/* 1 shows a bell in the status bar (an alarm or a snooze is set). */
+void mos_ui_set_alarm(int on);
 
 void mos_ui_wallpaper(const mos_fb *fb);
 void mos_ui_status_bar(const mos_fb *fb);

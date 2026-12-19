@@ -111,7 +111,9 @@ static const mos_platform g_platform = {host_uart_write,
                                         host_halt,
                                         host_settings_read,
                                         host_settings_write,
-                                        MOS_NULL};  /* no torch */
+                                        MOS_NULL,   /* no torch */
+                                        MOS_NULL,   /* no vibrator */
+                                        MOS_NULL};  /* time from the host */
 const mos_platform *mos_plat = &g_platform;
 
 static int write_ppm(const char *path, const mos_fb *fb)

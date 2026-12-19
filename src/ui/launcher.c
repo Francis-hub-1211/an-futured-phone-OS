@@ -203,6 +203,12 @@ static int g_batt_percent = -1;
 static int g_batt_charging;
 
 static int g_torch_lit;
+static int g_alarm_set;
+
+void mos_ui_set_alarm(int on)
+{
+    g_alarm_set = on != 0;
+}
 
 void mos_ui_set_torch(int lit)
 {
@@ -303,8 +309,13 @@ void mos_ui_status_bar(const mos_fb *fb)
     /* Signal: four rounded bars, the last one dimmed. */
     const int base = 16;
     const int sx = fb->width - 58;
+    int ix = sx - 24;
     if (g_torch_lit) {
-        mos_icon_draw(fb, sx - 24, 2, MOS_ICON_TORCH, MOS_RGB565(255, 214, 92));
+        mos_icon_draw(fb, ix, 2, MOS_ICON_TORCH, MOS_RGB565(255, 214, 92));
+        ix -= 22;
+    }
+    if (g_alarm_set) {
+        mos_icon_draw(fb, ix, 2, MOS_ICON_ALARM, p->text_dim);
     }
     for (int i = 0; i < 4; i++) {
         const int bh = 4 + i * 2;

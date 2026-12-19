@@ -22,6 +22,7 @@
 #ifndef MOS_PMIC_H
 #define MOS_PMIC_H
 
+#include "mos_time.h"
 #include "mos_types.h"
 
 typedef struct {
@@ -100,6 +101,47 @@ typedef struct {
 #define SC2720_TORCH_EN (1u << 15)
 #define SC2720_TORCH_LEVEL 0x000fu
 
+/* Real-time clock at 0x200, in the always-on domain (keeps time while the
+ * phone is off). Facts from mainline rtc-sc27xx.c and FPLinux's SC2720 data
+ * (shared patch 0007, ums9117 patch 0033): counters sec/min/hour/day at
+ * +0x00..+0x0c, days counted from 1980-01-01 (SC2720 epoch in FPLinux),
+ * a read is kept only when the seconds read again afterwards match;
+ * +0x5c reading 0x96 means the RTC lost power and its time is invalid.
+ * Writes go to the update registers (+0x10..+0x1c) and finish when bits
+ * 11:8 of +0x34 are set (about 125 ms), which +0x38 then clears. Clocks:
+ * 0xc08 bit 1, 0xc10 bit 1. Whether MOCOR keeps local time or UTC there is
+ * INFERRED (local, as feature phones have no time zone). */
+#define SC2720_RTC_BASE 0x200u
+#define SC2720_RTC_SEC (SC2720_RTC_BASE + 0x00u)
+#define SC2720_RTC_MIN (SC2720_RTC_BASE + 0x04u)
+#define SC2720_RTC_HOUR (SC2720_RTC_BASE + 0x08u)
+#define SC2720_RTC_DAY (SC2720_RTC_BASE + 0x0cu)
+#define SC2720_RTC_SEC_UPD (SC2720_RTC_BASE + 0x10u)
+#define SC2720_RTC_MIN_UPD (SC2720_RTC_BASE + 0x14u)
+#define SC2720_RTC_HOUR_UPD (SC2720_RTC_BASE + 0x18u)
+#define SC2720_RTC_DAY_UPD (SC2720_RTC_BASE + 0x1cu)
+#define SC2720_RTC_INT_RAW (SC2720_RTC_BASE + 0x34u)
+#define SC2720_RTC_INT_CLR (SC2720_RTC_BASE + 0x38u)
+#define SC2720_RTC_PWR_CTRL (SC2720_RTC_BASE + 0x58u)
+#define SC2720_RTC_PWR_STS (SC2720_RTC_BASE + 0x5cu)
+#define SC2720_RTC_TIME_UPD_DONE 0x0f00u
+#define SC2720_RTC_POWER_RESET 0x96u
+#define SC2720_RTC_POWER_VALID 0x6900u      /* (~0x96 << 8), 16 bits */
+#define SC2720_MODULE_EN0_RTC (1u << 1)
+#define SC2720_RTC_CLK_EN0_RTC (1u << 1)
+
+/* Vibrator: LDO_VIBR at 0xe00. Bit 8 powers the LDO down, bit 9 also in
+ * sleep; bits 2:0 the voltage, 0 (2.8 V) .. 7 (3.5 V). From mainline
+ * sc27xx-vibra.c, FPLinux (SC2720: voltage bits 2:0, at most 5 s on) and the
+ * Nokia 2660 notes (motor fed from VBAT: no rumble without a battery).
+ * Whether the TA-1272 has a motor is UNKNOWN: its firmware has vibrator code
+ * (GPIO_SetVibrator) but no public source confirms the part. */
+#define SC2720_VIBR 0xe00u
+#define SC2720_VIBR_PD (1u << 8)
+#define SC2720_VIBR_SLP_PD (1u << 9)
+#define SC2720_VIBR_V 0x0007u
+#define SC2720_VIBR_MAX_ON_MS 5000u
+
 /* 1 when the chip answers with the SC2720 identity. */
 int mos_sc2720_probe(const mos_pmic_bus *bus);
 
@@ -127,6 +169,16 @@ int mos_sc2720_charger_on(const mos_pmic_bus *bus);
  * bits of the register are kept. raw gets the register after the write when
  * not NULL. */
 int mos_sc2720_torch_set(const mos_pmic_bus *bus, int on, int level, u32 *raw);
+
+/* RTC: clocks on; then read (MOS_PMIC_NODATA when the RTC lost power) or
+ * write a time (1980..2099; marks the time valid). */
+int mos_sc2720_rtc_init(const mos_pmic_bus *bus);
+int mos_sc2720_rtc_read(const mos_pmic_bus *bus, mos_datetime *out);
+int mos_sc2720_rtc_write(const mos_pmic_bus *bus, const mos_datetime *in);
+
+/* Vibrator on (voltage level 0..7) or off. The caller keeps each run under
+ * SC2720_VIBR_MAX_ON_MS. */
+int mos_sc2720_vibrate(const mos_pmic_bus *bus, int on, int level);
 
 /* Rough charge left for a resting Li-ion cell, 0..100 (ESTIMATE: a typical
  * open-circuit voltage curve, not this battery's). Reads high while

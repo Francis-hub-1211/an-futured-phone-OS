@@ -24,6 +24,7 @@
 #include "mos_launcher.h"
 #include "mos_sd.h"
 #include "mos_settings.h"
+#include "mos_time.h"
 
 enum {
     MOS_SCREEN_HOME = 0,
@@ -37,6 +38,7 @@ enum {
     MOS_SCREEN_CONVERTER,
     MOS_SCREEN_FILES,   /* File manager: only reachable with a memory card */
     MOS_SCREEN_TORCH,   /* Đèn pin */
+    MOS_SCREEN_RING,    /* the alarm is ringing */
     MOS_SCREEN_LOADING, /* a .vxp from the card is being loaded / failed */
     MOS_SCREEN_DIAG     /* Chẩn đoán: what the platform reports, then its log */
 };
@@ -169,6 +171,25 @@ typedef struct {
     int torch_lit;
     int torch_err;
     u32 torch_sos_start;
+    /* Clock app: 0 the face, 1 the alarm editor, 2 the time editor. The
+     * editors work on clock_edit; edit_field is the focused field and
+     * clock_typed how many digits were typed into it. */
+    int clock_mode;
+    int edit_field;
+    int clock_typed;
+    mos_datetime clock_edit;
+    /* Alarm (kept in RAM). alarm_last is the minute (mos_datetime_minutes)
+     * it last rang, so it rings once; snooze_at a minute to ring again or -1.
+     * While ringing, ring_from is the screen to go back to. */
+    int alarm_on;
+    int alarm_hour, alarm_minute;
+    s32 alarm_last;
+    s32 snooze_at;
+    int ringing;
+    int ring_from;
+    u32 ring_start;
+    int ring_vibe;
+    int ring_phase;
 } mos_shell;
 
 void mos_shell_init(mos_shell *sh);
@@ -267,6 +288,22 @@ typedef int (*mos_diag_fn)(int line, char *out, int cap);
 void mos_shell_set_diag(mos_diag_fn fn);
 #define MOS_SHELL_DIAG_LINE 96
 
+/* Clock app (Đồng hồ): the left soft key opens the alarm editor, OK the time
+ * editor when the platform can set the clock (mos_plat->time_set), else OK
+ * leaves as before. Editors: Left/Right pick a field, Up/Down change it,
+ * digits type it (two per field, then the next field), OK saves, Back
+ * cancels; in the alarm editor the left soft key turns the alarm off.
+ * When the alarm minute comes (checked in mos_shell_set_time) the ringing
+ * screen opens over whatever was showing: the vibrator pulses through
+ * mos_plat->vibrate_set (MOS_SHELL_VIBE_ON_MS on, _OFF_MS off), OK, the
+ * left soft key, Back or the power key stop it, the right soft key snoozes
+ * MOS_SHELL_SNOOZE_MIN minutes, and it stops by itself after
+ * MOS_SHELL_RING_MS. */
+#define MOS_SHELL_SNOOZE_MIN 5
+#define MOS_SHELL_RING_MS 60000u
+#define MOS_SHELL_VIBE_ON_MS 700u
+#define MOS_SHELL_VIBE_OFF_MS 500u
+
 /* Torch app (Đèn pin): OK switches the torch, Left/Right set the level
  * (1..15), the left soft key or 0 starts/stops SOS (... --- ... at
  * MOS_SHELL_SOS_UNIT_MS a dot). The torch stays as set when the app is
@@ -274,7 +311,7 @@ void mos_shell_set_diag(mos_diag_fn fn);
 #define MOS_SHELL_TORCH_LEVEL 8
 #define MOS_SHELL_SOS_UNIT_MS 200u
 
-/* Timed work outside drawing: the SOS blink. Call it often (every loop pass
+/* Timed work outside drawing: the SOS blink and the alarm's vibration. Call it often (every loop pass
  * or frame) with a millisecond clock. Returns 1 when the screen changed and
  * should be drawn again. */
 int mos_shell_tick(mos_shell *sh, u32 now_ms);

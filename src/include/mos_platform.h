@@ -10,6 +10,7 @@
 #ifndef MOS_PLATFORM_H
 #define MOS_PLATFORM_H
 
+#include "mos_time.h"
 #include "mos_types.h"
 
 enum {
@@ -62,6 +63,13 @@ typedef struct {
     /* Optional torch LED: on/off at level 0..15. Returns 0 when the hardware
      * took it, -1 otherwise. NULL = no torch driver (the app says so). */
     int (*torch_set)(int on, int level);
+    /* Optional vibration motor on/off. 0 when taken, -1 otherwise. The
+     * caller keeps each run short (the alarm pulses it). */
+    int (*vibrate_set)(int on);
+    /* Optional clock setting (local time, seconds included). 0 when the
+     * platform stored it. NULL = the time comes from elsewhere and cannot be
+     * set here (the Clock app then hides "Đặt giờ"). */
+    int (*time_set)(const mos_datetime *t);
 } mos_platform;
 
 extern const mos_platform *mos_plat;

@@ -441,6 +441,10 @@ static void draw_apps(const mos_shell *sh, const mos_fb *fb)
     }
 }
 
+static int can_set_time(void);
+static void toast(mos_shell *sh, const char *text);
+static void ring_stop(mos_shell *sh, int snooze);
+
 static void draw_clock(const mos_shell *sh, const mos_fb *fb)
 {
     const mos_palette *pal = pal_of(sh);
@@ -472,7 +476,6 @@ static void draw_clock(const mos_shell *sh, const mos_fb *fb)
             mos_text_center(fb, nx, ny - mos_font_s.height / 2, numbers[q], pal->text_dim,
                             MOS_FONT_S);
         }
-        mos_ui_softkeys(fb, MOS_NULL, MOS_NULL, "Quay lại");
         scene_save(fb, scene_key(MOS_SCREEN_CLOCK, sh));
     }
     /* Moving parts, over the cached dial. The status bar clock updates each
@@ -498,8 +501,291 @@ static void draw_clock(const mos_shell *sh, const mos_fb *fb)
     date_vi(sh, date, sizeof(date));
     mos_text_center(fb, cx, 240, clock, pal->text, MOS_FONT_M);
     mos_text_center(fb, cx, 260, date, pal->text_faint, MOS_FONT_S);
+    if (sh->alarm_on) {
+        char al[32];
+        mos_snprintf(al, sizeof(al), "Báo thức %02d:%02d", sh->alarm_hour, sh->alarm_minute);
+        const int w = mos_text_width(&mos_font_s, al) + MOS_ICON_SIZE + 4;
+        mos_icon_draw(fb, cx - w / 2, 274, MOS_ICON_ALARM, pal->accent);
+        mos_text_draw(fb, cx - w / 2 + MOS_ICON_SIZE + 4, 277, al, pal->accent, MOS_FONT_S);
+    }
 
-    mos_ui_softkeys(fb, MOS_NULL, MOS_NULL, "Quay lại");
+    mos_ui_softkeys(fb, "Báo thức", can_set_time() ? "Đặt giờ" : MOS_NULL, "Quay lại");
+}
+
+/* ------------------------------------------------- clock editors, ringing -- */
+
+static int can_set_time(void)
+{
+    return mos_plat != MOS_NULL && mos_plat->time_set != MOS_NULL;
+}
+
+/* One row of editable numbers: "07 : 30" or "19 / 12 / 2026". The focused
+ * field sits on a highlight. */
+static void draw_fields(const mos_shell *sh, const mos_fb *fb, int y, const int *values,
+                        const int *widths, int n, int first_field, const char *sep,
+                        const mos_font *font)
+{
+    const mos_palette *pal = pal_of(sh);
+    char parts[5][8];
+    int w_total = 0;
+    const int gap = mos_text_width(font, sep) + 12;
+    for (int i = 0; i < n; i++) {
+        mos_snprintf(parts[i], sizeof(parts[i]), widths[i] == 4 ? "%04d" : "%02d", values[i]);
+        w_total += mos_text_width(font, parts[i]) + (i ? gap : 0);
+    }
+    int x = (fb->width - w_total) / 2;
+    for (int i = 0; i < n; i++) {
+        if (i) {
+            mos_text_draw(fb, x + 6, y, sep, pal->text_dim, font);
+            x += gap;
+        }
+        const int w = mos_text_width(font, parts[i]);
+        const int on = first_field + i == sh->edit_field;
+        if (on) {
+            mos_fb_round(fb, x - 6, y - 4, w + 12, font->height + 8, 8, pal->sel, 256);
+            mos_fb_round_ring(fb, x - 6, y - 4, w + 12, font->height + 8, 8, 1, pal->sel_edge);
+        }
+        mos_text_draw(fb, x, y, parts[i], on ? pal->title : pal->text, font);
+        x += w;
+    }
+}
+
+static void draw_alarm_editor(const mos_shell *sh, const mos_fb *fb)
+{
+    const mos_palette *pal = pal_of(sh);
+    mos_ui_wallpaper(fb);
+    mos_ui_status_bar(fb);
+    mos_ui_header(fb, "Báo thức", sh->alarm_on ? "Đang bật" : "Đang tắt");
+    mos_icon_draw_l(fb, fb->width / 2 - MOS_ICON_SIZE_L / 2, 92, MOS_ICON_ALARM, pal->accent);
+    const int v[2] = {sh->clock_edit.hour, sh->clock_edit.minute};
+    const int w[2] = {2, 2};
+    draw_fields(sh, fb, 140, v, w, 2, 0, ":", &mos_font_xl);
+    mos_text_center(fb, fb->width / 2, 200, "◀ ▶ chọn · ▲ ▼ đổi · gõ số", pal->text_faint,
+                    MOS_FONT_S);
+    mos_text_center(fb, fb->width / 2, 218, "OK để lưu và bật báo thức", pal->text_faint,
+                    MOS_FONT_S);
+    mos_ui_softkeys(fb, sh->alarm_on ? "Tắt" : MOS_NULL, "Lưu", "Huỷ");
+}
+
+static void draw_time_editor(const mos_shell *sh, const mos_fb *fb)
+{
+    const mos_palette *pal = pal_of(sh);
+    mos_ui_wallpaper(fb);
+    mos_ui_status_bar(fb);
+    mos_ui_header(fb, "Đặt giờ", MOS_NULL);
+    mos_text_center(fb, fb->width / 2, 88, "Ngày", pal->text_faint, MOS_FONT_S);
+    const int dv[3] = {sh->clock_edit.day, sh->clock_edit.month, sh->clock_edit.year};
+    const int dw[3] = {2, 2, 4};
+    draw_fields(sh, fb, 108, dv, dw, 3, 0, "/", &mos_font_m);
+    mos_text_center(fb, fb->width / 2, 152, "Giờ", pal->text_faint, MOS_FONT_S);
+    const int tv[2] = {sh->clock_edit.hour, sh->clock_edit.minute};
+    const int tw[2] = {2, 2};
+    draw_fields(sh, fb, 172, tv, tw, 2, 3, ":", &mos_font_xl);
+    mos_text_center(fb, fb->width / 2, 232, "◀ ▶ chọn · ▲ ▼ đổi · gõ số", pal->text_faint,
+                    MOS_FONT_S);
+    mos_ui_softkeys(fb, MOS_NULL, "Lưu", "Huỷ");
+}
+
+static void draw_ring(const mos_shell *sh, const mos_fb *fb)
+{
+    const mos_palette *pal = pal_of(sh);
+    mos_ui_wallpaper(fb);
+    const int cx = fb->width / 2;
+    const u16 hot = MOS_RGB565(255, 176, 48);
+    if (sh->ring_phase) {
+        mos_fb_glow(fb, cx, 130, 110, hot, 110);
+    }
+    mos_ui_status_bar(fb);
+    mos_fb_disc(fb, cx, 130, 44, sh->ring_phase ? hot : pal->panel, 256);
+    mos_icon_draw_l(fb, cx - MOS_ICON_SIZE_L / 2, 130 - MOS_ICON_SIZE_L / 2, MOS_ICON_ALARM,
+                    sh->ring_phase ? MOS_RGB565(90, 50, 0) : pal->accent);
+    char t[16];
+    mos_snprintf(t, sizeof(t), "%02d:%02d", sh->time_valid ? sh->hour : sh->alarm_hour,
+                 sh->time_valid ? sh->minute : sh->alarm_minute);
+    mos_text_center(fb, cx, 190, t, pal->title, MOS_FONT_XL);
+    mos_text_center(fb, cx, 232, "Báo thức", pal->text, MOS_FONT_M);
+    mos_ui_softkeys(fb, "Dừng", "Dừng", "Báo lại");
+}
+
+/* Field limits for the editors: alarm fields 0 hour, 1 minute; time fields
+ * 0 day, 1 month, 2 year, 3 hour, 4 minute. */
+static int *edit_slot(mos_shell *sh, int *lo, int *hi)
+{
+    mos_datetime *e = &sh->clock_edit;
+    const int f = sh->clock_mode == 1 ? sh->edit_field + 3 : sh->edit_field;
+    switch (f) {
+    case 0:
+        *lo = 1;
+        *hi = mos_app_days_in_month(e->year, e->month);
+        return &e->day;
+    case 1:
+        *lo = 1;
+        *hi = 12;
+        return &e->month;
+    case 2:
+        *lo = 1980;
+        *hi = 2099;
+        return &e->year;
+    case 3:
+        *lo = 0;
+        *hi = 23;
+        return &e->hour;
+    default:
+        *lo = 0;
+        *hi = 59;
+        return &e->minute;
+    }
+}
+
+/* Keeps the day inside the month, but only once month and year are real:
+ * while "02" or "2028" is being typed, the half-typed 0 or 2 says nothing. */
+static void edit_fix_day(mos_shell *sh)
+{
+    const mos_datetime *e = &sh->clock_edit;
+    if (e->month < 1 || e->month > 12 || e->year < 1980 || e->year > 2099) {
+        return;
+    }
+    const int last = mos_app_days_in_month(sh->clock_edit.year, sh->clock_edit.month);
+    if (sh->clock_edit.day > last) {
+        sh->clock_edit.day = last;
+    }
+}
+
+/* Keys shared by both editors. Returns 1 when the key was an edit. */
+static int clock_edit_key(mos_shell *sh, int key)
+{
+    const int fields = sh->clock_mode == 1 ? 2 : 5;
+    int lo;
+    int hi;
+    int *v = edit_slot(sh, &lo, &hi);
+    if (key == MOS_KEY_LEFT || key == MOS_KEY_RIGHT) {
+        sh->edit_field = wrap(sh->edit_field + (key == MOS_KEY_RIGHT ? 1 : -1), fields);
+        sh->clock_typed = 0;
+        return 1;
+    }
+    if (key == MOS_KEY_UP || key == MOS_KEY_DOWN) {
+        int n = *v + (key == MOS_KEY_UP ? 1 : -1);
+        *v = n > hi ? lo : (n < lo ? hi : n);
+        sh->clock_typed = 0;
+        edit_fix_day(sh);
+        return 1;
+    }
+    if (key >= MOS_KEY_0 && key <= MOS_KEY_9) {
+        const int d = key - MOS_KEY_0;
+        const int digits = hi >= 1000 ? 4 : 2;
+        int n = sh->clock_typed == 0 ? d : *v * 10 + d;
+        if (digits == 4 && sh->clock_typed > 0 && sh->clock_typed < 4) {
+            n = (*v % 1000) * 10 + d;
+        }
+        *v = n;
+        sh->clock_typed++;
+        if (sh->clock_typed >= digits) {
+            *v = *v > hi ? hi : (*v < lo ? lo : *v);
+            sh->clock_typed = 0;
+            if (sh->edit_field + 1 < fields) {
+                sh->edit_field++;
+            }
+        }
+        edit_fix_day(sh);
+        return 1;
+    }
+    return 0;
+}
+
+/* Values typed but not finished (a single digit, a short year) are brought
+ * into range before saving. */
+static void edit_settle(mos_shell *sh)
+{
+    mos_datetime *e = &sh->clock_edit;
+    e->year = e->year < 1980 ? 1980 : (e->year > 2099 ? 2099 : e->year);
+    e->month = e->month < 1 ? 1 : (e->month > 12 ? 12 : e->month);
+    e->hour = e->hour > 23 ? 23 : (e->hour < 0 ? 0 : e->hour);
+    e->minute = e->minute > 59 ? 59 : (e->minute < 0 ? 0 : e->minute);
+    if (e->day < 1) {
+        e->day = 1;
+    }
+    edit_fix_day(sh);
+    sh->clock_typed = 0;
+}
+
+static void clock_key(mos_shell *sh, int key)
+{
+    if (sh->clock_mode == 0) {
+        if (key == MOS_KEY_SOFT_LEFT) {
+            sh->clock_mode = 1;
+            sh->edit_field = 0;
+            sh->clock_typed = 0;
+            sh->clock_edit.hour = sh->alarm_hour;
+            sh->clock_edit.minute = sh->alarm_minute;
+        } else if (key == MOS_KEY_OK && can_set_time()) {
+            sh->clock_mode = 2;
+            sh->edit_field = 3;
+            sh->clock_typed = 0;
+            if (sh->time_valid) {
+                const mos_datetime t = {sh->year, sh->month, sh->day, sh->hour, sh->minute, 0};
+                sh->clock_edit = t;
+            } else {
+                const mos_datetime t = {2027, 1, 1, 12, 0, 0};
+                sh->clock_edit = t;
+            }
+            if (!mos_datetime_valid(&sh->clock_edit)) {
+                const mos_datetime t = {2027, 1, 1, 12, 0, 0};
+                sh->clock_edit = t;
+            }
+        } else if (key == MOS_KEY_BACK || key == MOS_KEY_SOFT_RIGHT || key == MOS_KEY_OK) {
+            sh->screen = MOS_SCREEN_APPS;
+        }
+        return;
+    }
+    if (clock_edit_key(sh, key)) {
+        return;
+    }
+    if (key == MOS_KEY_BACK || key == MOS_KEY_SOFT_RIGHT) {
+        sh->clock_mode = 0;             /* cancel */
+        return;
+    }
+    if (sh->clock_mode == 1) {
+        if (key == MOS_KEY_OK) {
+            edit_settle(sh);
+            sh->alarm_hour = sh->clock_edit.hour;
+            sh->alarm_minute = sh->clock_edit.minute;
+            sh->alarm_on = 1;
+            sh->alarm_last = -1;
+            sh->snooze_at = -1;
+            sh->clock_mode = 0;
+            toast(sh, "Đã bật báo thức");
+        } else if (key == MOS_KEY_SOFT_LEFT && sh->alarm_on) {
+            sh->alarm_on = 0;
+            sh->snooze_at = -1;
+            sh->clock_mode = 0;
+            toast(sh, "Đã tắt báo thức");
+        }
+        return;
+    }
+    if (key == MOS_KEY_OK) {
+        edit_settle(sh);
+        mos_datetime t = sh->clock_edit;
+        t.second = 0;
+        if (mos_plat->time_set(&t) == 0) {
+            mos_shell_set_time(sh, t.year, t.month, t.day, t.hour, t.minute, 0);
+            sh->alarm_last = mos_datetime_minutes(&t);  /* no ring for the minute just set */
+            sh->clock_mode = 0;
+            toast(sh, "Đã đặt giờ");
+        } else {
+            toast(sh, "Không đặt được giờ");
+        }
+    }
+}
+
+static void ring_key(mos_shell *sh, int key)
+{
+    if (key == MOS_KEY_SOFT_RIGHT) {
+        ring_stop(sh, 1);
+        toast(sh, "Báo lại sau 5 phút");
+    } else if (key == MOS_KEY_OK || key == MOS_KEY_SOFT_LEFT || key == MOS_KEY_BACK ||
+               key == MOS_KEY_POWER || key == MOS_KEY_POWER_LONG) {
+        ring_stop(sh, 0);
+    }
 }
 
 static char op_glyph_buf[4];
@@ -1755,6 +2041,7 @@ int mos_shell_needs_frames(const mos_shell *sh)
 {
     return sh != MOS_NULL &&
            (sh->screen == MOS_SCREEN_LOADING || sh->screen == MOS_SCREEN_DIAG ||
+            sh->screen == MOS_SCREEN_RING ||
             mos_shell_toast_active(sh) ||
             (sh->screen == MOS_SCREEN_FILES && sh->files_mode == MOS_FILES_EDIT));
 }
@@ -1772,6 +2059,9 @@ void mos_shell_init(mos_shell *sh)
 
     sh->screen = MOS_SCREEN_HOME;
     sh->torch_level = MOS_SHELL_TORCH_LEVEL;
+    sh->alarm_hour = 7;
+    sh->alarm_last = -1;
+    sh->snooze_at = -1;
     /* The platform's saved values (or the defaults when it has no store). */
     mos_settings_load(&sh->cfg);
     mos_settings_app_init(&sh->setapp);
@@ -1794,6 +2084,73 @@ int mos_shell_add_name(mos_shell *sh, const char *name)
     return mos_ui_add_name(&sh->games, name);
 }
 
+/* ------------------------------------------------------------------ alarm -- */
+
+static void vibrate(int on)
+{
+    if (mos_plat != MOS_NULL && mos_plat->vibrate_set != MOS_NULL) {
+        mos_plat->vibrate_set(on);
+    }
+}
+
+static s32 now_minute(const mos_shell *sh)
+{
+    if (!sh->time_valid) {
+        return -1;
+    }
+    const mos_datetime t = {sh->year, sh->month, sh->day, sh->hour, sh->minute, sh->second};
+    return mos_datetime_minutes(&t);
+}
+
+static void ring_start(mos_shell *sh)
+{
+    sh->ringing = 1;
+    sh->ring_start = now_ms();
+    sh->ring_vibe = 0;
+    sh->ring_phase = 0;
+    if (sh->screen == MOS_SCREEN_LOADING && sh->launch_state == 2) {
+        sh->ring_from = sh->screen;     /* a game owns the screen: vibrate only */
+        return;
+    }
+    sh->ring_from = sh->screen;
+    sh->screen = MOS_SCREEN_RING;
+    sh->anim_phase = 0;
+}
+
+static void ring_stop(mos_shell *sh, int snooze)
+{
+    if (!sh->ringing) {
+        return;
+    }
+    sh->ringing = 0;
+    if (sh->ring_vibe) {
+        vibrate(0);
+        sh->ring_vibe = 0;
+    }
+    const s32 m = now_minute(sh);
+    sh->snooze_at = snooze && m >= 0 ? m + MOS_SHELL_SNOOZE_MIN : -1;
+    if (sh->screen == MOS_SCREEN_RING) {
+        sh->screen = sh->ring_from == MOS_SCREEN_RING ? MOS_SCREEN_HOME : sh->ring_from;
+    }
+}
+
+static void alarm_check(mos_shell *sh)
+{
+    const s32 m = now_minute(sh);
+    if (m < 0 || sh->ringing) {
+        return;
+    }
+    if (sh->alarm_on && sh->hour == sh->alarm_hour && sh->minute == sh->alarm_minute &&
+        m != sh->alarm_last) {
+        sh->alarm_last = m;
+        sh->snooze_at = -1;
+        ring_start(sh);
+    } else if (sh->snooze_at >= 0 && m >= sh->snooze_at) {
+        sh->snooze_at = -1;
+        ring_start(sh);
+    }
+}
+
 void mos_shell_set_time(mos_shell *sh, int year, int month, int day, int hour, int minute,
                         int second)
 {
@@ -1808,6 +2165,7 @@ void mos_shell_set_time(mos_shell *sh, int year, int month, int day, int hour, i
     if (sh->cal_today) {
         mos_cal_set(&sh->cal, year, month, day);
     }
+    alarm_check(sh);
 }
 
 int mos_shell_selected_index(const mos_shell *sh)
@@ -1854,12 +2212,34 @@ static int sos_lit_at(u32 elapsed_ms)
 
 int mos_shell_tick(mos_shell *sh, u32 now_ms)
 {
-    if (sh == MOS_NULL || !sh->torch_on || !sh->torch_sos) {
+    if (sh == MOS_NULL) {
         return 0;
+    }
+    int changed = 0;
+    if (sh->ringing) {
+        const u32 t = now_ms - sh->ring_start;
+        if (t >= MOS_SHELL_RING_MS) {
+            ring_stop(sh, 0);           /* nobody came: stop */
+            return 1;
+        }
+        const u32 period = MOS_SHELL_VIBE_ON_MS + MOS_SHELL_VIBE_OFF_MS;
+        const int on = t % period < MOS_SHELL_VIBE_ON_MS;
+        if (on != sh->ring_vibe) {
+            sh->ring_vibe = on;
+            vibrate(on);
+        }
+        const int phase = (int)(t / 500u) & 1;
+        if (phase != sh->ring_phase) {
+            sh->ring_phase = phase;
+            changed = 1;                /* the ringing screen pulses */
+        }
+    }
+    if (!sh->torch_on || !sh->torch_sos) {
+        return changed;
     }
     const int lit = sos_lit_at(now_ms - sh->torch_sos_start);
     if (lit == sh->torch_lit) {
-        return 0;
+        return changed;
     }
     torch_apply(sh, lit);
     return 1;       /* the status bar and the torch screen follow the blink */
@@ -2082,6 +2462,7 @@ void mos_shell_draw(const mos_shell *sh, const mos_fb *fb)
     }
 
     mos_ui_set_torch(sh->torch_lit || (sh->torch_on && !sh->torch_sos));
+    mos_ui_set_alarm(sh->alarm_on || sh->snooze_at >= 0);
     switch (sh->screen) {
     case MOS_SCREEN_APPS:
         draw_apps(sh, fb);
@@ -2090,7 +2471,16 @@ void mos_shell_draw(const mos_shell *sh, const mos_fb *fb)
         mos_ui_draw(&sh->games, fb);
         break;
     case MOS_SCREEN_CLOCK:
-        draw_clock(sh, fb);
+        if (sh->clock_mode == 1) {
+            draw_alarm_editor(sh, fb);
+        } else if (sh->clock_mode == 2) {
+            draw_time_editor(sh, fb);
+        } else {
+            draw_clock(sh, fb);
+        }
+        break;
+    case MOS_SCREEN_RING:
+        draw_ring(sh, fb);
         break;
     case MOS_SCREEN_SETTINGS:
         mos_settings_app_draw(&sh->setapp, &sh->cfg, fb);
@@ -2674,6 +3064,10 @@ static void diag_key(mos_shell *sh, int key)
 
 static int shell_handle_key(mos_shell *sh, int key)
 {
+    if (sh->screen == MOS_SCREEN_RING) {
+        ring_key(sh, key);              /* the ringing screen takes every key */
+        return MOS_UI_NONE;
+    }
     if (key == MOS_KEY_POWER) {
         shell_go_home(sh);
         return MOS_UI_NONE;
@@ -2826,9 +3220,7 @@ static int shell_handle_key(mos_shell *sh, int key)
         return MOS_UI_NONE;
 
     case MOS_SCREEN_CLOCK:
-        if (key == MOS_KEY_BACK || key == MOS_KEY_SOFT_RIGHT || key == MOS_KEY_OK) {
-            sh->screen = MOS_SCREEN_APPS;
-        }
+        clock_key(sh, key);
         return MOS_UI_NONE;
 
     case MOS_SCREEN_CALC:

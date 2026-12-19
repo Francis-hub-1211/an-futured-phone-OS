@@ -379,7 +379,9 @@ static const mos_platform g_platform = {win32_uart_write,
                                         win32_halt,
                                         win32_settings_read,
                                         win32_settings_write,
-                                        MOS_NULL};  /* no torch */
+                                        MOS_NULL,   /* no torch */
+                                        MOS_NULL,   /* no vibrator */
+                                        MOS_NULL};  /* time from Windows */
 const mos_platform *mos_plat = &g_platform;
 
 static int create_window(void)

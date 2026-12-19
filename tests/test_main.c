@@ -23,6 +23,7 @@
 #include "mos_kpd.h"
 #include "mos_lcd.h"
 #include "mos_pmic.h"
+#include "mos_time.h"
 #include "mos_pwrkey.h"
 #include "mos_ta1272.h"
 #include "mos_platform.h"
@@ -142,6 +143,27 @@ static int fake_torch(int on, int level)
     return g_torch_fail ? -1 : 0;
 }
 
+/* Vibrator and clock setting: the last request. */
+static int g_vibe_on = -1;
+static int g_vibe_calls;
+static mos_datetime g_time_set_to;
+static int g_time_set_calls;
+static int g_time_set_fail;
+
+static int fake_vibrate(int on)
+{
+    g_vibe_on = on;
+    g_vibe_calls++;
+    return 0;
+}
+
+static int fake_time_set(const mos_datetime *t)
+{
+    g_time_set_to = *t;
+    g_time_set_calls++;
+    return g_time_set_fail ? -1 : 0;
+}
+
 static const mos_platform fake_platform = {fake_uart,
                                            fake_present,
                                            fake_key,
@@ -149,7 +171,9 @@ static const mos_platform fake_platform = {fake_uart,
                                            fake_halt,
                                            fake_settings_read,
                                            fake_settings_write,
-                                           fake_torch};
+                                           fake_torch,
+                                           fake_vibrate,
+                                           fake_time_set};
 const mos_platform *mos_plat = &fake_platform;
 
 /* ------------------------------------------------------------------ */
@@ -1870,6 +1894,7 @@ typedef struct {
     int forbidden_written;      /* data-write, global control, timing */
     int efuse_writes;           /* any write inside the eFuse controller */
     int pgm_busy_after_rd;      /* the fake goes into "programming" on a read */
+    int rtc_stuck;              /* RTC updates never report done */
 } fake_pmic;
 
 static int fake_pmic_read(void *ctx, u32 reg, u32 *value)
@@ -1895,6 +1920,18 @@ static int fake_pmic_write(void *ctx, u32 reg, u32 value)
     if (reg == SC2720_EFUSE_DATA_WR || reg == SC2720_EFUSE_GLB_CTRL ||
         (reg >= SC2720_EFUSE_BASE + 0x20u && reg < SC2720_EFUSE_BASE + 0x30u)) {
         f->forbidden_written++;
+    }
+    if (reg >= SC2720_RTC_SEC_UPD && reg <= SC2720_RTC_DAY_UPD) {
+        /* the counter takes the value; all four done -> bits 11:8 raised */
+        f->reg[reg - 0x10u] = value & 0xffffu;
+        if (!f->rtc_stuck) {
+            f->reg[SC2720_RTC_INT_RAW] |= 1u << (8 + (reg - SC2720_RTC_SEC_UPD) / 4);
+        }
+        return 0;
+    }
+    if (reg == SC2720_RTC_INT_CLR) {
+        f->reg[SC2720_RTC_INT_RAW] &= ~value;
+        return 0;
     }
     if (reg == SC2720_EFUSE_MODE_CTRL) {
         if (value & SC2720_EFUSE_PG_START) {
@@ -2347,6 +2384,272 @@ static void test_torch(void)
     g_torch_fail = 0;
     mos_shell_handle(&sh, MOS_KEY_OK);
     CHECK_EQ(sh.torch_err, 0);
+    g_fake_millis = saved_millis;
+}
+
+/* -------------------------------------------- calendar, RTC and vibrator -- */
+
+static void test_time_rtc_vibe(void)
+{
+    /* Calendar arithmetic. */
+    CHECK_EQ(mos_days_since_1980(1980, 1, 1), 0);
+    CHECK_EQ(mos_days_since_1980(1980, 12, 31), 365);           /* 1980 is leap */
+    CHECK_EQ(mos_days_since_1980(1981, 1, 1), 366);
+    CHECK_EQ(mos_days_since_1980(2000, 3, 1), 7365);
+    CHECK_EQ(mos_days_since_1980(2026, 12, 19), 17154);
+    CHECK_EQ(mos_days_since_1980(2026, 2, 29), -1);             /* not a date */
+    CHECK_EQ(mos_days_since_1980(1979, 12, 31), -1);
+    CHECK_EQ(mos_days_since_1980(2100, 1, 1), -1);
+    int ok = 1;
+    for (s32 d = 0; d < 43800; d += 37) {                        /* 1980..2099 */
+        int y;
+        int m;
+        int dd;
+        mos_date_from_days_1980(d, &y, &m, &dd);
+        if (mos_days_since_1980(y, m, dd) != d) {
+            ok = 0;
+        }
+    }
+    CHECK(ok);
+    mos_datetime t = {2026, 12, 31, 23, 59, 30};
+    CHECK(mos_datetime_add_seconds(&t, 45));
+    CHECK(t.year == 2027 && t.month == 1 && t.day == 1 && t.hour == 0 && t.minute == 0 &&
+          t.second == 15);
+    CHECK(mos_datetime_add_seconds(&t, -16));
+    CHECK(t.year == 2026 && t.month == 12 && t.day == 31 && t.hour == 23 && t.minute == 59 &&
+          t.second == 59);
+    CHECK(mos_datetime_add_seconds(&t, 2 * 86400));
+    CHECK(t.year == 2027 && t.month == 1 && t.day == 2);
+    CHECK_EQ(mos_datetime_minutes(&t) % 1440, 23 * 60 + 59);
+    mos_datetime bad = {2026, 13, 1, 0, 0, 0};
+    CHECK_EQ(mos_datetime_valid(&bad), 0);
+    CHECK_EQ(mos_datetime_minutes(&bad), -1);
+
+    /* RTC on a fake SC2720. */
+    static fake_pmic f;
+    const mos_pmic_bus bus = {fake_pmic_read, fake_pmic_write, fake_pmic_millis, &f};
+    fake_pmic_reset(&f);
+    CHECK_EQ(mos_sc2720_rtc_init(&bus), MOS_PMIC_OK);
+    CHECK(f.reg[SC2720_MODULE_EN0] & SC2720_MODULE_EN0_RTC);
+    CHECK(f.reg[SC2720_RTC_CLK_EN0] & SC2720_RTC_CLK_EN0_RTC);
+    f.reg[SC2720_RTC_DAY] = 17154;
+    f.reg[SC2720_RTC_HOUR] = 15;
+    f.reg[SC2720_RTC_MIN] = 24;
+    f.reg[SC2720_RTC_SEC] = 7;
+    mos_datetime now;
+    CHECK_EQ(mos_sc2720_rtc_read(&bus, &now), MOS_PMIC_OK);
+    CHECK(now.year == 2026 && now.month == 12 && now.day == 19 && now.hour == 15 &&
+          now.minute == 24 && now.second == 7);
+    /* A power loss reads as no time. */
+    f.reg[SC2720_RTC_PWR_STS] = SC2720_RTC_POWER_RESET;
+    CHECK_EQ(mos_sc2720_rtc_read(&bus, &now), MOS_PMIC_NODATA);
+    /* Setting the time then marks it valid. */
+    const mos_datetime set = {2027, 3, 4, 5, 6, 7};
+    CHECK_EQ(mos_sc2720_rtc_write(&bus, &set), MOS_PMIC_OK);
+    CHECK_EQ(f.reg[SC2720_RTC_PWR_CTRL], SC2720_RTC_POWER_VALID);
+    CHECK_EQ(f.reg[SC2720_RTC_INT_RAW] & SC2720_RTC_TIME_UPD_DONE, 0u);   /* cleared */
+    f.reg[SC2720_RTC_PWR_STS] = 0x69;                                    /* valid now */
+    CHECK_EQ(mos_sc2720_rtc_read(&bus, &now), MOS_PMIC_OK);
+    CHECK(now.year == 2027 && now.month == 3 && now.day == 4 && now.hour == 5 &&
+          now.minute == 6 && now.second == 7);
+    /* A later set does not touch the power status again. */
+    f.reg[SC2720_RTC_PWR_CTRL] = 0;
+    CHECK_EQ(mos_sc2720_rtc_write(&bus, &set), MOS_PMIC_OK);
+    CHECK_EQ(f.reg[SC2720_RTC_PWR_CTRL], 0u);
+    /* Out-of-range counters and bad dates are refused. */
+    f.reg[SC2720_RTC_HOUR] = 24;
+    CHECK_EQ(mos_sc2720_rtc_read(&bus, &now), MOS_PMIC_NODATA);
+    CHECK_EQ(mos_sc2720_rtc_write(&bus, &bad), MOS_PMIC_ERR);
+    /* An update that never completes times out instead of hanging. */
+    fake_pmic_reset(&f);
+    f.reg[SC2720_RTC_PWR_STS] = 0x69;
+    f.rtc_stuck = 1;
+    CHECK_EQ(mos_sc2720_rtc_write(&bus, &set), MOS_PMIC_ERR);
+    CHECK(f.clock > 400u);                              /* it waited, then gave up */
+
+    /* Vibrator. */
+    fake_pmic_reset(&f);
+    f.reg[SC2720_VIBR] = 0x3305;                        /* off, unrelated bits, level 5 */
+    CHECK_EQ(mos_sc2720_vibrate(&bus, 1, 3), MOS_PMIC_OK);
+    CHECK_EQ(f.reg[SC2720_VIBR], 0x3003u);              /* on: PD bits clear, level 3 */
+    CHECK_EQ(mos_sc2720_vibrate(&bus, 0, 3), MOS_PMIC_OK);
+    CHECK_EQ(f.reg[SC2720_VIBR], 0x3303u);
+    CHECK_EQ(mos_sc2720_vibrate(&bus, 1, 99), MOS_PMIC_OK);
+    CHECK_EQ(f.reg[SC2720_VIBR] & 7u, 7u);
+    f.reg[SC2720_CHIP_ID_HIGH] = 0x2731u;
+    CHECK_EQ(mos_sc2720_vibrate(&bus, 1, 3), MOS_PMIC_ERR);
+    CHECK_EQ(mos_sc2720_rtc_init(&bus), MOS_PMIC_ERR);
+}
+
+/* ------------------------------------------------- alarm and clock setting -- */
+
+static void test_alarm_and_clock(void)
+{
+    mos_fb fb;
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+    static mos_shell sh;
+    mos_shell_init(&sh);
+    const u32 saved_millis = g_fake_millis;
+    g_fake_millis = 50000;
+    mos_shell_set_time(&sh, 2026, 12, 19, 6, 0, 0);
+    mos_shell_handle(&sh, MOS_KEY_OK);                  /* menu */
+    sh.anim_phase = 0;
+    sh.app = 5;
+    mos_shell_handle(&sh, MOS_KEY_OK);                  /* Clock */
+    sh.anim_phase = 0;
+    CHECK_EQ(sh.screen, MOS_SCREEN_CLOCK);
+    mos_shell_draw(&sh, &fb);
+
+    /* Alarm editor: type 0730, OK saves and turns it on. */
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);
+    CHECK_EQ(sh.clock_mode, 1);
+    mos_shell_draw(&sh, &fb);
+    mos_shell_handle(&sh, MOS_KEY_0);
+    mos_shell_handle(&sh, MOS_KEY_7);
+    CHECK_EQ(sh.clock_edit.hour, 7);
+    CHECK_EQ(sh.edit_field, 1);                          /* moved on to minutes */
+    mos_shell_handle(&sh, MOS_KEY_3);
+    mos_shell_handle(&sh, MOS_KEY_0);
+    CHECK_EQ(sh.clock_edit.minute, 30);
+    mos_shell_handle(&sh, MOS_KEY_UP);
+    CHECK_EQ(sh.clock_edit.minute, 31);
+    mos_shell_handle(&sh, MOS_KEY_DOWN);
+    mos_shell_handle(&sh, MOS_KEY_LEFT);
+    mos_shell_handle(&sh, MOS_KEY_DOWN);
+    CHECK_EQ(sh.clock_edit.hour, 6);
+    mos_shell_handle(&sh, MOS_KEY_UP);
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.clock_mode, 0);
+    CHECK_EQ(sh.alarm_on, 1);
+    CHECK_EQ(sh.alarm_hour, 7);
+    CHECK_EQ(sh.alarm_minute, 30);
+    /* Back in the editor cancels. */
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);
+    mos_shell_handle(&sh, MOS_KEY_9);
+    mos_shell_handle(&sh, MOS_KEY_BACK);
+    CHECK_EQ(sh.clock_mode, 0);
+    CHECK_EQ(sh.alarm_hour, 7);
+    /* Hours wrap. */
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);
+    for (int i = 0; i < 17; i++) {
+        mos_shell_handle(&sh, MOS_KEY_UP);
+    }
+    CHECK_EQ(sh.clock_edit.hour, 0);
+    mos_shell_handle(&sh, MOS_KEY_BACK);
+    mos_shell_draw(&sh, &fb);                            /* face with the alarm line */
+
+    /* The bell shows in the status bar. */
+    static u16 with_bell[FB_W * FB_H];
+    mos_shell_handle(&sh, MOS_KEY_BACK);                 /* menu */
+    sh.anim_phase = 0;
+    mos_shell_draw(&sh, &fb);
+    memcpy(with_bell, g_fb_pixels, sizeof(with_bell));
+
+    /* Not yet; then the minute comes: the ringing screen opens. */
+    mos_shell_set_time(&sh, 2026, 12, 19, 7, 29, 59);
+    CHECK_EQ(sh.ringing, 0);
+    mos_shell_set_time(&sh, 2026, 12, 19, 7, 30, 0);
+    CHECK_EQ(sh.ringing, 1);
+    CHECK_EQ(sh.screen, MOS_SCREEN_RING);
+    CHECK_EQ(sh.ring_from, MOS_SCREEN_APPS);
+    CHECK_EQ(mos_shell_needs_frames(&sh), 1);
+    mos_shell_draw(&sh, &fb);
+    /* Vibration: on, off, on. */
+    g_vibe_calls = 0;
+    mos_shell_tick(&sh, sh.ring_start + 10);
+    CHECK_EQ(g_vibe_on, 1);
+    mos_shell_tick(&sh, sh.ring_start + MOS_SHELL_VIBE_ON_MS + 10);
+    CHECK_EQ(g_vibe_on, 0);
+    mos_shell_tick(&sh, sh.ring_start + MOS_SHELL_VIBE_ON_MS + MOS_SHELL_VIBE_OFF_MS + 10);
+    CHECK_EQ(g_vibe_on, 1);
+    CHECK_EQ(g_vibe_calls, 3);
+    /* Other keys do nothing; the right soft key snoozes. */
+    mos_shell_handle(&sh, MOS_KEY_5);
+    mos_shell_handle(&sh, MOS_KEY_DOWN);
+    CHECK_EQ(sh.ringing, 1);
+    mos_shell_handle(&sh, MOS_KEY_SOFT_RIGHT);
+    CHECK_EQ(sh.ringing, 0);
+    CHECK_EQ(g_vibe_on, 0);
+    CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
+    CHECK(sh.snooze_at > 0);
+    mos_shell_set_time(&sh, 2026, 12, 19, 7, 30, 30);   /* same minute: rang already */
+    CHECK_EQ(sh.ringing, 0);
+    mos_shell_set_time(&sh, 2026, 12, 19, 7, 34, 59);
+    CHECK_EQ(sh.ringing, 0);
+    mos_shell_set_time(&sh, 2026, 12, 19, 7, 35, 0);    /* snooze over */
+    CHECK_EQ(sh.ringing, 1);
+    /* The power key stops it and stays where it was. */
+    sh.anim_phase = 0;
+    mos_shell_handle(&sh, MOS_KEY_POWER);
+    CHECK_EQ(sh.ringing, 0);
+    CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
+    CHECK_EQ(sh.snooze_at, -1);
+    mos_shell_set_time(&sh, 2026, 12, 19, 7, 40, 0);
+    CHECK_EQ(sh.ringing, 0);
+    /* The next day it rings again, and stops by itself after a while. */
+    mos_shell_set_time(&sh, 2026, 12, 20, 7, 30, 0);
+    CHECK_EQ(sh.ringing, 1);
+    CHECK_EQ(mos_shell_tick(&sh, sh.ring_start + MOS_SHELL_RING_MS), 1);
+    CHECK_EQ(sh.ringing, 0);
+    CHECK_EQ(g_vibe_on, 0);
+    CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
+    /* Turned off: no ring, no bell. */
+    sh.app = 5;
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    sh.anim_phase = 0;
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);            /* "Tắt" */
+    CHECK_EQ(sh.alarm_on, 0);
+    mos_shell_set_time(&sh, 2026, 12, 21, 7, 30, 0);
+    CHECK_EQ(sh.ringing, 0);
+    mos_shell_handle(&sh, MOS_KEY_BACK);
+    sh.anim_phase = 0;
+    mos_shell_draw(&sh, &fb);
+    CHECK(memcmp(with_bell, g_fb_pixels, sizeof(with_bell)) != 0);
+
+    /* Setting the clock goes through the platform. */
+    sh.app = 5;
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    sh.anim_phase = 0;
+    g_time_set_calls = 0;
+    mos_shell_handle(&sh, MOS_KEY_OK);                  /* Đặt giờ */
+    CHECK_EQ(sh.clock_mode, 2);
+    CHECK_EQ(sh.edit_field, 3);                          /* starts on the hour */
+    mos_shell_draw(&sh, &fb);
+    mos_shell_handle(&sh, MOS_KEY_RIGHT);
+    mos_shell_handle(&sh, MOS_KEY_RIGHT);                /* wraps to the day */
+    CHECK_EQ(sh.edit_field, 0);
+    mos_shell_handle(&sh, MOS_KEY_3);
+    mos_shell_handle(&sh, MOS_KEY_1);                    /* day 31 */
+    mos_shell_handle(&sh, MOS_KEY_0);
+    mos_shell_handle(&sh, MOS_KEY_2);                    /* February: day clamps */
+    CHECK_EQ(sh.clock_edit.month, 2);
+    CHECK_EQ(sh.clock_edit.day, 28);
+    mos_shell_handle(&sh, MOS_KEY_2);
+    mos_shell_handle(&sh, MOS_KEY_0);
+    mos_shell_handle(&sh, MOS_KEY_2);
+    mos_shell_handle(&sh, MOS_KEY_8);                    /* 2028, leap */
+    CHECK_EQ(sh.clock_edit.year, 2028);
+    mos_shell_handle(&sh, MOS_KEY_0);
+    mos_shell_handle(&sh, MOS_KEY_9);
+    mos_shell_handle(&sh, MOS_KEY_4);
+    mos_shell_handle(&sh, MOS_KEY_5);
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(g_time_set_calls, 1);
+    CHECK(g_time_set_to.year == 2028 && g_time_set_to.month == 2 && g_time_set_to.day == 28 &&
+          g_time_set_to.hour == 9 && g_time_set_to.minute == 45 && g_time_set_to.second == 0);
+    CHECK_EQ(sh.clock_mode, 0);
+    CHECK(sh.year == 2028 && sh.hour == 9 && sh.minute == 45);
+    /* A refusal keeps the editor open. */
+    g_time_set_fail = 1;
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.clock_mode, 2);
+    g_time_set_fail = 0;
+    mos_shell_handle(&sh, MOS_KEY_BACK);
+    CHECK_EQ(sh.clock_mode, 0);
+    mos_shell_handle(&sh, MOS_KEY_BACK);
+    CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
     g_fake_millis = saved_millis;
 }
 
@@ -4100,6 +4403,8 @@ int main(void)
     test_pmic_battery();
     test_power_key_and_diag();
     test_torch();
+    test_time_rtc_vibe();
+    test_alarm_and_clock();
     test_file_manager();
     test_file_options();
     test_fb_ops_cache();

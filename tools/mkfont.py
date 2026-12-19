@@ -413,6 +413,16 @@ def ic_torch(p):
     p.line([(18.4, 2.6), (17.2, 4.0)])
 
 
+def ic_bell(p):
+    # an alarm bell: dome, rim, clapper and the hanger on top
+    dome = [(12.0, 4.4), (15.6, 5.8), (17.2, 9.6), (17.6, 15.2), (20.0, 18.0), (4.0, 18.0),
+            (6.4, 15.2), (6.8, 9.6), (8.4, 5.8)]
+    p.poly(dome, "tone")
+    p.line(dome + [dome[0]])
+    p.line([(12.0, 2.4), (12.0, 4.4)])
+    p.disc(12.0, 20.6, 1.7)
+
+
 ICONS = [
     ("MOS_ICON_GAMES", ic_games),
     ("MOS_ICON_CALC", ic_calc),
@@ -435,6 +445,7 @@ ICONS = [
     ("MOS_ICON_TRASH", ic_trash),
     ("MOS_ICON_FORMAT", ic_format),
     ("MOS_ICON_TORCH", ic_torch),
+    ("MOS_ICON_ALARM", ic_bell),
 ]
 
 
