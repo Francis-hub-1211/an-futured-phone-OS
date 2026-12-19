@@ -101,10 +101,24 @@ static int adi_write(u32 addr, u32 val)
  * window). The read has a time limit, unlike adi_read. */
 #define T117_PMIC_WINDOW (ADI_BASE + 0x8000u)
 
+/* Wait until the ADI write FIFO is empty (REG_ADI_ARM_FIFO_STS bit 10), so a
+ * read issued next cannot overtake a write still queued: mainline drains it
+ * before writes, FPLinux's UMS9117 driver after every transaction. */
+static int adi_drain(void)
+{
+    const u32 t0 = t117_millis();
+    while (!(MEM4(ADI_BASE + 0x30u) & 0x400u)) {        /* BIT_FIFO_EMPTY */
+        if (t117_millis() - t0 > 3u) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
 static int pmic_read(void *ctx, u32 reg, u32 *value)
 {
     (void)ctx;
-    if (reg >= 0x1000u) {
+    if (reg >= 0x1000u || adi_drain() != 0) {
         return -1;
     }
     const u32 t0 = t117_millis();
@@ -112,6 +126,16 @@ static int pmic_read(void *ctx, u32 reg, u32 *value)
     for (;;) {
         const u32 a = MEM4(ADI_BASE + 0x2cu);            /* REG_ADI_RD_DATA */
         if (!(a & 0x80000000u)) {                        /* BIT_RD_CMD_BUSY */
+            /* Bits 30:16 echo the address read. FPLinux uses mainline's r3
+             * rule for UMS9117 (echo = command bits 16:2); r2 parts echo bits
+             * 14:0. Accept either, compared inside this 4 KiB window, and
+             * refuse an answer that belongs to another register. */
+            const u32 echo = (a >> 16) & 0x7fffu;
+            const int r3 = (echo & 0x3ffu) == ((reg >> 2) & 0x3ffu);
+            const int r2 = (echo & 0xfffu) == (reg & 0xffcu);
+            if (!r3 && !r2) {
+                return -1;
+            }
             *value = a & 0xffffu;
             return 0;
         }
@@ -124,7 +148,7 @@ static int pmic_read(void *ctx, u32 reg, u32 *value)
 static int pmic_write(void *ctx, u32 reg, u32 value)
 {
     (void)ctx;
-    if (reg >= 0x1000u) {
+    if (reg >= 0x1000u || adi_drain() != 0) {
         return -1;
     }
     return adi_write(T117_PMIC_WINDOW + reg, value & 0xffffu);
@@ -529,6 +553,7 @@ _Static_assert(__builtin_offsetof(spi_regs, ctl12) == 0x64, "SPI ctl12 at 0x64")
 #define T117_REFRESH_MS 100u        /* a full frame is ~26 ms at 48 MHz */
 
 static int g_lcdc_on;               /* lcdc_init done */
+static int g_window_dirty;          /* the byte path set a partial CASET/RASET */
 static int g_spi_refresh_mode;      /* SPI1 set up for 17-bit RGB565 frames */
 
 static int spi_wait_idle(void)
@@ -588,6 +613,22 @@ static int lcdc_start(void)
     }
     SPI->ctl7 &= ~(1u << 14);                       /* RGB565_EN */
     spi_set_chnl_len(8);
+    if (g_window_dirty) {
+        /* The DMA frame fills the whole panel: put the window back first. */
+        static const u8 k_full[2][4] = {{0, 0, (T117_LCDC_W - 1u) >> 8, (T117_LCDC_W - 1u) & 0xffu},
+                                        {0, 0, (T117_LCDC_H - 1u) >> 8, (T117_LCDC_H - 1u) & 0xffu}};
+        for (int c = 0; c < 2; c++) {
+            if (spi_send(0, c == 0 ? 0x2au : 0x2bu) != 0) {   /* CASET / RASET */
+                return -1;
+            }
+            for (int i = 0; i < 4; i++) {
+                if (spi_send(1, k_full[c][i]) != 0) {
+                    return -1;
+                }
+            }
+        }
+        g_window_dirty = 0;
+    }
     if (spi_send(0, 0x2cu) != 0) {                  /* Memory Write */
         return -1;
     }
@@ -659,7 +700,11 @@ int t117_lcdc_init(void)
 
 /* ta1272_lcd_refresh_fn: starts a DMA of the whole frame and returns; the
  * next call (or any byte-path command) waits for it to finish first. The
- * frame must be 4-byte aligned. */
+ * frame must be 4-byte aligned. The CPU keeps drawing while the DMA reads,
+ * so a frame drawn meanwhile can tear; two frame buffers would cure that.
+ * This relies on the D-cache being off (start_arm.S): once it is turned on,
+ * the frame must be cleaned to RAM before the start, as fpdoom's
+ * clean_dcache_range does. */
 int t117_lcd_refresh(const mos_fb *fb)
 {
     if (!g_lcdc_on || fb == MOS_NULL || fb->width != T117_LCDC_W || fb->height != T117_LCDC_H ||
@@ -686,6 +731,9 @@ static int bus_cmd(void *ctx, u8 command)
     (void)ctx;
     if (spi_leave_refresh() != 0) {
         return -1;
+    }
+    if (command == 0x2au || command == 0x2bu) {
+        g_window_dirty = 1;         /* maybe a partial window: LCDC resets it */
     }
     spi_write_setup();
     return spi_send(0, command);

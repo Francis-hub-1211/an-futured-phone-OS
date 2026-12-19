@@ -126,11 +126,12 @@ static u32 g_batt_next;
 static int g_batt_shown = -2;
 static int g_batt_logged;
 static int g_batt_mv;
+static int g_batt_off;            /* eFuse found busy: never again */
 
 static void battery_poll(void)
 {
     const u32 now = t117_millis();
-    if (g_batt_init_rc != 99 && (s32)(now - g_batt_next) < 0) {
+    if (g_batt_off || (g_batt_init_rc != 99 && (s32)(now - g_batt_next) < 0)) {
         return;
     }
     g_batt_next = now + BATT_PERIOD_MS;
@@ -144,7 +145,7 @@ static void battery_poll(void)
         }
         g_batt_init_rc = rc;
         if (rc == MOS_PMIC_UNSAFE) {
-            g_batt_next = now + 0x7fffffffu;    /* do not touch the eFuse again */
+            g_batt_off = 1;                     /* do not touch the eFuse again */
         }
         if (rc != MOS_PMIC_OK) {
             return;

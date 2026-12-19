@@ -1831,31 +1831,31 @@ static int diag_rows_visible(const mos_fb *fb)
 }
 
 /* Bytes of utf8 that fit in max_w, broken at a space when one is near, never
- * inside a UTF-8 sequence. At least one character. */
+ * inside a UTF-8 sequence. At least one character. Widths are added up one
+ * glyph at a time (as mos_text_width does), not measured again per prefix. */
 static int diag_fit(const char *t, int max_w)
 {
-    char buf[MOS_SHELL_DIAG_LINE];
+    int w = 0;
     int best = 0;
     int space = 0;
-    int i = 0;
-    while (t[i] != '\0') {
-        int n = i + 1;
-        while ((t[n] & 0xc0) == 0x80) {
-            n++;
+    const char *p = t;
+    while (*p != '\0') {
+        const char *q = p;
+        const u32 cp = mos_utf8_next(&q);
+        const mos_glyph *g = mos_font_glyph(&mos_font_s, cp);
+        if (g == MOS_NULL) {
+            g = mos_font_glyph(&mos_font_s, '?');
         }
-        if (n >= (int)sizeof(buf)) {
+        const int adv = g != MOS_NULL ? g->adv : 6;
+        if (w + adv > max_w) {
             break;
         }
-        mos_memcpy(buf, t, (u32)n);
-        buf[n] = '\0';
-        if (mos_text_width(&mos_font_s, buf) > max_w) {
-            break;
+        w += adv;
+        if (cp == ' ') {
+            space = (int)(q - t);
         }
-        if (t[i] == ' ') {
-            space = n;
-        }
-        best = n;
-        i = n;
+        best = (int)(q - t);
+        p = q;
     }
     if (t[best] == '\0') {
         return best;
@@ -1864,42 +1864,41 @@ static int diag_fit(const char *t, int max_w)
         return space;
     }
     if (best == 0) {
-        int n = 1;
-        while ((t[n] & 0xc0) == 0x80) {
-            n++;
-        }
-        return n;
+        const char *q = t;
+        (void)mos_utf8_next(&q);
+        return q > t ? (int)(q - t) : 1;
     }
     return best;
 }
 
-/* Walks the wrapped rows; row `want` is copied into out (if not NULL).
- * Returns the total number of rows. */
-static int diag_rows(int max_w, int want, char *out, int cap)
+/* One pass over the platform's lines, wrapped to max_w. Rows [from, to) are
+ * drawn when fb is not NULL. Returns the total number of rows. */
+static int diag_walk(int max_w, int from, int to, const mos_fb *fb, const mos_palette *pal)
 {
-    if (g_diag_fn == MOS_NULL) {
-        static const char *const k_none[] = {"Nền tảng này không có",
-                                             "thông tin chẩn đoán."};
-        if (out != MOS_NULL && want >= 0 && want < 2) {
-            mos_strlcpy(out, k_none[want], (size_t)cap);
-        }
-        return 2;
-    }
-    int rows = 0;
+    static const char *const k_none[] = {"Nền tảng này không có", "thông tin chẩn đoán."};
     char line[MOS_SHELL_DIAG_LINE];
+    char row[MOS_SHELL_DIAG_LINE];
+    int rows = 0;
     for (int i = 0; i < 4096; i++) {
         line[0] = '\0';
-        if (!g_diag_fn(i, line, (int)sizeof(line))) {
+        if (g_diag_fn == MOS_NULL) {
+            if (i >= 2) {
+                break;
+            }
+            mos_strlcpy(line, k_none[i], sizeof(line));
+        } else if (!g_diag_fn(i, line, (int)sizeof(line))) {
             break;
         }
         line[sizeof(line) - 1] = '\0';
+        const int log_head = line[0] == '-' && line[1] == '-';
         const char *p = line;
         do {
             const int n = p[0] == '\0' ? 0 : diag_fit(p, max_w);
-            if (rows == want && out != MOS_NULL && cap > 0) {
-                const int m = n < cap - 1 ? n : cap - 1;
-                mos_memcpy(out, p, (u32)m);
-                out[m] = '\0';
+            if (fb != MOS_NULL && rows >= from && rows < to) {
+                mos_memcpy(row, p, (u32)n);
+                row[n] = '\0';
+                mos_text_draw(fb, DIAG_PAD, DIAG_TOP + (rows - from) * DIAG_ROW_H, row,
+                              log_head ? pal->sel_edge : pal->text, MOS_FONT_S);
             }
             rows++;
             p += n;
@@ -1918,23 +1917,11 @@ static void draw_diag(const mos_shell *sh, const mos_fb *fb)
     mos_fb_blend(fb, 0, MOS_UI_STATUS_H, fb->width, fb->height - MOS_UI_STATUS_H, MOS_RGB565(0, 0, 0),
                  140);
     mos_ui_status_bar(fb);
-    const int max_w = fb->width - 2 * DIAG_PAD;
-    const int total = diag_rows(max_w, -1, MOS_NULL, 0);
     const int vis = diag_rows_visible(fb);
+    const int total = diag_walk(fb->width - 2 * DIAG_PAD, sh->diag_top, sh->diag_top + vis, fb, pal);
     char note[24];
     mos_snprintf(note, sizeof(note), "%d/%d", total == 0 ? 0 : sh->diag_top + 1, total);
     mos_ui_header(fb, "Chẩn đoán", note);
-    char row[MOS_SHELL_DIAG_LINE];
-    for (int r = 0; r < vis; r++) {
-        const int idx = sh->diag_top + r;
-        if (idx >= total) {
-            break;
-        }
-        diag_rows(max_w, idx, row, (int)sizeof(row));
-        const int log_head = row[0] == '-' && row[1] == '-';
-        mos_text_draw(fb, DIAG_PAD, DIAG_TOP + r * DIAG_ROW_H, row,
-                      log_head ? pal->sel_edge : pal->text, MOS_FONT_S);
-    }
     mos_ui_softkeys(fb, "Cuối", MOS_NULL, "Quay lại");
 }
 
@@ -2506,7 +2493,7 @@ static void shell_go_home(mos_shell *sh)
 static void diag_key(mos_shell *sh, int key)
 {
     const int vis = (DIAG_SCREEN_H - MOS_UI_FOOTER_H - DIAG_TOP - 4) / DIAG_ROW_H;
-    const int total = diag_rows(DIAG_SCREEN_W - 2 * DIAG_PAD, -1, MOS_NULL, 0);
+    const int total = diag_walk(DIAG_SCREEN_W - 2 * DIAG_PAD, 0, 0, MOS_NULL, MOS_NULL);
     const int max_top = total > vis ? total - vis : 0;
     int top = sh->diag_top;
     switch (key) {

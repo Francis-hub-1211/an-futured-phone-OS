@@ -30,6 +30,16 @@ FPLinux cũng nạp vào RAM như bản nạp của chúng ta, không chạy fir
 trước. Họ đọc được FGU trong điều kiện đó, nên mình suy ra bản nạp của chúng
 ta cũng đọc được (INFERRED).
 
+### Đọc và ghi qua ADI
+
+Theo Linux chính thức (`spi-sprd-adi.c`) và bản của FPLinux cho UMS9117:
+- Trước mỗi lần đọc và ghi, `t117_pmic_bus` chờ hàng đợi ghi của ADI trống
+  (`0x40600030` bit 10). Nếu không, một lần đọc có thể chạy trước lần ghi
+  còn nằm trong hàng đợi, và các bước đọc-sửa-ghi sẽ dùng giá trị cũ.
+- Bit 30:16 của kết quả đọc lặp lại địa chỉ vừa đọc. FPLinux dùng quy tắc r3
+  cho UMS9117; driver chấp nhận cả r3 lẫn r2 và từ chối câu trả lời của một
+  thanh ghi khác. Chưa kiểm trên máy quy tắc nào đúng (INFERRED).
+
 ## 2. Giấy phép
 
 FPLinux (GPL-2.0-only) và Linux chính thức (GPL-2.0) chỉ được **đọc để lấy dữ
