@@ -23,7 +23,14 @@ typedef struct {
     int kbps;
 } mos_mp3_frame;
 
+/* MOS_MP3_FULL gives every sample of the file. MOS_MP3_SPEAKER is for the
+ * phone's own speaker, played at 16 kHz: both channels in one, nothing above
+ * 8 kHz (which could only come back as a false tone), and files of 32 kHz and
+ * more at half their rate. It takes about a third of the work. */
+enum { MOS_MP3_FULL = 0, MOS_MP3_SPEAKER = 1 };
+
 typedef struct {
+    int speaker;
     s32 overlap[2][9 * 32];
     s32 qmf[15 * 2 * 32];
     int reserv;                 /* bytes kept in reserv_buf */
@@ -37,12 +44,15 @@ typedef struct {
     s32 syn[33][64];
 } mos_mp3;
 
-void mos_mp3_init(mos_mp3 *d);
+void mos_mp3_init(mos_mp3 *d, int speaker);
+/* The rate MOS_MP3_SPEAKER gives for a file of this rate. */
+int mos_mp3_speaker_hz(int hz);
 /* Looks for the first frame without decoding it; needs no decoder. Returns
  * its samples per channel, 0 when there is none (f->used: bytes searched). */
 int mos_mp3_find(const u8 *in, int len, mos_mp3_frame *f);
 /* Finds the next frame in the `len` bytes at `in` and decodes it to interleaved
- * 16-bit samples (room for 2 * MOS_MP3_FRAME_SAMPLES). Returns the samples per
+ * 16-bit samples (room for 2 * MOS_MP3_FRAME_SAMPLES); f->channels and f->hz
+ * tell what they are, not what the file holds. Returns the samples per
  * channel; 0 when there was no whole frame (f->hz is 0) or it needs data from
  * before the start - then only move on by f->used. */
 int mos_mp3_decode(mos_mp3 *d, const u8 *in, int len, s16 *pcm, mos_mp3_frame *f);

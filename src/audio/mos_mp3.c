@@ -667,7 +667,8 @@ static void imdct_short(s32 *gr, s32 *overlap, int bands)
     }
 }
 
-static void imdct(s32 *gr, s32 *overlap, u32 block_type, int n_long)
+/* Of the 32 bands only the first `bands` are worked out. */
+static void imdct(s32 *gr, s32 *overlap, u32 block_type, int n_long, int bands)
 {
     if (n_long != 0) {
         imdct36(gr, overlap, k_window[0], n_long);
@@ -675,13 +676,13 @@ static void imdct(s32 *gr, s32 *overlap, u32 block_type, int n_long)
         overlap += 9 * n_long;
     }
     if (block_type == SHORT_BLOCK) {
-        imdct_short(gr, overlap, 32 - n_long);
+        imdct_short(gr, overlap, bands - n_long);
     } else {
-        imdct36(gr, overlap, k_window[block_type == STOP_BLOCK], 32 - n_long);
+        imdct36(gr, overlap, k_window[block_type == STOP_BLOCK], bands - n_long);
     }
 }
 
-static void decode_granule(mos_mp3 *d, bits *b, const granule *g, int channels)
+static void decode_granule(mos_mp3 *d, bits *b, const granule *g, int channels, int bands)
 {
     const u8 *h = d->header;
     for (int ch = 0; ch < channels; ch++) {
@@ -703,9 +704,12 @@ static void decode_granule(mos_mp3 *d, bits *b, const granule *g, int channels)
             aa = n_long - 1;
             reorder(gr + n_long * 18, d->syn[0], g->sfb + g->n_long);
         }
-        antialias(gr, aa);
-        imdct(gr, d->overlap[ch], g->block_type, n_long);
-        for (int band = 1; band < 32; band += 2) {
+        antialias(gr, aa < bands ? aa : bands);
+        imdct(gr, d->overlap[ch], g->block_type, n_long, bands);
+        if (bands < 32) {
+            mos_memset(gr + bands * 18, 0, (size_t)(32 - bands) * 18u * sizeof(*gr));
+        }
+        for (int band = 1; band < bands; band += 2) {
             for (int i = 1; i < 18; i += 2) {
                 gr[band * 18 + i] = neg(gr[band * 18 + i]);
             }
@@ -808,8 +812,10 @@ static void synth_pair(s16 *pcm, int step, const s32 *z)
 }
 
 /* Two time slots of one channel: 64 samples, every step-th place in pcm.
- * lins holds both channels, two slots each: left, right, left, right. */
-static void synth(const s32 *x, s16 *pcm, int step, s32 *lins)
+ * lins holds both channels, two slots each: left, right, left, right.
+ * half: only the 32 even samples, one after the other - enough when nothing
+ * is left above a quarter of the rate. */
+static void synth(const s32 *x, s16 *pcm, int step, s32 *lins, int half)
 {
     s32 *z = lins + 15 * 64;
     const s32 *w = k_synth;
@@ -817,13 +823,27 @@ static void synth(const s32 *x, s16 *pcm, int step, s32 *lins)
     z[4 * 15 + 2] = x[0];
     z[4 * 31] = x[1 + 18 * 16];
     z[4 * 31 + 2] = x[1];
-    synth_pair(pcm, step, lins + 4 * 15);
-    synth_pair(pcm + 32 * step, step, lins + 4 * 15 + 64);
+    if (half) {
+        s16 p[2 * 32];
+        synth_pair(p, 1, lins + 4 * 15);
+        synth_pair(p + 32, 1, lins + 4 * 15 + 64);
+        pcm[0] = p[0];
+        pcm[8] = p[16];
+        pcm[16] = p[32];
+        pcm[24] = p[48];
+    } else {
+        synth_pair(pcm, step, lins + 4 * 15);
+        synth_pair(pcm + 32 * step, step, lins + 4 * 15 + 64);
+    }
     for (int i = 14; i >= 0; i--) {
         z[4 * i] = x[18 * (31 - i)];
         z[4 * i + 2] = x[1 + 18 * (31 - i)];
         z[4 * (i + 16)] = x[1 + 18 * (1 + i)];
         z[4 * (i - 16) + 2] = x[18 * (1 + i)];
+        if (half && !(i & 1)) {
+            w += 16;                    /* these four would be odd samples */
+            continue;
+        }
         s64 a0 = 0, a1 = 0, b0 = 0, b1 = 0;
         for (int k = 0; k < 8; k++) {
             const s32 w0 = *w++, w1 = *w++;
@@ -838,6 +858,13 @@ static void synth(const s32 *x, s16 *pcm, int step, s32 *lins)
                 a1 += (s64)vz[2] * w0 - (s64)vy[2] * w1;
             }
         }
+        if (half) {
+            pcm[(15 - i) / 2] = to_pcm(a0);
+            pcm[(17 + i) / 2] = to_pcm(b0);
+            pcm[(47 - i) / 2] = to_pcm(a1);
+            pcm[(49 + i) / 2] = to_pcm(b1);
+            continue;
+        }
         pcm[(15 - i) * step] = to_pcm(a0);
         pcm[(17 + i) * step] = to_pcm(b0);
         pcm[(47 - i) * step] = to_pcm(a1);
@@ -845,7 +872,7 @@ static void synth(const s32 *x, s16 *pcm, int step, s32 *lins)
     }
 }
 
-static void synth_granule(mos_mp3 *d, int channels, s16 *pcm)
+static void synth_granule(mos_mp3 *d, int channels, s16 *pcm, int half)
 {
     s32 *lins = d->syn[0];
     mos_memcpy(lins, d->qmf, sizeof(d->qmf));
@@ -853,7 +880,8 @@ static void synth_granule(mos_mp3 *d, int channels, s16 *pcm)
     for (int ch = 0; ch < channels; ch++) {
         dct32(d->gr[ch]);
         for (int i = 0; i < 18; i += 2) {
-            synth(d->gr[ch] + i, pcm + 32 * channels * i + ch, channels, lins + i * 64 + ch);
+            synth(d->gr[ch] + i, pcm + (half ? 16 : 32) * channels * i + ch, channels,
+                  lins + i * 64 + ch, half);
         }
     }
     if (channels == 1) {        /* the other channel keeps its past */
@@ -867,9 +895,15 @@ static void synth_granule(mos_mp3 *d, int channels, s16 *pcm)
 
 /* --------------------------------------------------------------- frame -- */
 
-void mos_mp3_init(mos_mp3 *d)
+void mos_mp3_init(mos_mp3 *d, int speaker)
 {
     mos_memset(d, 0, sizeof(*d));
+    d->speaker = speaker;
+}
+
+int mos_mp3_speaker_hz(int hz)
+{
+    return hz >= 32000 ? hz / 2 : hz;
 }
 
 static void describe(const u8 *h, int at, int size, mos_mp3_frame *f)
@@ -905,7 +939,7 @@ int mos_mp3_decode(mos_mp3 *d, const u8 *in, int len, s16 *pcm, mos_mp3_frame *f
         }
     }
     if (size == 0) {
-        mos_mp3_init(d);        /* the stream was cut or starts here */
+        mos_mp3_init(d, d->speaker);    /* the stream was cut or starts here */
         at = len > 0 ? find_frame(in, len, &d->free_bytes, &size) : 0;
         if (size == 0) {
             f->used = at;
@@ -924,7 +958,7 @@ int mos_mp3_decode(mos_mp3 *d, const u8 *in, int len, s16 *pcm, mos_mp3_frame *f
     }
     const int begin = read_side_info(&b, g, h);
     if (begin < 0 || b.pos > b.limit) {
-        mos_mp3_init(d);
+        mos_mp3_init(d, d->speaker);
         return 0;
     }
     /* The data of this frame may start in earlier ones: join what was kept. */
@@ -935,12 +969,26 @@ int mos_mp3_decode(mos_mp3 *d, const u8 *in, int len, s16 *pcm, mos_mp3_frame *f
     mos_memcpy(d->main_data, d->reserv_buf + (d->reserv - keep), (size_t)keep);
     mos_memcpy(d->main_data + keep, b.buf + b.pos / 8, (size_t)own);
     bits_init(&m, d->main_data, keep + own);
+    const int channels = f->channels, half = d->speaker && f->hz >= 32000;
+    int bands = 32;
+    if (d->speaker) {
+        /* a band is hz / 64 wide: as many as reach 8 kHz */
+        const int n = (8000 * 64 + f->hz - 1) / f->hz;
+        bands = n < 32 ? n : 32;
+        f->hz = mos_mp3_speaker_hz(f->hz);
+        f->channels = 1;
+    }
     if (whole) {
         mos_memset(d->ist_pos, 0, sizeof(d->ist_pos));
         for (int i = 0; i < (IS_MPEG1(h) ? 2 : 1); i++) {
             mos_memset(d->gr, 0, sizeof(d->gr));
-            decode_granule(d, &m, g + i * f->channels, f->channels);
-            synth_granule(d, f->channels, pcm + i * 576 * f->channels);
+            decode_granule(d, &m, g + i * channels, channels, bands);
+            if (channels == 2 && d->speaker) {
+                for (int k = 0; k < bands * 18; k++) {
+                    d->gr[0][k] = (d->gr[0][k] >> 1) + (d->gr[1][k] >> 1);
+                }
+            }
+            synth_granule(d, f->channels, pcm + i * (half ? 288 : 576) * f->channels, half);
         }
     }
     int pos = (m.pos + 7) / 8, left = m.limit / 8 - pos;
@@ -952,5 +1000,5 @@ int mos_mp3_decode(mos_mp3 *d, const u8 *in, int len, s16 *pcm, mos_mp3_frame *f
     if (left > 0) {
         mos_memcpy(d->reserv_buf, d->main_data + pos, (size_t)left);
     }
-    return whole ? hdr_samples(h) : 0;
+    return !whole ? 0 : half ? hdr_samples(h) / 2 : hdr_samples(h);
 }

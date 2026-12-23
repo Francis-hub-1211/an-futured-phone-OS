@@ -5379,14 +5379,14 @@ static void test_audio_level(void)
 /* FNV-1a over the samples: the decoder is all integers, so every compiler and
  * CPU must give these bits. The values were taken after a comparison with
  * minimp3 (floating point): at most 1 apart, 0.14 on average (rms). */
-static u32 mp3_hash(const u8 *file, int len, int *frames, int window)
+static u32 mp3_hash(const u8 *file, int len, int *frames, int window, int speaker)
 {
     static mos_mp3 d;
     static s16 pcm[2 * MOS_MP3_FRAME_SAMPLES];
     mos_mp3_frame f;
     u32 h = 2166136261u;
     int at = 0;
-    mos_mp3_init(&d);
+    mos_mp3_init(&d, speaker);
     *frames = 0;
     while (at < len) {
         const int n = mos_mp3_decode(&d, file + at, len - at < window ? len - at : window, pcm, &f);
@@ -5410,14 +5410,26 @@ static void test_mp3(void)
     static u8 bad[sizeof(mp3_music)];
     mos_mp3_frame f;
     int frames;
-    CHECK_EQ(mp3_hash(mp3_game, sizeof(mp3_game), &frames, 1 << 20), 0xe298917au);
+    CHECK_EQ(mp3_hash(mp3_game, sizeof(mp3_game), &frames, 1 << 20, 0), 0xe298917au);
     CHECK_EQ(frames, 19);
-    CHECK_EQ(mp3_hash(mp3_music, sizeof(mp3_music), &frames, 1 << 20), 0x760f9629u);
+    CHECK_EQ(mp3_hash(mp3_music, sizeof(mp3_music), &frames, 1 << 20, 0), 0x760f9629u);
     CHECK_EQ(frames, 17);
-    CHECK_EQ(mp3_hash(mp3_tagged, sizeof(mp3_tagged), &frames, 1 << 20), 0x0836b092u);
+    CHECK_EQ(mp3_hash(mp3_tagged, sizeof(mp3_tagged), &frames, 1 << 20, 0), 0x0836b092u);
     CHECK_EQ(frames, 37);
     /* the same through the window the player uses */
-    CHECK_EQ(mp3_hash(mp3_music, sizeof(mp3_music), &frames, MOS_MP3_WINDOW), 0x760f9629u);
+    CHECK_EQ(mp3_hash(mp3_music, sizeof(mp3_music), &frames, MOS_MP3_WINDOW, 0), 0x760f9629u);
+
+    /* Speaker mode: a file of 8 kHz mono comes out the same, bit by bit; the
+     * stereo one at half its rate (75 dB from a full decode that is mixed and
+     * filtered afterwards; checked when the value was taken). */
+    CHECK_EQ(mp3_hash(mp3_game, sizeof(mp3_game), &frames, 1 << 20, 1), 0xe298917au);
+    CHECK_EQ(mp3_hash(mp3_music, sizeof(mp3_music), &frames, 1 << 20, 1), 0xeb61bfb8u);
+    CHECK_EQ(mos_mp3_speaker_hz(44100), 22050);
+    CHECK_EQ(mos_mp3_speaker_hz(24000), 24000);
+    mos_mp3_init(&d, MOS_MP3_SPEAKER);
+    CHECK_EQ(mos_mp3_decode(&d, mp3_music, sizeof(mp3_music), pcm, &f), 576);
+    CHECK_EQ(f.hz, 22050);
+    CHECK_EQ(f.channels, 1);
 
     CHECK_EQ(mos_mp3_find(mp3_music, sizeof(mp3_music), &f), 1152);
     CHECK_EQ(f.hz, 44100);
@@ -5432,11 +5444,11 @@ static void test_mp3(void)
     memset(bad, 0x55, sizeof(bad));
     CHECK_EQ(mos_mp3_find(bad, sizeof(bad), &f), 0);
     CHECK_EQ(f.hz, 0);
-    mos_mp3_init(&d);
+    mos_mp3_init(&d, MOS_MP3_FULL);
     CHECK_EQ(mos_mp3_decode(&d, bad, sizeof(bad), pcm, &f), 0);
     CHECK_EQ(f.used, (int)sizeof(bad));
     for (int len = 0; len < 72; len++) {
-        mos_mp3_init(&d);
+        mos_mp3_init(&d, MOS_MP3_FULL);
         CHECK_EQ(mos_mp3_decode(&d, mp3_game, len, pcm, &f), 0);
         CHECK(f.used <= len);
     }
@@ -5451,7 +5463,7 @@ static void test_mp3(void)
             seed = seed * 1103515245u + 12345u;
             bad[at] = (u8)(seed >> 16);
         }
-        mos_mp3_init(&d);
+        mos_mp3_init(&d, round & 1 ? MOS_MP3_SPEAKER : MOS_MP3_FULL);
         pcm[2 * MOS_MP3_FRAME_SAMPLES] = 0x5a5a;
         int at = 0, calls = 0;
         while (at < (int)sizeof(bad) && calls < 5000) {

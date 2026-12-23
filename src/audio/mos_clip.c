@@ -199,8 +199,8 @@ static int open_mp3(source *s, u32 start_ms, u32 *length_ms)
             return 0;
         }
     }
-    s->hz = f.hz;
-    s->channels = f.channels;
+    s->hz = mos_mp3_speaker_hz(f.hz);
+    s->channels = 1;
     s->kind = MOS_CLIP_MP3;
     s->junk = 0;
     first = s->at - (u32)(w.have - f.offset);
@@ -253,12 +253,11 @@ static int fill_mp3(source *s)
             if (f.hz != s->hz) {
                 return 0;               /* another file glued on */
             }
-            s->channels = f.channels;   /* may change inside one file */
             return n;
         }
     }
     /* Nothing yet: a moment of silence instead of a longer search. */
-    mos_memset(g_pcm, 0, 160 * sizeof(g_pcm[0]));
+    mos_memset(g_pcm, 0, 80 * sizeof(g_pcm[0]));
     return 80;
 }
 
@@ -328,7 +327,7 @@ int mos_clip_play(mos_clip_read read, void *ctx, u32 size, u32 start_ms)
         return 0;
     }
     g_src = s;
-    mos_mp3_init(&g_mp3);
+    mos_mp3_init(&g_mp3, MOS_MP3_SPEAKER);
     g_play.have = 0;
     g_pcm_at = g_pcm_n = 0;
     g_done = 0;
