@@ -70,8 +70,8 @@ void t117_idle(void);
 /* Speaker (t117_audio.c, mos_spk.h): plays what the mixer has. _init only
  * looks for the PMIC and tells the mixer there is an output. _poll, called
  * often from the main loop, opens the amplifier when a sound starts (about
- * 70 ms), keeps samples ahead of the interrupt, and closes it after a few
- * quiet seconds; busy = 1 while the loop may be held up longer (a game). */
+ * 80 ms, without waiting inside a call), keeps samples ahead of the
+ * interrupt, and closes the amplifier after a few quiet seconds. */
 enum {
     T117_AUDIO_BUSY = -1,       /* the sound blocks belong to something else */
     T117_AUDIO_NO_BLOCK = -2,   /* they do not answer */
@@ -86,9 +86,12 @@ typedef struct {
     u32 underruns;              /* ticks that found the FIFO empty */
     u32 fifo_bad;
     u32 missed;                 /* samples the mixer delivered too late */
+    u32 ahead_ms;               /* mixed ahead of the speaker */
 } t117_audio_state;
 int t117_audio_init(void);
-void t117_audio_poll(int busy);
+void t117_audio_poll(void);
+/* 1 while such a start is in progress: do not sleep, call again soon. */
+int t117_audio_starting(void);
 void t117_audio_info(t117_audio_state *s);
 
 /* System timer, 1 ms per step. */

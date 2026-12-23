@@ -39,6 +39,11 @@ typedef struct {
     u16 saved[MOS_SPK_SAVED];   /* the registers as found, for mos_spk_off */
     int prepared;
     int open;
+    /* the step table being run, the next step, and the wait before it */
+    int job;
+    int at;
+    u32 wait_from;
+    u32 wait;
 } mos_spk;
 
 enum {
@@ -48,6 +53,10 @@ enum {
     MOS_SPK_ERR_VERIFY = -3     /* the amplifier bits did not stay set */
 };
 
+/* The two below take about 60 ms together, nearly all of it waiting, so they
+ * do not wait: they return MOS_SPK_MORE until called often enough, then
+ * MOS_SPK_OK or an error. */
+#define MOS_SPK_MORE 1
 /* Powers the codec (about 8 ms). No sound path is open yet. */
 int mos_spk_prepare(mos_spk *s, const mos_pmic_bus *bus);
 /* Opens the amplifier (about 40 ms). The digital side must already be sending

@@ -5315,7 +5315,7 @@ typedef struct {
     int fail_at;                    /* this write and later ones fail, 0 = none */
     int pa_dead;                    /* the amplifier enable does not stay set */
     int headphones;                 /* a headphone output was ever switched on */
-    u32 waited;
+    int stopped;                    /* the clock stands still */
 } fake_codec;
 
 static int fake_codec_read(void *ctx, u32 reg, u32 *value)
@@ -5348,7 +5348,8 @@ static int fake_codec_write(void *ctx, u32 reg, u32 value)
 
 static u32 fake_codec_millis(void *ctx)
 {
-    return fake_pmic_millis(&((fake_codec *)ctx)->f);
+    fake_codec *c = (fake_codec *)ctx;
+    return c->stopped ? c->f.clock : fake_pmic_millis(&c->f);
 }
 
 static void fake_codec_reset(fake_codec *c, u32 fill)
@@ -5363,6 +5364,27 @@ static void fake_codec_reset(fake_codec *c, u32 fill)
     c->f.reg[0x728u] = 0x2420u;
     c->f.reg[0xc14u] = 0x4001u;
     c->f.reg[0x830u] = 0x0101u;
+}
+
+/* Called until done, as the phone's main loop does. */
+static int spk_prepare(mos_spk *s, const mos_pmic_bus *bus)
+{
+    int rc, calls = 0;
+    while ((rc = mos_spk_prepare(s, bus)) == MOS_SPK_MORE && calls < 10000) {
+        CHECK_EQ(s->prepared, 0);
+        calls++;
+    }
+    return rc;
+}
+
+static int spk_open(mos_spk *s)
+{
+    int rc, calls = 0;
+    while ((rc = mos_spk_open(s)) == MOS_SPK_MORE && calls < 10000) {
+        CHECK_EQ(s->open, 0);
+        calls++;
+    }
+    return rc;
 }
 
 static void test_speaker(void)
@@ -5383,14 +5405,14 @@ static void test_speaker(void)
         fake_codec_reset(&c, k ? 0xa5a5u : 0x5a5au);
         memcpy(before, c.f.reg, sizeof(before));
         memset(&s, 0, sizeof(s));
-        CHECK_EQ(mos_spk_open(&s), MOS_SPK_ERR_BUS);        /* not prepared */
+        CHECK_EQ(spk_open(&s), MOS_SPK_ERR_BUS);        /* not prepared */
         CHECK_EQ(c.seq, 0);
-        CHECK_EQ(mos_spk_prepare(&s, &bus), MOS_SPK_OK);
+        CHECK_EQ(spk_prepare(&s, &bus), MOS_SPK_OK);
         CHECK_EQ(c.f.reg[0x724u] & 0x3fffu, 0u);            /* nothing is on yet */
         CHECK_EQ(c.f.reg[0xc14u], 0x4001u);                 /* the reset was a pulse */
         CHECK_EQ(c.f.reg[0xc08u] >> 4 & 1u, 1u);
         CHECK_EQ(c.f.reg[0xde8u] >> 8 & 1u, 1u);            /* the crystal is kept on */
-        CHECK_EQ(mos_spk_open(&s), MOS_SPK_OK);
+        CHECK_EQ(spk_open(&s), MOS_SPK_OK);
         CHECK(c.das_at > 0 && c.das_at < c.pa_at && c.pa_at < c.mix_at);
         CHECK_EQ(c.f.reg[0x724u], 0x4000u | 0x2001u);
         CHECK_EQ(c.f.reg[0x728u] & 0x3e0u, 0x40u);          /* DAC to speaker, no headset mic */
@@ -5401,8 +5423,8 @@ static void test_speaker(void)
         CHECK_EQ(c.f.reg[0x830u], 0x0101u | 0x14u);
         CHECK_EQ(c.headphones, 0);
         n = c.seq;
-        CHECK_EQ(mos_spk_open(&s), MOS_SPK_OK);             /* open already: no write */
-        CHECK_EQ(mos_spk_prepare(&s, &bus), MOS_SPK_OK);
+        CHECK_EQ(spk_open(&s), MOS_SPK_OK);             /* open already: no write */
+        CHECK_EQ(spk_prepare(&s, &bus), MOS_SPK_OK);
         CHECK_EQ(c.seq, n);
 
         /* Close: the input goes before the amplifier. Open again works. */
@@ -5410,7 +5432,7 @@ static void test_speaker(void)
         CHECK(c.mix_off_at > 0 && c.mix_off_at < c.pa_off_at);
         CHECK_EQ(c.f.reg[0x724u], 0x4000u);
         CHECK_EQ(mos_spk_close(&s), MOS_SPK_OK);
-        CHECK_EQ(mos_spk_open(&s), MOS_SPK_OK);
+        CHECK_EQ(spk_open(&s), MOS_SPK_OK);
         CHECK_EQ(c.f.reg[0x724u], 0x4000u | 0x2001u);
 
         /* Off: every register is as it was, and no fuse was touched. */
@@ -5420,11 +5442,33 @@ static void test_speaker(void)
         CHECK_EQ(mos_spk_off(&s), MOS_SPK_OK);
     }
 
+    /* No call waits: with the clock standing still each one returns, and does
+     * nothing more until its time has come. */
+    fake_codec_reset(&c, 0x5a5au);
+    memset(&s, 0, sizeof(s));
+    c.stopped = 1;
+    CHECK_EQ(mos_spk_prepare(&s, &bus), MOS_SPK_MORE);
+    const int early = c.seq;
+    CHECK(early > 0);
+    for (int i = 0; i < 50; i++) {
+        CHECK_EQ(mos_spk_prepare(&s, &bus), MOS_SPK_MORE);
+    }
+    CHECK_EQ(c.seq, early);
+    CHECK_EQ(mos_spk_open(&s), MOS_SPK_ERR_BUS);        /* too early */
+    c.stopped = 0;
+    const u32 t0 = c.f.clock;
+    CHECK_EQ(spk_prepare(&s, &bus), MOS_SPK_OK);
+    CHECK(c.f.clock - t0 >= 8u);
+    const u32 t1 = c.f.clock;
+    CHECK_EQ(spk_open(&s), MOS_SPK_OK);
+    CHECK(c.f.clock - t1 >= 37u && c.f.clock - t1 < 90u);
+    CHECK_EQ(mos_spk_off(&s), MOS_SPK_OK);
+
     /* Not an SC2720: only the ID is read. */
     fake_codec_reset(&c, 0xa5a5u);
     c.f.reg[0xc04u] = 0x2730u;
     memset(&s, 0, sizeof(s));
-    CHECK_EQ(mos_spk_prepare(&s, &bus), MOS_SPK_ERR_BUS);
+    CHECK_EQ(spk_prepare(&s, &bus), MOS_SPK_ERR_BUS);
     CHECK_EQ(c.seq, 0);
     /* An output that is on already, or a codec in reset, is left alone. */
     static const struct {
@@ -5435,7 +5479,7 @@ static void test_speaker(void)
         fake_codec_reset(&c, 0xa5a5u);
         c.f.reg[k_busy[i].reg] |= k_busy[i].bit;
         memset(&s, 0, sizeof(s));
-        CHECK_EQ(mos_spk_prepare(&s, &bus), MOS_SPK_ERR_BUSY);
+        CHECK_EQ(spk_prepare(&s, &bus), MOS_SPK_ERR_BUSY);
         CHECK_EQ(c.seq, 0);
     }
     /* An amplifier that does not stay on is reported and closed again. */
@@ -5443,8 +5487,8 @@ static void test_speaker(void)
     c.pa_dead = 1;
     memcpy(before, c.f.reg, sizeof(before));
     memset(&s, 0, sizeof(s));
-    CHECK_EQ(mos_spk_prepare(&s, &bus), MOS_SPK_OK);
-    CHECK_EQ(mos_spk_open(&s), MOS_SPK_ERR_VERIFY);
+    CHECK_EQ(spk_prepare(&s, &bus), MOS_SPK_OK);
+    CHECK_EQ(spk_open(&s), MOS_SPK_ERR_VERIFY);
     CHECK_EQ(c.f.reg[0x724u], 0x4000u);
     CHECK_EQ(c.f.reg[0x728u] >> 6 & 1u, 0u);
     CHECK_EQ(mos_spk_off(&s), MOS_SPK_OK);
@@ -5457,9 +5501,9 @@ static void test_speaker(void)
         memcpy(before, c.f.reg, sizeof(before));
         memset(&s, 0, sizeof(s));
         c.fail_at = at;
-        int rc = mos_spk_prepare(&s, &bus);
+        int rc = spk_prepare(&s, &bus);
         if (rc == MOS_SPK_OK) {
-            rc = mos_spk_open(&s);
+            rc = spk_open(&s);
             CHECK_EQ(rc, MOS_SPK_ERR_BUS);
             CHECK_EQ(s.open, 0);
             CHECK(mos_spk_off(&s) != MOS_SPK_OK);

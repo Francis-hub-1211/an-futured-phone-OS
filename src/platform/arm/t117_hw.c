@@ -1238,6 +1238,7 @@ static int lcdc_wait(void)
         if (t117_millis() - t0 > T117_REFRESH_MS) {
             return -1;
         }
+        t117_audio_poll();              /* the wait is good for mixing */
     }
     LCDC->irq.clr |= 1u;
     LCDC->irq.en &= ~1u;

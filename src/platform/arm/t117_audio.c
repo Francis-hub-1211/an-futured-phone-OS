@@ -32,7 +32,8 @@
 
 static mos_audio_out g_out;
 static mos_spk g_spk;
-static int g_on;                    /* sound path open */
+static enum { RUN_OFF, RUN_STARTING, RUN_ON } g_run;
+static int g_clocks;                /* the blocks may be touched */
 static int g_error;                 /* where the last start stopped, T117_AUDIO_* */
 static u32 g_starts;
 static volatile u32 g_underruns;    /* a FIFO found empty by the tick */
@@ -134,36 +135,11 @@ static void digital_off(void)
     change(&VBC(0x0c8u), 3u, 0);
     (void)VBC(0x018u);
     APB_CR(0x2000u) = 7u << 17;                 /* clocks off */
+    g_clocks = 0;
 }
 
-static int digital_on(void)
+static void digital_setup(void)
 {
-    if (APB_CR(0x0008u) & 7u << 18) {
-        return T117_AUDIO_BUSY;                 /* held in reset by someone */
-    }
-    if (APB_CR(0x0020u) & (3u << 18 | 3u << 10 | 3u << 4)) {
-        return T117_AUDIO_BUSY;                 /* the modem's DSP owns the VBC */
-    }
-    pins();
-    change(&CLKSEL(0x00u), 1u, 0);
-    change(&CLKSEL(0x04u), 3u, 0);
-    change(&CLKSEL(0x08u), 1u, 0);
-    change(&CLKSEL(0x0cu), 1u << 16, 0);
-    APB_CR(0x1000u) = 7u << 17;
-    t117_wait_ms(1);
-    /* a block without its clock would abort the CPU: look before writing */
-    u32 v;
-    if (t117_probe_read(0x40000000u, &v) != 0 || t117_probe_read(0x40020018u, &v) != 0) {
-        APB_CR(0x2000u) = 7u << 17;
-        return T117_AUDIO_NO_BLOCK;
-    }
-    APB_CR(0x1008u) = 1u << 20;
-    t117_wait_ms(1);
-    APB_CR(0x2008u) = 1u << 20;
-    APB_CR(0x1008u) = 3u << 18;
-    t117_wait_ms(1);
-    APB_CR(0x2008u) = 3u << 18;
-    t117_wait_ms(6);
     AUD(0x00u) = 0;
     VBC(0x018u) = 0;
     VBC(0x0a0u) = 0;                            /* no interrupts of its own */
@@ -184,42 +160,123 @@ static int digital_on(void)
     VBC(0x000u) = 2u;
     change(&VBC(0x0c8u), 3u, 3u);
     change(&VBC(0x018u), 3u, 3u);
-    if (fifo_queued() != 0) {
-        digital_off();
-        return T117_AUDIO_FIFO;
-    }
-    return 0;
 }
 
-static int start(void)
+/* Starting takes about 80 ms, nearly all of it waiting for clocks and analog
+ * levels. The wait is not spent in one place: each call of start_step does
+ * what is due and returns, so the picture keeps moving. */
+enum { ST_CLOCKS, ST_RESET_AUDIF, ST_RESET_ON, ST_RESET_OFF, ST_SETUP, ST_CODEC, ST_AMP };
+static int g_stage;
+static u32 g_wait_from, g_wait;
+
+#define MORE 1
+
+static int then(int stage, u32 wait_ms)
 {
-    g_starts++;
-    int rc = digital_on();
-    if (rc != 0) {
-        return rc;
+    g_stage = stage;
+    g_wait = wait_ms;
+    g_wait_from = t117_millis();
+    return MORE;
+}
+
+static int start_step(void)
+{
+    /* one more than asked: the clock may be about to step */
+    if (g_wait != 0 && t117_millis() - g_wait_from <= g_wait) {
+        return MORE;
     }
-    rc = mos_spk_prepare(&g_spk, t117_pmic_bus());
-    if (rc == MOS_SPK_OK) {
+    g_wait = 0;
+    u32 v;
+    int rc;
+    switch (g_stage) {
+    case ST_CLOCKS:
+        if (APB_CR(0x0008u) & 7u << 18) {
+            return T117_AUDIO_BUSY;             /* held in reset by someone */
+        }
+        if (APB_CR(0x0020u) & (3u << 18 | 3u << 10 | 3u << 4)) {
+            return T117_AUDIO_BUSY;             /* the modem's DSP owns the VBC */
+        }
+        pins();
+        change(&CLKSEL(0x00u), 1u, 0);
+        change(&CLKSEL(0x04u), 3u, 0);
+        change(&CLKSEL(0x08u), 1u, 0);
+        change(&CLKSEL(0x0cu), 1u << 16, 0);
+        APB_CR(0x1000u) = 7u << 17;
+        g_clocks = 1;
+        return then(ST_RESET_AUDIF, 1);
+    case ST_RESET_AUDIF:
+        /* a block without its clock would abort the CPU: look before writing */
+        if (t117_probe_read(0x40000000u, &v) != 0 || t117_probe_read(0x40020018u, &v) != 0) {
+            APB_CR(0x2000u) = 7u << 17;
+            g_clocks = 0;
+            return T117_AUDIO_NO_BLOCK;
+        }
+        APB_CR(0x1008u) = 1u << 20;
+        return then(ST_RESET_ON, 1);
+    case ST_RESET_ON:
+        APB_CR(0x2008u) = 1u << 20;
+        APB_CR(0x1008u) = 3u << 18;
+        return then(ST_RESET_OFF, 1);
+    case ST_RESET_OFF:
+        APB_CR(0x2008u) = 3u << 18;
+        return then(ST_SETUP, 6);
+    case ST_SETUP:
+        digital_setup();
+        if (fifo_queued() != 0) {
+            return T117_AUDIO_FIFO;
+        }
+        return then(ST_CODEC, 0);
+    case ST_CODEC:
+        rc = mos_spk_prepare(&g_spk, t117_pmic_bus());
+        if (rc == MOS_SPK_MORE) {
+            return MORE;
+        }
+        if (rc != MOS_SPK_OK) {
+            return rc == MOS_SPK_ERR_BUSY ? T117_AUDIO_BUSY : T117_AUDIO_CODEC;
+        }
         mos_audio_out_init(&g_out);
         for (u32 i = 0; i < FIFO_DEPTH; i++) {
             fifo_put(0);                        /* silence before the amplifier opens */
         }
+        return then(ST_AMP, 0);
+    default:
         rc = mos_spk_open(&g_spk);
+        if (rc == MOS_SPK_MORE) {
+            return MORE;
+        }
+        if (rc != MOS_SPK_OK) {
+            return T117_AUDIO_CODEC;
+        }
+        change(&AUD(0x00u), 5u, 5u);            /* the DAC lanes run */
+        change(&AUD(0x0cu), 1u << 14, 0);
+        if (t117_tick_use(T117_TICK_AUDIO, 1, audio_tick) != 0) {
+            return T117_AUDIO_NO_TICK;
+        }
+        return 0;
     }
-    if (rc != MOS_SPK_OK) {
-        (void)mos_spk_off(&g_spk);
+}
+
+static void start_more(void)
+{
+    const int rc = start_step();
+    if (rc == MORE) {
+        return;
+    }
+    g_error = rc;
+    if (rc == 0) {
+        g_run = RUN_ON;
+        g_quiet_since = t117_millis();
+        mos_log("audio: speaker on\n");
+        return;
+    }
+    g_run = RUN_OFF;
+    (void)mos_spk_off(&g_spk);
+    if (g_clocks) {
         digital_off();
-        return rc == MOS_SPK_ERR_BUSY ? T117_AUDIO_BUSY : T117_AUDIO_CODEC;
     }
-    change(&AUD(0x00u), 5u, 5u);                /* the DAC lanes run */
-    change(&AUD(0x0cu), 1u << 14, 0);
-    if (t117_tick_use(T117_TICK_AUDIO, 1, audio_tick) != 0) {
-        (void)mos_spk_off(&g_spk);
-        digital_off();
-        return T117_AUDIO_NO_TICK;
-    }
-    g_on = 1;
-    return 0;
+    mos_log("audio: speaker not started (%d)\n", rc);
+    mos_audio_stop_all();
+    mos_audio_set_output(0);                    /* the shell stops asking */
 }
 
 static void stop(void)
@@ -228,7 +285,7 @@ static void stop(void)
     (void)mos_spk_off(&g_spk);
     (void)t117_tick_use(T117_TICK_AUDIO, 0, MOS_NULL);
     digital_off();
-    g_on = 0;
+    g_run = RUN_OFF;
 }
 
 int t117_audio_init(void)
@@ -264,27 +321,52 @@ static void discard(u32 now)
 /* Amplifier off after this long without a sound: it costs battery and hisses. */
 #define QUIET_MS 6000u
 
-void t117_audio_poll(int busy)
+/* How far ahead to mix, in ms: a little more than the longest time the main
+ * loop lately took to come back here. Less than that and the sound breaks up;
+ * more, and a key click comes late. */
+#define AHEAD_MAX (MOS_AUDIO_OUT_RING / 16u)
+static u32 g_ahead;
+
+static u32 look_ahead(u32 now)
+{
+    static u32 last, eased;
+    const u32 gap = now - last;
+    last = now;
+    if (gap < 1000u && gap + 10u > g_ahead) {
+        g_ahead = gap + 10u;
+        eased = now;
+    } else if (now - eased >= 64u) {
+        g_ahead -= g_ahead > 20u;
+        eased = now;
+    }
+    g_ahead = g_ahead > AHEAD_MAX ? AHEAD_MAX : g_ahead;
+    return g_ahead * 16u;
+}
+
+/* Called from the main loop, from the key hook, and while the CPU waits for
+ * the panel - never from an interrupt or from inside the mixer. */
+void t117_audio_poll(void)
 {
     if (!mos_audio_output()) {
         return;
     }
     const int sounding = mos_audio_busy() && mos_audio_level() > 0;
     const u32 now = t117_millis();
-    if (!g_on) {
+    const u32 ahead = look_ahead(now);
+    if (g_run == RUN_OFF) {
         if (!sounding) {
             discard(now);
             return;
         }
-        g_error = start();
-        if (g_error != 0) {
-            mos_log("audio: speaker not started (%d)\n", g_error);
-            mos_audio_stop_all();
-            mos_audio_set_output(0);            /* the shell stops asking */
+        g_starts++;
+        g_run = RUN_STARTING;
+        (void)then(ST_CLOCKS, 0);
+    }
+    if (g_run == RUN_STARTING) {
+        start_more();
+        if (g_run != RUN_ON) {
             return;
         }
-        mos_log("audio: speaker on\n");
-        g_quiet_since = t117_millis();
     }
     if (mos_audio_level() != g_level_set) {
         apply_level();
@@ -292,20 +374,22 @@ void t117_audio_poll(int busy)
     if (sounding) {
         g_quiet_since = now;
     }
-    /* Ahead by 64 ms, or twice that while a game may hold the loop longer. */
-    (void)mos_audio_out_fill(&g_out, busy ? 2048u : 1024u);
+    (void)mos_audio_out_fill(&g_out, ahead);
     if (now - g_quiet_since > QUIET_MS && (s32)(now - g_quiet_since) > 0) {
         stop();
         mos_log("audio: speaker off\n");
     }
 }
 
+int t117_audio_starting(void) { return g_run == RUN_STARTING; }
+
 void t117_audio_info(t117_audio_state *s)
 {
-    s->on = g_on;
+    s->on = g_run == RUN_ON;
     s->error = g_error;
     s->starts = g_starts;
     s->underruns = g_underruns;
     s->fifo_bad = g_fifo_bad;
     s->missed = g_out.missed;
+    s->ahead_ms = g_ahead;
 }

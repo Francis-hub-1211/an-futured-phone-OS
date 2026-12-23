@@ -147,35 +147,61 @@ static int update(const mos_pmic_bus *bus, u32 reg, u32 mask, u32 value)
     return bus->write(bus->ctx, reg, ((v & ~mask) | (value & mask)) & 0xffffu) != 0 ? -1 : 0;
 }
 
-static void wait_ms(const mos_pmic_bus *bus, u32 ms)
+static int do_step(const mos_pmic_bus *bus, const step *p)
 {
-    /* one more than asked: the clock may be about to step */
-    const u32 t0 = bus->millis(bus->ctx);
-    while (ms != 0 && bus->millis(bus->ctx) - t0 <= ms) {
-    }
-}
-
-/* Runs the steps; with keep_going an error does not stop the rest (closing). */
-static int run(const mos_pmic_bus *bus, const step *p, int n, int keep_going)
-{
-    int rc = MOS_SPK_OK;
-    for (int i = 0; i < n; i++) {
-        int bad = update(bus, p[i].reg, p[i].mask, p[i].pulse ? p[i].mask : p[i].value);
-        if (p[i].pulse) {
-            bad |= update(bus, p[i].reg, p[i].mask, 0);
-        }
-        if (bad) {
-            rc = MOS_SPK_ERR_BUS;
-            if (!keep_going) {
-                return rc;
-            }
-        }
-        wait_ms(bus, p[i].wait);
+    int rc = update(bus, p->reg, p->mask, p->pulse ? p->mask : p->value);
+    if (p->pulse) {
+        rc |= update(bus, p->reg, p->mask, 0);
     }
     return rc;
 }
 
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
+
+/* Runs steps up to the next wait that is not over. */
+static int advance(mos_spk *s, int job, const step *p, int n)
+{
+    const mos_pmic_bus *bus = s->bus;
+    if (s->job != job) {
+        s->job = job;
+        s->at = 0;
+        s->wait = 0;
+    }
+    for (;;) {
+        /* one more than asked: the clock may be about to step */
+        if (s->wait != 0 && bus->millis(bus->ctx) - s->wait_from <= s->wait) {
+            return MOS_SPK_MORE;
+        }
+        s->wait = 0;
+        if (s->at >= n) {
+            s->job = 0;
+            return MOS_SPK_OK;
+        }
+        if (do_step(bus, &p[s->at]) != 0) {
+            s->job = 0;
+            return MOS_SPK_ERR_BUS;
+        }
+        s->wait = p[s->at++].wait;
+        s->wait_from = bus->millis(bus->ctx);
+    }
+}
+
+/* Closing waits (once, 11 ms), and an error does not stop the rest. */
+static int run_close(const mos_pmic_bus *bus)
+{
+    int rc = MOS_SPK_OK;
+    for (int i = 0; i < COUNT(k_close); i++) {
+        if (do_step(bus, &k_close[i]) != 0) {
+            rc = MOS_SPK_ERR_BUS;
+        }
+        const u32 t0 = bus->millis(bus->ctx);
+        while (k_close[i].wait != 0 && bus->millis(bus->ctx) - t0 <= k_close[i].wait) {
+        }
+    }
+    return rc;
+}
+
+enum { JOB_PREPARE = 1, JOB_OPEN = 2 };
 
 static int restore(mos_spk *s)
 {
@@ -188,20 +214,17 @@ static int restore(mos_spk *s)
     return rc;
 }
 
-int mos_spk_prepare(mos_spk *s, const mos_pmic_bus *bus)
+/* Is it an SC2720, and is nobody else using its sound outputs? Notes every
+ * register as it was. */
+static int look(mos_spk *s)
 {
-    if (s->prepared) {
-        return MOS_SPK_OK;
-    }
-    s->bus = bus;
-    s->open = 0;
-    if (!mos_sc2720_probe(bus)) {
+    if (!mos_sc2720_probe(s->bus)) {
         return MOS_SPK_ERR_BUS;
     }
     u32 rst = 0, cdc2 = 0, cdc3 = 0;
     for (int i = 0; i < MOS_SPK_SAVED; i++) {
         u32 v = 0;
-        if (bus->read(bus->ctx, k_touched[i].reg, &v) != 0) {
+        if (s->bus->read(s->bus->ctx, k_touched[i].reg, &v) != 0) {
             return MOS_SPK_ERR_BUS;
         }
         s->saved[i] = (u16)v;
@@ -212,13 +235,28 @@ int mos_spk_prepare(mos_spk *s, const mos_pmic_bus *bus)
     if ((rst & RST_AUDIO) || (cdc2 & CDC2_OUTPUTS) || (cdc3 & CDC3_OUTPUT_MIXERS)) {
         return MOS_SPK_ERR_BUSY;        /* left as found */
     }
-    const int rc = run(bus, k_prepare, COUNT(k_prepare), 0);
-    if (rc != MOS_SPK_OK) {
-        (void)restore(s);
-        return rc;
-    }
-    s->prepared = 1;
     return MOS_SPK_OK;
+}
+
+int mos_spk_prepare(mos_spk *s, const mos_pmic_bus *bus)
+{
+    if (s->prepared) {
+        return MOS_SPK_OK;
+    }
+    if (s->job != JOB_PREPARE) {
+        s->bus = bus;
+        s->open = 0;
+        const int rc = look(s);
+        if (rc != MOS_SPK_OK) {
+            return rc;
+        }
+    }
+    const int rc = advance(s, JOB_PREPARE, k_prepare, COUNT(k_prepare));
+    if (rc < 0) {
+        (void)restore(s);
+    }
+    s->prepared = rc == MOS_SPK_OK;
+    return rc;
 }
 
 int mos_spk_open(mos_spk *s)
@@ -229,7 +267,10 @@ int mos_spk_open(mos_spk *s)
     if (s->open) {
         return MOS_SPK_OK;
     }
-    int rc = run(s->bus, k_open, COUNT(k_open), 0);
+    int rc = advance(s, JOB_OPEN, k_open, COUNT(k_open));
+    if (rc == MOS_SPK_MORE) {
+        return rc;
+    }
     if (rc == MOS_SPK_OK) {
         u32 v = 0;
         const u32 want = CDC2_DAS_EN | CDC2_PA_EN;
@@ -240,7 +281,7 @@ int mos_spk_open(mos_spk *s)
         }
     }
     if (rc != MOS_SPK_OK) {
-        (void)run(s->bus, k_close, COUNT(k_close), 1);
+        (void)run_close(s->bus);
         return rc;
     }
     s->open = 1;
@@ -252,7 +293,7 @@ int mos_spk_close(mos_spk *s)
     if (!s->prepared || !s->open) {
         return MOS_SPK_OK;
     }
-    const int rc = run(s->bus, k_close, COUNT(k_close), 1);
+    const int rc = run_close(s->bus);
     if (rc == MOS_SPK_OK) {
         s->open = 0;                    /* otherwise the next call tries again */
     }
@@ -264,6 +305,7 @@ int mos_spk_off(mos_spk *s)
     if (!s->prepared) {
         return MOS_SPK_OK;
     }
+    s->job = 0;
     int rc = mos_spk_close(s);
     const int r2 = restore(s);
     if (rc == MOS_SPK_OK) {

@@ -28,17 +28,17 @@ from unicorn import (UC_ARCH_ARM, UC_ERR_FETCH_UNMAPPED, UC_ERR_READ_UNMAPPED,
 from unicorn.arm_const import (UC_ARM_REG_CP_REG, UC_ARM_REG_CPSR, UC_ARM_REG_LR, UC_ARM_REG_PC,
                                UC_ARM_REG_SP, UC_ARM_REG_SPSR, UC_CPU_ARM_CORTEX_A7)
 
-INSN_PER_US = 60            # a rough Cortex-A7 at 1 GHz with slow memory
 WFI = 0xE320F003
 KEYS = {"up": 0x04, "down": 0x05, "left": 0x06, "right": 0x07, "ok": 0x01, "sl": 0x08, "sr": 0x09,
         "star": 0x2A, "hash": 0x23, **{str(i): 0x30 + i for i in range(10)}}
 
 
 class Emu:
-    def __init__(self, elf, keymap, verbose=False, card=None):
+    def __init__(self, elf, keymap, verbose=False, card=None, mips=60):
         self.uc = uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         uc.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A7)
         self.verbose = verbose
+        self.mips = mips
         self.us = 3_000_000.0       # the boot chain ran for a while
         self.insns = 0
         self.keymap = keymap
@@ -54,6 +54,7 @@ class Emu:
         self.pmic_log = []
         self.adi_addr = 0
         self.gate_on = {}
+        self.remap = []
         self.fifo = [[], []]        # DAC0 right, DAC1 left
         self.fifo_pos = [[0, 0], [0, 0]]    # read, write pointers
         self.audio_t = None
@@ -283,12 +284,13 @@ class Emu:
                 ("vbc", 0x40020000, 0x2000, eb0 & 7 << 17 == 7 << 17),
                 ("pike2", 0x40050000, 0x1000,
                  eb0 & 1 << 11 and self.regs.get(0x402E0134, 0) & 1 << 11)):
-            if on and not self.gate_on.get(name):
-                self.mmio(base, size)
-                self.gate_on[name] = True
-            elif not on and self.gate_on.get(name):
-                self.uc.mem_unmap(base, size)
-                self.gate_on[name] = False
+            if bool(on) != bool(self.gate_on.get(name)):
+                # Changing the memory map from inside a register write upsets
+                # Unicorn (a stray prefetch abort with the MMU on): stop here,
+                # and let run_until do it before the next instruction.
+                self.gate_on[name] = bool(on)
+                self.remap.append((bool(on), base, size))
+                self.uc.emu_stop()
         if self.regs.get(0x402E0008, 0) & 3 << 18:  # AUD and VBC held in reset
             for r in [r for r in self.regs if 0x40000000 <= r < 0x40022000]:
                 del self.regs[r]
@@ -378,7 +380,7 @@ class Emu:
             if not uc.reg_read(UC_ARM_REG_CPSR) & 0x80 and self.irq_line():
                 self.enter(0x12, 0x18, self.pc + 4)
                 self.irqs += 1
-            count = int(slice_us * INSN_PER_US)
+            count = int(slice_us * self.mips)
             before = self.us
             try:
                 uc.emu_start(self.pc, 0, count=count)
@@ -391,8 +393,17 @@ class Emu:
                 if e.errno == UC_ERR_FETCH_UNMAPPED:
                     self.enter(0x17, 0x0C, self.pc + 4)
                     continue
+                dfsr = uc.reg_read(UC_ARM_REG_CP_REG, (15, 0, 0, 5, 0, 0, 0))
+                dfar = uc.reg_read(UC_ARM_REG_CP_REG, (15, 0, 0, 6, 0, 0, 0))
+                print("DFSR %08x DFAR %08x CPSR %08x" % (dfsr, dfar, uc.reg_read(UC_ARM_REG_CPSR)))
                 raise SystemExit("CPU error %s at pc %08x, %.1f ms\n%s" %
                                  (e, self.pc, self.ms(), self.log.decode("utf8", "replace")))
+            for on, base, size in self.remap:
+                if on:
+                    self.mmio(base, size)
+                else:
+                    uc.mem_unmap(base, size)
+            self.remap = []
             self.insns += count
             self.us = max(self.us, before + slice_us)
             prev, = struct.unpack("<I", bytes(uc.mem_read(self.pc - 4, 4)))
@@ -457,12 +468,14 @@ def main():
     ap.add_argument("--keys", default="", help="ms:key,... each held 80 ms; pwr for the power key")
     ap.add_argument("--shot", action="append", default=[], help="ms:file.png")
     ap.add_argument("--wav")
+    ap.add_argument("--mips", type=float, default=60,
+                    help="CPU speed; 60 is about a Cortex-A7 without its data cache, 400 with it")
     ap.add_argument("--card", help="FAT image for the card slot (tools/mkfatimg.py); not changed")
     ap.add_argument("--align", action="store_true", help="report unaligned RAM accesses (slow)")
     a = ap.parse_args()
     emu = Emu(a.elf, read_keymap(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
               "align" if a.align else False,
-              bytearray(open(a.card, "rb").read()) if a.card else None)
+              bytearray(open(a.card, "rb").read()) if a.card else None, a.mips)
     events = []
     for k in filter(None, a.keys.split(",")):
         t, name, *hold = k.split(":")

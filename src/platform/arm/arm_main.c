@@ -100,7 +100,7 @@ static int g_swallow_keys;
 
 static int arm_key_poll(void)
 {
-    t117_audio_poll(0);         /* here too: a Java game loops in this hook */
+    t117_audio_poll();          /* here too: a Java game loops in this hook */
     if (g_swallow_keys) {
         int action;
         while (ta1272_key_event(t117_millis(), &action) != MOS_KEY_NONE) {
@@ -425,9 +425,9 @@ static int diag_line(int i, char *out, int cap)
             if (a.error < 0 && a.error >= -5) {
                 mos_snprintf(out, (size_t)cap, "Loa: không bật được (%s)", k_why[-a.error]);
             } else {
-                mos_snprintf(out, (size_t)cap, "Loa: %s · âm lượng %d · %u lần bật · hụt %u/%u",
+                mos_snprintf(out, (size_t)cap, "Loa: %s · âm lượng %d · %u lần bật · hụt %u/%u · đệm %u ms",
                              a.on ? "đang bật" : "nghỉ", mos_audio_level(), (unsigned)a.starts,
-                             (unsigned)a.underruns, (unsigned)a.missed);
+                             (unsigned)a.underruns, (unsigned)a.missed, (unsigned)a.ahead_ms);
             }
             return 1;
         }
@@ -544,6 +544,9 @@ static int diag_key_fn(int key)
     if (key == MOS_KEY_3) {
         /* C major chord and its octave; louder than a key click */
         static const u16 k_chord[4] = {523, 659, 784, 1047};
+        if (!mos_audio_output()) {
+            (void)t117_audio_init();    /* it failed before: try again */
+        }
         for (int i = 0; i < 4; i++) {
             mos_audio_tone(k_chord[i], 900, 110, MOS_WAVE_TRIANGLE);
         }
@@ -766,6 +769,7 @@ static void fault_report(const t117_fault_info *f)
         mos_log("r%d %08x%s", i, (unsigned)f->regs[i], i % 4 == 3 || i == 12 ? "\n" : "  ");
     }
     arm_vibrate_set(0);
+    mos_audio_set_output(0);        /* nothing may start or feed the speaker now */
     if (g_fb.pixels != MOS_NULL) {
         mos_fb_fill(&g_fb, 0, 0, MOS_PANEL_W, MOS_PANEL_H, MOS_RGB565(110, 12, 24));
         mos_fb_text(&g_fb, 12, 24, "OS STOPPED", white, 3);
@@ -864,7 +868,7 @@ int kmain(void)
             mos_usblog_poll(&g_usblog, t117_usb_log_port(), g_log_ring, sizeof(g_log_ring),
                             g_log_len);
             mos_shell_tick(&g_ui, t117_millis());   /* alarm vibration keeps going */
-            t117_audio_poll(1);
+            t117_audio_poll();
             step_game();
             continue;
         }
@@ -899,7 +903,7 @@ int kmain(void)
             } else if (action == MOS_UI_EXIT) {
                 mos_log("exit requested (nothing to return to yet)\n");
             }
-        } else if (g_idle_on && !g_need_redraw && g_ui.anim_phase == 0 &&
+        } else if (g_idle_on && !t117_audio_starting() && !g_need_redraw && g_ui.anim_phase == 0 &&
                    !mos_shell_needs_frames(&g_ui) && !g_loading && g_ui.screen != MOS_SCREEN_SNAKE &&
                    !g_ui.ringing && !(g_ui.torch_on && g_ui.torch_sos) &&
                    !(g_ui.screen == MOS_SCREEN_STOPWATCH && g_ui.stopwatch.running)) {
