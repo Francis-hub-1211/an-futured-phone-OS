@@ -1,5 +1,6 @@
 #include "mos_settings.h"
 
+#include "mos_audio.h"
 #include "mos_platform.h"
 #include "mos_printf.h"
 #include "mos_string.h"
@@ -293,6 +294,8 @@ int mos_settings_item_supported(int group, int item)
     switch (group) {
     case MOS_SET_GROUP_DISPLAY:
         return item < 7; /* brightness and timeout have no platform hook */
+    case MOS_SET_GROUP_SOUND:
+        return item == 0 && mos_audio_output(); /* the volume, where there is a speaker */
     case MOS_SET_GROUP_SYSTEM:
         return 1; /* name, version, hardware, store and reset all work */
     default:
@@ -312,7 +315,8 @@ const char *mos_settings_item_hint(int group, int item)
         }
         return "";
     case MOS_SET_GROUP_SOUND:
-        return "NO AUDIO DRIVER (board.Audio) YET";
+        return mos_audio_output() ? "NOT IN THE OS YET: USE VOLUME"
+                                  : "NO AUDIO DRIVER (board.Audio) YET";
     case MOS_SET_GROUP_STORAGE:
         return "NO FLASH OR FILESYSTEM DRIVER YET";
     case MOS_SET_GROUP_SECURITY:
@@ -370,6 +374,14 @@ void mos_settings_item_value(const mos_settings *cfg, int group, int item, char 
         default:
             bool_text(cfg->show_seconds, out, cap);
             break;
+        }
+        break;
+
+    case MOS_SET_GROUP_SOUND:
+        if (mos_audio_level() == 0) {
+            mos_snprintf(out, (size_t)cap, "OFF");
+        } else {
+            mos_snprintf(out, (size_t)cap, "%d", mos_audio_level());
         }
         break;
 

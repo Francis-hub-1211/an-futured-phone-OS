@@ -1,8 +1,9 @@
 /* Francis's OS - what the OS remembers in small hidden files on the memory
  * card, since nothing is ever written to the phone's flash:
  *
- *   MOS_SD_STATE     the alarm and the Snake record (this file's format). The
- *                    shell keeps it on every platform with a card.
+ *   MOS_SD_STATE     the alarm, the Snake record and the sound volume (this
+ *                    file's format). The shell keeps it on every platform with
+ *                    a card.
  *   MOS_SD_SETTINGS  the unchanged 29-byte Settings blob (mos_settings.h), for
  *                    a platform with no store of its own: the phone plugs
  *                    mos_card_settings_read / _write into mos_platform while a
@@ -24,12 +25,15 @@ typedef struct {
     int alarm_on;
     int alarm_hour, alarm_minute;
     int snake_best;
+    int volume;                 /* 0..9, mos_audio_level */
 } mos_state;
 
-/* "MSTA", version 1, alarm on / hour / minute, record (16 bits), CRC-16 of
- * all before it; numbers little endian. A new layout gets a new version and
- * file name: this one is never changed in place. */
-#define MOS_STATE_LEN 12
+/* "MSTA", version 2, alarm on / hour / minute, record (16 bits), volume,
+ * CRC-16 of all before it; numbers little endian. Version 1 had no volume
+ * (12 bytes) and is still read: the volume in *s then stays. A new layout
+ * gets a new version, never a new meaning for an old one. */
+#define MOS_STATE_LEN 13
+#define MOS_STATE_LEN_V1 12
 void mos_state_encode(const mos_state *s, u8 out[MOS_STATE_LEN]);
 /* 1 when intact and every value is in range; on 0 *s is untouched. */
 int mos_state_decode(mos_state *s, const u8 *src, int len);

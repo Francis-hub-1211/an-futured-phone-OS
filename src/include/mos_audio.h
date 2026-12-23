@@ -4,9 +4,9 @@
  * Everything here is pure computation: it produces 16-bit mono PCM at
  * MOS_AUDIO_RATE when a platform calls mos_audio_render(). Nothing touches
  * hardware. A platform with a sound output (the web emulator today) pulls
- * samples; a platform without one (the TA-1272 payload: no verified audio
- * driver, see docs/hardware/TA1272_AUDIO_RESEARCH.md) never calls render and
- * leaves mos_audio_set_output(0), so callers can skip sound work.
+ * samples, the phone feeds them to its speaker (mos_audio_out.h,
+ * src/platform/arm/t117_audio.c); a platform without one never calls render
+ * and leaves mos_audio_set_output(0), so callers can skip sound work.
  *
  * Integer only (the ARM target is soft-float). Not reentrant: render and the
  * play/stop calls must run on the same thread, or with render masked.
@@ -38,6 +38,15 @@ int mos_audio_output(void);
 void mos_audio_set_master(int vol);
 int mos_audio_master(void);
 
+/* The user's volume, 0 (silent) .. 9, kept across restarts by the shell. It
+ * sets the master volume - except that a platform which turns the volume in
+ * its sound hardware (hw 1) gets full-scale samples for every level but 0. */
+#define MOS_AUDIO_LEVEL_MAX 9
+#define MOS_AUDIO_LEVEL_DEFAULT 6
+void mos_audio_set_level(int level);
+int mos_audio_level(void);
+void mos_audio_set_hw_volume(int hw);
+
 /* Mix the next `frames` samples into out (overwrites). */
 void mos_audio_render(s16 *out, int frames);
 
@@ -47,6 +56,9 @@ int mos_audio_tone(int freq_hz, int ms, int vol, int wave);
 void mos_audio_stop_all(void);
 /* Voices currently producing sound (tones and MIDI notes). */
 int mos_audio_active(void);
+/* 1 while there is something to render: a voice, or a MIDI file that plays
+ * (also in its rests) and is not paused. */
+int mos_audio_busy(void);
 
 /* MIDI (SMF format 0 or 1, ticks-per-quarter timing). The bytes are copied,
  * so the caller's buffer may go away. repeat = number of plays, values < 1

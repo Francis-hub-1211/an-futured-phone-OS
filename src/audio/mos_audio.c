@@ -55,6 +55,8 @@ static voice g_v[MOS_AUDIO_VOICES];
 static u32 g_age;
 static int g_master = 256;
 static int g_output;
+static int g_level = MOS_AUDIO_LEVEL_DEFAULT;
+static int g_hw_volume;
 
 /* ------------------------------------------------------------ voices -- */
 
@@ -129,6 +131,27 @@ void mos_audio_set_master(int vol)
 }
 
 int mos_audio_master(void) { return g_master; }
+
+static void apply_level(void)
+{
+    /* about 4 dB a step, 0 dB at the top */
+    static const u16 k_curve[MOS_AUDIO_LEVEL_MAX + 1] = {0, 6, 10, 16, 25, 40, 64, 102, 161, 256};
+    g_master = g_hw_volume && g_level > 0 ? 256 : k_curve[g_level];
+}
+
+void mos_audio_set_level(int level)
+{
+    g_level = level < 0 ? 0 : (level > MOS_AUDIO_LEVEL_MAX ? MOS_AUDIO_LEVEL_MAX : level);
+    apply_level();
+}
+
+int mos_audio_level(void) { return g_level; }
+
+void mos_audio_set_hw_volume(int hw)
+{
+    g_hw_volume = hw != 0;
+    apply_level();
+}
 
 int mos_audio_tone(int freq_hz, int ms, int vol, int wave)
 {
@@ -508,6 +531,7 @@ void mos_audio_init(void)
     g_playing = 0;
     g_paused = 0;
     g_midi_len = 0;
+    apply_level();
 }
 
 void mos_audio_stop_all(void)
@@ -520,6 +544,8 @@ void mos_audio_stop_all(void)
     }
     g_playing = 0;
 }
+
+int mos_audio_busy(void) { return (g_playing && !g_paused) || mos_audio_active() > 0; }
 
 void mos_audio_render(s16 *out, int frames)
 {

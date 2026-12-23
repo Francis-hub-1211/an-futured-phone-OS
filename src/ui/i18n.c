@@ -68,6 +68,7 @@ static const char *const k_table[][2] = {
     {"NO BACKLIGHT CONTROL IN THE PLATFORM", "Nền tảng chưa điều khiển được đèn nền."},
     {"NO IDLE TIMER IN THE PLATFORM", "Nền tảng chưa có bộ hẹn giờ tắt màn hình."},
     {"NO AUDIO DRIVER (board.Audio) YET", "Chưa có driver âm thanh (board.Audio)."},
+    {"NOT IN THE OS YET: USE VOLUME", "OS chưa có mục này. Hãy dùng Âm lượng."},
     {"NO FLASH OR FILESYSTEM DRIVER YET", "Chưa có driver bộ nhớ flash và hệ thống tệp."},
     {"NO LOCK SCREEN OR SECURE STORE YET", "Chưa có màn hình khoá và kho bảo mật."},
     {"NO STORE HOOK: VALUES LIVE IN RAM", "Không có nơi lưu: cài đặt chỉ nằm trong RAM."},

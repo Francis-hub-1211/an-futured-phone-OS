@@ -763,10 +763,11 @@ static void edit_settle(mos_shell *sh)
  * last (force: also when that was refused). */
 static void state_commit(mos_shell *sh, int force)
 {
-    const mos_state now = {sh->alarm_on, sh->alarm_hour, sh->alarm_minute, sh->snake.best};
+    const mos_state now = {sh->alarm_on, sh->alarm_hour, sh->alarm_minute, sh->snake.best,
+                           mos_audio_level()};
     if (!force && now.alarm_on == sh->stored.alarm_on &&
         now.alarm_hour == sh->stored.alarm_hour && now.alarm_minute == sh->stored.alarm_minute &&
-        now.snake_best == sh->stored.snake_best) {
+        now.snake_best == sh->stored.snake_best && now.volume == sh->stored.volume) {
         return;
     }
     sh->stored = now;
@@ -778,6 +779,7 @@ static void state_commit(mos_shell *sh, int force)
 static void state_sync(mos_shell *sh)
 {
     mos_state card;
+    card.volume = mos_audio_level();    /* kept when the card's file has none */
     if (!mos_sd_present()) {
         return;
     }
@@ -799,6 +801,7 @@ static void state_sync(mos_shell *sh)
             sh->alarm_last = -1;
             sh->snooze_at = -1;
         }
+        mos_audio_set_level(card.volume);
         sh->stored = card;
     }
     state_commit(sh, sh->state_unsaved);
@@ -2203,6 +2206,7 @@ void mos_shell_init(mos_shell *sh)
     mos_settings_load(&sh->cfg);
     mos_settings_encode(&sh->cfg, sh->cfg_stored, (int)sizeof(sh->cfg_stored));
     sh->stored.alarm_hour = sh->alarm_hour;     /* the defaults: nothing to save yet */
+    sh->stored.volume = mos_audio_level();
     mos_settings_app_init(&sh->setapp);
 
     mos_calc_init(&sh->calc);
@@ -2247,6 +2251,7 @@ static void ring_start(mos_shell *sh)
     sh->ring_start = now_ms();
     sh->ring_vibe = 0;
     sh->ring_phase = 0;
+    sh->ring_note = -1;
     if (sh->screen == MOS_SCREEN_LOADING && sh->launch_state == 2) {
         sh->ring_from = sh->screen;     /* a game owns the screen: vibrate only */
         return;
@@ -2352,6 +2357,14 @@ static int sos_lit_at(u32 elapsed_ms)
     return 0;
 }
 
+/* A note, where there is something to play it. */
+static void sound(int hz, int ms, int vol)
+{
+    if (mos_audio_output()) {
+        mos_audio_tone(hz, ms, vol, MOS_WAVE_SQUARE);
+    }
+}
+
 int mos_shell_tick(mos_shell *sh, u32 now_ms)
 {
     if (sh == MOS_NULL) {
@@ -2359,12 +2372,19 @@ int mos_shell_tick(mos_shell *sh, u32 now_ms)
     }
     int changed = 0;
     if (sh->screen == MOS_SCREEN_SNAKE) {
+        const int score = sh->snake.score, state = sh->snake.state;
         changed |= mos_snake_tick(&sh->snake, now_ms);
+        if (sh->snake.score > score) {
+            sound(1319, 70, 150);
+        }
+        if (sh->snake.state != state && sh->snake.state == MOS_SNAKE_OVER) {
+            sound(165, 350, 200);
+        }
     } else if (sh->snake.state == MOS_SNAKE_RUN) {
         sh->snake.state = MOS_SNAKE_PAUSE;  /* left by the power key or an alarm */
     }
-    if (sh->snake.state != MOS_SNAKE_RUN) {
-        state_commit(sh, 0);                /* a new record, once the round stops */
+    if (sh->snake.state != MOS_SNAKE_RUN && sh->screen != MOS_SCREEN_SETTINGS) {
+        state_commit(sh, 0);    /* a new record once the round stops, a new volume */
     }
     if (sh->ringing) {
         const u32 t = now_ms - sh->ring_start;
@@ -2374,6 +2394,13 @@ int mos_shell_tick(mos_shell *sh, u32 now_ms)
         }
         const u32 period = MOS_SHELL_VIBE_ON_MS + MOS_SHELL_VIBE_OFF_MS;
         const int on = t % period < MOS_SHELL_VIBE_ON_MS;
+        /* four rising notes with each vibration; loud enough to wake */
+        static const u16 k_notes[4] = {784, 988, 1175, 1568};
+        const int note = (int)(t / period * 4u + t % period / (MOS_SHELL_VIBE_ON_MS / 4u));
+        if (on && note != sh->ring_note) {
+            sh->ring_note = note;
+            sound(k_notes[t % period / (MOS_SHELL_VIBE_ON_MS / 4u) & 3u], 150, 255);
+        }
         if (on != sh->ring_vibe) {
             sh->ring_vibe = on;
             vibrate(on);

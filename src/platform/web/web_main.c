@@ -505,6 +505,7 @@ WEB_EXPORT("web_init") int web_init(void)
     mos_shell_set_diag(web_diag_line);
     mos_pwrkey_init(&g_pwr);
     mos_audio_init();
+    mos_audio_set_level(MOS_AUDIO_LEVEL_MAX);   /* the computer has a volume of its own */
     mos_shell_init(&g_shell);
     mos_sd_set_ops(&g_sd_ops, MOS_NULL);
     g_have_image = 0;

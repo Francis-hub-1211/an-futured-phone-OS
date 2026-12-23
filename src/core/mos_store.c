@@ -49,32 +49,36 @@ void mos_state_encode(const mos_state *s, u8 out[MOS_STATE_LEN])
     out[1] = 'S';
     out[2] = 'T';
     out[3] = 'A';
-    out[4] = 1;
+    out[4] = 2;
     out[5] = s->alarm_on ? 1 : 0;
     out[6] = (u8)s->alarm_hour;
     out[7] = (u8)s->alarm_minute;
     out[8] = (u8)s->snake_best;
     out[9] = (u8)(s->snake_best >> 8);
-    const u32 crc = crc16(out, 10);
-    out[10] = (u8)crc;
-    out[11] = (u8)(crc >> 8);
+    out[10] = (u8)s->volume;
+    const u32 crc = crc16(out, 11);
+    out[11] = (u8)crc;
+    out[12] = (u8)(crc >> 8);
 }
 
 int mos_state_decode(mos_state *s, const u8 *src, int len)
 {
-    if (s == MOS_NULL || src == MOS_NULL || len != MOS_STATE_LEN || src[0] != 'M' ||
-        src[1] != 'S' || src[2] != 'T' || src[3] != 'A' || src[4] != 1) {
+    if (s == MOS_NULL || src == MOS_NULL || len < MOS_STATE_LEN_V1 || src[0] != 'M' ||
+        src[1] != 'S' || src[2] != 'T' || src[3] != 'A' ||
+        !((src[4] == 1 && len == MOS_STATE_LEN_V1) || (src[4] == 2 && len == MOS_STATE_LEN))) {
         return 0;
     }
+    const int volume = src[4] == 2 ? src[10] : s->volume;
     const int best = src[8] | src[9] << 8;
-    if (crc16(src, 10) != ((u32)src[10] | (u32)src[11] << 8) || src[5] > 1 || src[6] > 23 ||
-        src[7] > 59 || best > MOS_SNAKE_CELLS) {
+    if (crc16(src, len - 2) != ((u32)src[len - 2] | (u32)src[len - 1] << 8) || src[5] > 1 ||
+        src[6] > 23 || src[7] > 59 || best > MOS_SNAKE_CELLS || volume > 9) {
         return 0;
     }
     s->alarm_on = src[5];
     s->alarm_hour = src[6];
     s->alarm_minute = src[7];
     s->snake_best = best;
+    s->volume = volume;
     return 1;
 }
 

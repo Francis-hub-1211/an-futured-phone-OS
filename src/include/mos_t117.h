@@ -38,20 +38,58 @@ const struct mos_blockdev *t117_sd_dev(void);
 const char *t117_sd_state(void);
 u32 t117_sd_errors(void);
 
-/* CPU idle between passes of the main loop (power saving), opt-in from
- * Diagnostics. Uses only architecture-defined parts of the Cortex-A7: the
- * GIC found through CP15 CBAR (distributor at +0x1000, CPU interface at
- * +0x2000, Cortex-A7 MPCore TRM) and the Generic Timer's own interrupts
- * (PPI 29 secure / 30 non-secure physical timer). Interrupts stay masked in
- * the CPU: no handler is needed, the pending timer only wakes WFI.
- * t117_idle_init checks every step and returns 0 when idle can be used, or a
- * negative step: -1 no CBAR, -2 no ARM GIC there, -3 Generic Timer not
- * running, -4 the timer interrupt never reached the GIC as pending.
- * t117_idle sleeps until the timer fires after ms (or sooner on any other
- * enabled interrupt). */
-int t117_idle_init(void);
-void t117_idle(u32 ms);
-u32 t117_idle_info(u32 *periphbase, u32 *timer_khz);
+/* Exception vectors, interrupts and the tick (t117_irq.c). _install first of
+ * all in kmain: until then a CPU fault goes nowhere. */
+void t117_vectors_install(void);
+typedef struct {
+    u32 kind;           /* 1 undefined, 2 stray, 3 code fetch, 4 data access, 7 FIQ */
+    u32 pc, cpsr;
+    u32 status;         /* DFSR, or IFSR for 3 */
+    u32 address;        /* the address that failed */
+    const u32 *regs;    /* r0-r12, sp, lr */
+} t117_fault_info;
+/* fn reports a fault (screen, log) and may stay in there; afterwards the CPU
+ * sleeps for good. */
+void t117_on_fault(void (*fn)(const t117_fault_info *));
+/* Reads a register that may not answer (a block without its clock aborts the
+ * CPU). 0 and the value, or -1. */
+int t117_probe_read(u32 addr, u32 *value);
+
+/* The tick: the UMS9117's own timer interrupting every 2 ms for sound, or
+ * every 10 ms to wake an idle main loop. It runs, and interrupts are enabled,
+ * only while someone uses it. 0 when interrupts really arrive; -1 the timer
+ * does not answer, -2 no interrupt came (then it is off again). */
+#define T117_TICK_AUDIO 1u
+#define T117_TICK_IDLE 2u
+int t117_tick_use(u32 user, int on, void (*audio_tick)(void));
+u32 t117_ticks(void);
+u32 t117_stray_irqs(void);
+/* Sleeps until the next interrupt; returns at once while no tick runs. */
+void t117_idle(void);
+
+/* Speaker (t117_audio.c, mos_spk.h): plays what the mixer has. _init only
+ * looks for the PMIC and tells the mixer there is an output. _poll, called
+ * often from the main loop, opens the amplifier when a sound starts (about
+ * 70 ms), keeps samples ahead of the interrupt, and closes it after a few
+ * quiet seconds; busy = 1 while the loop may be held up longer (a game). */
+enum {
+    T117_AUDIO_BUSY = -1,       /* the sound blocks belong to something else */
+    T117_AUDIO_NO_BLOCK = -2,   /* they do not answer */
+    T117_AUDIO_FIFO = -3,       /* the FIFO did not empty */
+    T117_AUDIO_CODEC = -4,      /* the SC2720 refused */
+    T117_AUDIO_NO_TICK = -5     /* no interrupts to feed it */
+};
+typedef struct {
+    int on;
+    int error;
+    u32 starts;
+    u32 underruns;              /* ticks that found the FIFO empty */
+    u32 fifo_bad;
+    u32 missed;                 /* samples the mixer delivered too late */
+} t117_audio_state;
+int t117_audio_init(void);
+void t117_audio_poll(int busy);
+void t117_audio_info(t117_audio_state *s);
 
 /* System timer, 1 ms per step. */
 u32 t117_millis(void);

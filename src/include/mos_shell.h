@@ -193,6 +193,7 @@ typedef struct {
     u32 ring_start;
     int ring_vibe;
     int ring_phase;
+    int ring_note;      /* last alarm note played */
     /* Snake: the game, and its place in the Games list (after the image's
      * games, before the card shortcuts). */
     mos_snake snake;

@@ -1,3 +1,4 @@
+#include "mos_audio.h"
 #include "mos_settings.h"
 
 #include "mos_fb.h"
@@ -385,6 +386,17 @@ void mos_settings_app_draw(const mos_settings_app *a, const mos_settings *cfg, c
 /* LEFT/RIGHT and OK on a value row. Returns 1 when a value changed. */
 static int change_value(mos_settings *cfg, int group, int item, int dir)
 {
+    if (group == MOS_SET_GROUP_SOUND && item == 0) {
+        /* The volume lives in the mixer; the shell remembers it. It stops at
+         * both ends, and a note lets the user hear the new level. */
+        const int was = mos_audio_level();
+        mos_audio_set_level(was + dir);
+        if (mos_audio_level() == was) {
+            return 0;
+        }
+        mos_audio_tone(1047, 90, 160, MOS_WAVE_TRIANGLE);
+        return 1;
+    }
     if (group != MOS_SET_GROUP_DISPLAY) {
         return 0;
     }

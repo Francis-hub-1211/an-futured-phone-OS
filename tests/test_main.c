@@ -8,7 +8,7 @@
 #include <string.h>
 
 #include "mos_audio.h"
-#include "mos_audio_feed.h"
+#include "mos_audio_out.h"
 #include "mos_board.h"
 #include "mos_cap.h"
 #include "mos_classfile.h"
@@ -19,6 +19,7 @@
 #include "mos_launcher.h"
 #include "mos_shell.h"
 #include "mos_snake.h"
+#include "mos_spk.h"
 #include "mos_usblog.h"
 #include "mos_i18n.h"
 #include "mos_text.h"
@@ -3255,13 +3256,14 @@ static void test_store(void)
     static test_card card;
     static mos_shell sh;
     u8 b[MOS_STATE_LEN];
-    mos_state st = {1, 23, 59, 300}, got = {0, 0, 0, 0};
+    mos_state st = {1, 23, 59, 300, 4}, got = {0, 0, 0, 0, 0};
     mos_state_encode(&st, b);
     CHECK_EQ(mos_state_decode(&got, b, MOS_STATE_LEN), 1);
     CHECK_EQ(got.alarm_on, 1);
     CHECK_EQ(got.alarm_hour, 23);
     CHECK_EQ(got.alarm_minute, 59);
     CHECK_EQ(got.snake_best, 300);
+    CHECK_EQ(got.volume, 4);
     /* any single changed byte is noticed, and leaves the struct alone */
     for (int i = 0; i < MOS_STATE_LEN; i++) {
         b[i] ^= 0x10;
@@ -3271,6 +3273,19 @@ static void test_store(void)
         b[i] ^= 0x10;
     }
     CHECK_EQ(mos_state_decode(&got, b, MOS_STATE_LEN - 1), 0);
+    st.volume = 10;
+    mos_state_encode(&st, b);
+    CHECK_EQ(mos_state_decode(&got, b, MOS_STATE_LEN), 0);
+    st.volume = 9;
+    /* A file from before the volume (commit 9c5d843 wrote this one: 06:45 on,
+     * record 41) still counts, and leaves the volume alone. */
+    static const u8 k_v1[MOS_STATE_LEN_V1] = {'M', 'S', 'T', 'A', 1, 1, 6, 45, 41, 0, 0x7e, 0x2b};
+    got.volume = 3;
+    CHECK_EQ(mos_state_decode(&got, k_v1, MOS_STATE_LEN_V1), 1);
+    CHECK_EQ(got.alarm_hour, 6);
+    CHECK_EQ(got.alarm_minute, 45);
+    CHECK_EQ(got.snake_best, 41);
+    CHECK_EQ(got.volume, 3);
     st.alarm_hour = 24;                 /* intact but out of range */
     mos_state_encode(&st, b);
     CHECK_EQ(mos_state_decode(&got, b, MOS_STATE_LEN), 0);
@@ -3293,7 +3308,7 @@ static void test_store(void)
     /* A card with another alarm comes: the one just set wins and is kept,
      * the card's better record stays. */
     card.inserted = 1;
-    const mos_state old = {0, 9, 0, 41};
+    const mos_state old = {0, 9, 0, 41, 2};
     CHECK_EQ(mos_state_save(&old), 1);
     CHECK_EQ(card.writes, 1);
     mos_shell_sd_changed(&sh);
@@ -3383,6 +3398,135 @@ static void test_store(void)
     mos_shell_handle(&sh, MOS_KEY_POWER);
     CHECK_EQ(g_store_writes, stores + 1);
     g_store_len = 0;
+    mos_sd_set_ops(MOS_NULL, MOS_NULL);
+}
+
+/* The volume row, the alarm's melody and Snake's sounds. */
+static void test_shell_sound(void)
+{
+    static test_card card;
+    static mos_shell sh;
+    mos_state got;
+    char text[32];
+    memset(&card, 0, sizeof(card));
+    card.inserted = 1;
+    mos_sd_set_ops(&k_test_card_ops, &card);
+    mos_audio_init();
+    mos_audio_set_level(MOS_AUDIO_LEVEL_DEFAULT);
+
+    /* Without a speaker the row says so and nothing makes a sound. */
+    mos_audio_set_output(0);
+    CHECK_EQ(mos_settings_item_supported(MOS_SET_GROUP_SOUND, 0), 0);
+    mos_shell_init(&sh);
+    mos_shell_sd_changed(&sh);
+    mos_shell_set_time(&sh, 2026, 12, 23, 6, 59, 58);
+    sh.alarm_on = 1;
+    mos_shell_set_time(&sh, 2026, 12, 23, 7, 0, 0);
+    CHECK_EQ(sh.ringing, 1);
+    mos_shell_tick(&sh, sh.ring_start + 10);
+    CHECK_EQ(mos_audio_busy(), 0);
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.ringing, 0);
+    mos_audio_set_output(1);
+    CHECK_EQ(mos_settings_item_supported(MOS_SET_GROUP_SOUND, 0), 1);
+    CHECK_EQ(mos_settings_item_supported(MOS_SET_GROUP_SOUND, 1), 0);
+
+    /* Settings > Sound > Volume: right is louder, it stops at the ends, each
+     * step can be heard, and the card gets it once, on leaving. */
+    mos_shell_init(&sh);
+    mos_shell_sd_changed(&sh);
+    const int writes = card.writes;
+    sh.screen = MOS_SCREEN_SETTINGS;
+    sh.setapp.level = 1;
+    sh.setapp.group = MOS_SET_GROUP_SOUND;
+    sh.setapp.item = 0;
+    mos_audio_stop_all();
+    mos_audio_init();
+    mos_shell_handle(&sh, MOS_KEY_RIGHT);
+    CHECK_EQ(mos_audio_level(), MOS_AUDIO_LEVEL_DEFAULT + 1);
+    CHECK_EQ(mos_audio_busy(), 1);
+    mos_settings_item_value(&sh.cfg, MOS_SET_GROUP_SOUND, 0, text, sizeof(text));
+    CHECK_STR(text, "7");
+    for (int i = 0; i < 12; i++) {
+        mos_shell_handle(&sh, MOS_KEY_RIGHT);
+        mos_shell_tick(&sh, (u32)i * 50u);
+    }
+    CHECK_EQ(mos_audio_level(), 9);
+    for (int i = 0; i < 12; i++) {
+        mos_shell_handle(&sh, MOS_KEY_LEFT);
+        mos_shell_tick(&sh, 1000u + (u32)i * 50u);
+    }
+    CHECK_EQ(mos_audio_level(), 0);
+    mos_settings_item_value(&sh.cfg, MOS_SET_GROUP_SOUND, 0, text, sizeof(text));
+    CHECK_STR(text, "OFF");
+    mos_shell_handle(&sh, MOS_KEY_RIGHT);
+    mos_shell_handle(&sh, MOS_KEY_RIGHT);
+    CHECK_EQ(card.writes, writes);
+    mos_shell_handle(&sh, MOS_KEY_POWER);
+    mos_shell_tick(&sh, 2000);
+    mos_shell_tick(&sh, 2001);
+    CHECK_EQ(card.writes, writes + 1);
+    CHECK_EQ(mos_state_load(&got), 1);
+    CHECK_EQ(got.volume, 2);
+    /* Restart: the volume comes back from the card. */
+    mos_audio_set_level(MOS_AUDIO_LEVEL_DEFAULT);
+    mos_shell_init(&sh);
+    mos_shell_sd_changed(&sh);
+    CHECK_EQ(mos_audio_level(), 2);
+
+    /* Snake: eating and the end each make one sound. */
+    mos_audio_init();
+    sh.screen = MOS_SCREEN_SNAKE;
+    mos_snake_reset(&sh.snake, 1);
+    mos_snake_key(&sh.snake, MOS_KEY_UP, 5000);
+    CHECK_EQ(sh.snake.state, MOS_SNAKE_RUN);
+    sh.snake.food_x = 0;                        /* out of the way */
+    sh.snake.food_y = 0;
+    int notes = 0;
+    for (u32 t = 5000; t < 60000 && sh.snake.state == MOS_SNAKE_RUN; t += 20) {
+        mos_shell_tick(&sh, t);
+        notes += mos_audio_busy();
+        mos_audio_init();
+    }
+    CHECK_EQ(sh.snake.state, MOS_SNAKE_OVER);
+    CHECK_EQ(notes, 1);                         /* hit the wall, ate nothing */
+    CHECK_EQ(sh.snake.score, 0);
+    mos_snake_reset(&sh.snake, 1);
+    mos_snake_key(&sh.snake, MOS_KEY_UP, 60000);
+    sh.snake.food_x = sh.snake.bx[sh.snake.head];
+    sh.snake.food_y = sh.snake.by[sh.snake.head] - 1;
+    mos_shell_tick(&sh, 60000 + sh.snake.step_ms);
+    CHECK_EQ(sh.snake.score, 1);
+    CHECK_EQ(mos_audio_busy(), 1);
+    sh.snake.state = MOS_SNAKE_OVER;
+    mos_audio_init();
+
+    /* The alarm: four notes in each vibration, then a rest, until a key. */
+    mos_shell_init(&sh);
+    sh.alarm_on = 1;
+    sh.alarm_hour = 7;
+    sh.alarm_minute = 0;
+    mos_shell_set_time(&sh, 2026, 12, 23, 6, 59, 59);
+    mos_shell_set_time(&sh, 2026, 12, 23, 7, 0, 0);
+    CHECK_EQ(sh.ringing, 1);
+    notes = 0;
+    int in_rest = 0;
+    const u32 period = MOS_SHELL_VIBE_ON_MS + MOS_SHELL_VIBE_OFF_MS;
+    for (u32 t = 0; t < 3u * period; t += 10) {
+        mos_audio_init();
+        mos_shell_tick(&sh, sh.ring_start + t);
+        notes += mos_audio_busy();
+        in_rest += mos_audio_busy() && t % period >= MOS_SHELL_VIBE_ON_MS;
+    }
+    CHECK_EQ(notes, 12);
+    CHECK_EQ(in_rest, 0);
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.ringing, 0);
+    mos_audio_init();
+    mos_shell_tick(&sh, sh.ring_start + 3u * period);
+    CHECK_EQ(mos_audio_busy(), 0);
+    mos_audio_set_output(0);
+    mos_audio_set_level(MOS_AUDIO_LEVEL_DEFAULT);
     mos_sd_set_ops(MOS_NULL, MOS_NULL);
 }
 
@@ -5015,62 +5159,317 @@ static void test_audio(void)
     CHECK_EQ(mos_audio_active(), 0);
 }
 
-/* ------------------------------------------------------- audio feed -- */
+/* -------------------------------------- from the mixer to the speaker -- */
 
-static void test_audio_feed(void)
+static void test_audio_level(void)
 {
-    enum { NB = 4, FR = 160 };
-    static s16 store[2 + NB * FR + 2];
-    const s16 G = (s16)0x5A5A;
-    store[0] = store[1] = G;                 /* guard bytes before */
-    store[2 + NB * FR] = store[3 + NB * FR] = G; /* and after */
-    s16 *buf = store + 2;
-    mos_audio_feed feed;
+    mos_audio_init();
+    mos_audio_set_hw_volume(0);
+    int last = -1;
+    for (int l = 0; l <= MOS_AUDIO_LEVEL_MAX; l++) {
+        mos_audio_set_level(l);
+        CHECK_EQ(mos_audio_level(), l);
+        CHECK(mos_audio_master() > last);       /* every step is louder */
+        last = mos_audio_master();
+    }
+    CHECK_EQ(last, 256);
+    mos_audio_set_level(99);
+    CHECK_EQ(mos_audio_level(), MOS_AUDIO_LEVEL_MAX);
+    mos_audio_set_level(-5);
+    CHECK_EQ(mos_audio_level(), 0);
+    CHECK_EQ(mos_audio_master(), 0);
+    /* The volume in hardware: full-scale samples, except when silent. */
+    mos_audio_set_hw_volume(1);
+    CHECK_EQ(mos_audio_master(), 0);
+    mos_audio_set_level(1);
+    CHECK_EQ(mos_audio_master(), 256);
+    mos_audio_set_hw_volume(0);
+    CHECK(mos_audio_master() < 256);
+    /* Starting the mixer again keeps what the user chose. */
+    const int m = mos_audio_master();
+    mos_audio_init();
+    CHECK_EQ(mos_audio_level(), 1);
+    CHECK_EQ(mos_audio_master(), m);
+    CHECK_EQ(mos_audio_busy(), 0);
+    CHECK(mos_audio_tone(1000, 20, 200, MOS_WAVE_SQUARE) >= 0);
+    CHECK_EQ(mos_audio_busy(), 1);
+    s16 b[160];
+    for (int i = 0; i < 100 && mos_audio_busy(); i++) {
+        mos_audio_render(b, 160);
+    }
+    CHECK_EQ(mos_audio_busy(), 0);
+    mos_audio_set_level(MOS_AUDIO_LEVEL_DEFAULT);
+}
+
+static void test_audio_out(void)
+{
+    static mos_audio_out o;
+    static s16 pcm[MOS_AUDIO_OUT_RATE];     /* one second at 48 kHz */
 
     mos_audio_init();
     mos_audio_set_master(256);
-    mos_audio_set_output(1);
+    mos_audio_out_init(&o);
+    CHECK_EQ(mos_audio_out_queued(&o), 0u);
+    /* Dry and silent: silence, and it is counted. */
+    mos_audio_out_pull(&o, pcm, 30);
+    for (int i = 0; i < 30; i++) {
+        CHECK_EQ(pcm[i], 0);
+    }
+    CHECK_EQ(o.missed, 10u);
 
-    CHECK_EQ(mos_audio_feed_init(&feed, buf, 1, FR), 0);   /* nbuf < 2 */
-    CHECK_EQ(mos_audio_feed_init(&feed, buf, NB, 0), 0);   /* frames < 1 */
-    CHECK_EQ(mos_audio_feed_init(MOS_NULL, buf, NB, FR), 0);
-    CHECK_EQ(mos_audio_feed_init(&feed, buf, NB, FR), 1);
+    /* Fill makes what is missing and never more than the ring holds. */
+    CHECK_EQ(mos_audio_out_fill(&o, 1000), 1000u);
+    CHECK_EQ(mos_audio_out_fill(&o, 1000), 0u);
+    CHECK_EQ(mos_audio_out_fill(&o, 1001), 1u);
+    CHECK_EQ(mos_audio_out_fill(&o, 1000000), MOS_AUDIO_OUT_RING - 1001u);
+    CHECK_EQ(mos_audio_out_queued(&o), MOS_AUDIO_OUT_RING);
 
-    /* Idle: priming renders silence, and completions stay silent and count up. */
-    mos_audio_stop_all();
-    mos_audio_feed_prime(&feed);
-    CHECK_EQ((const s16 *)mos_audio_feed_next_buffer(&feed), buf);
-    CHECK(mos_audio_feed_on_complete(&feed) >= 1);
-    CHECK(mos_audio_feed_on_complete(&feed) >= 2);
+    /* A 1000 Hz tone, taken in odd pieces while the ring is topped up: it is
+     * still 1000 Hz at 48 kHz, whole, and past both wraps of the ring. The
+     * counters start just below the wrap of 32 bits. */
+    mos_audio_out_init(&o);
+    o.head = o.tail = 0xffffff00u;
+    CHECK(mos_audio_tone(1000, 2000, 200, MOS_WAVE_TRIANGLE) >= 0);
+    int at = 0;
+    for (int k = 1; at < MOS_AUDIO_OUT_RATE; k = k % 97 + 1) {
+        mos_audio_out_fill(&o, 256);
+        const int n = at + k > MOS_AUDIO_OUT_RATE ? MOS_AUDIO_OUT_RATE - at : k;
+        mos_audio_out_pull(&o, pcm + at, n);
+        at += n;
+    }
+    CHECK_EQ(o.missed, 0u);
+    int rises = 0, step = 0, peak = 0;
+    for (int i = 4801; i < MOS_AUDIO_OUT_RATE; i++) {
+        rises += pcm[i - 1] < 0 && pcm[i] >= 0;
+        const int d = pcm[i] > pcm[i - 1] ? pcm[i] - pcm[i - 1] : pcm[i - 1] - pcm[i];
+        step = d > step ? d : step;
+        peak = pcm[i] > peak ? pcm[i] : peak;
+    }
+    CHECK(rises >= 899 && rises <= 901);    /* 0.9 s */
+    CHECK(peak > 2000);
+    CHECK(step < peak / 6);                 /* no jump anywhere: a triangle moves
+                                               1/12 of its peak each sample */
 
-    /* A long tone: refilled buffers carry sound, so the silence count is 0 and
-     * next_buffer walks the ring. */
-    CHECK(mos_audio_tone(1000, 5000, 200, MOS_WAVE_SQUARE) >= 0);
-    mos_audio_feed_prime(&feed);
-    int nonsilent = 0;
-    for (int i = 0; i < NB; i++) {
-        const s16 *nb = mos_audio_feed_next_buffer(&feed);
-        CHECK_EQ(nb, buf + i * FR);
-        if (mos_audio_feed_on_complete(&feed) == 0) {
-            nonsilent++;
+    /* Dry in the middle of a tone: it fades, it does not stop dead. */
+    for (int sign = -1; sign <= 1; sign += 2) {
+        mos_audio_out_init(&o);
+        o.ring[0] = o.ring[1] = (s16)(sign * 24000);
+        o.head = 2;
+        mos_audio_out_pull(&o, pcm, 606);
+        CHECK_EQ(pcm[3], sign * 24000);
+        for (int i = 4; i < 606; i++) {
+            const int d = sign * (pcm[i - 1] - pcm[i]);
+            CHECK(d >= 0 && d <= 24000 / 8 / 3 + 1);
+        }
+        CHECK_EQ(pcm[605], 0);
+        CHECK_EQ(o.missed, 200u);
+    }
+
+    /* The high-pass: a 60 Hz tone comes out much smaller, 2 kHz does not. */
+    int level[2];
+    for (int k = 0; k < 2; k++) {
+        mos_audio_init();
+        mos_audio_set_master(256);
+        mos_audio_out_init(&o);
+        CHECK(mos_audio_tone(k ? 2000 : 60, 1000, 200, MOS_WAVE_TRIANGLE) >= 0);
+        level[k] = 0;
+        for (int i = 0; i < 100; i++) {
+            mos_audio_out_fill(&o, 160);
+            mos_audio_out_pull(&o, pcm, 480);
+            for (int j = 0; i > 20 && i < 90 && j < 480; j++) {
+                level[k] = pcm[j] > level[k] ? pcm[j] : level[k];
+            }
         }
     }
-    CHECK(nonsilent >= NB - 1);
-    CHECK_EQ((const s16 *)mos_audio_feed_next_buffer(&feed), buf); /* wrapped */
+    CHECK(level[0] * 3 < level[1]);
 
-    /* After the sound stops and releases, completions report rising silence. */
-    mos_audio_stop_all();
-    for (int i = 0; i < NB + 2; i++) {
-        mos_audio_feed_on_complete(&feed);
+    /* The loudest the mixer can do, squares into its limit: each edge goes
+     * past full scale after the filter, which clips and does not wrap round. */
+    mos_audio_init();
+    mos_audio_set_master(256);
+    mos_audio_out_init(&o);
+    for (int i = 0; i < MOS_AUDIO_VOICES; i++) {
+        mos_audio_tone(300, 500, 255, MOS_WAVE_SQUARE);
     }
-    const u32 a = mos_audio_feed_on_complete(&feed);
-    const u32 b = mos_audio_feed_on_complete(&feed);
-    CHECK(b == a + 1);
+    int flips = 0, top = 0;
+    for (int i = 0; i < 30; i++) {
+        mos_audio_out_fill(&o, 160);
+        mos_audio_out_pull(&o, pcm, 480);
+        for (int j = 1; j < 480; j++) {
+            flips += (pcm[j] > 0) != (pcm[j - 1] > 0);
+            top = pcm[j] > top ? pcm[j] : top;
+        }
+    }
+    CHECK(flips <= 185);                    /* 600 a second in 0.3 s: 180 */
+    CHECK_EQ(top, 32767);
+    mos_audio_init();
+}
 
-    /* The guard samples on both sides were never touched. */
-    CHECK(store[0] == G && store[1] == G);
-    CHECK(store[2 + NB * FR] == G && store[3 + NB * FR] == G);
-    mos_audio_set_output(0);
+/* The codec and the speaker amplifier, against a register model that records
+ * the order of events and can fail. */
+typedef struct {
+    fake_pmic f;
+    int seq;
+    int das_at, pa_at, mix_at;      /* when each bit came on */
+    int pa_off_at, mix_off_at;
+    int fail_at;                    /* this write and later ones fail, 0 = none */
+    int pa_dead;                    /* the amplifier enable does not stay set */
+    int headphones;                 /* a headphone output was ever switched on */
+    u32 waited;
+} fake_codec;
+
+static int fake_codec_read(void *ctx, u32 reg, u32 *value)
+{
+    return fake_pmic_read(&((fake_codec *)ctx)->f, reg, value);
+}
+
+static int fake_codec_write(void *ctx, u32 reg, u32 value)
+{
+    fake_codec *c = (fake_codec *)ctx;
+    c->seq++;
+    if (c->fail_at && c->seq >= c->fail_at) {
+        return -1;
+    }
+    const u32 was = reg < 0x1000u ? c->f.reg[reg] : 0;
+    if (reg == 0x724u) {
+        c->das_at = !(was >> 13 & 1) && (value >> 13 & 1) ? c->seq : c->das_at;
+        c->pa_at = !(was & 1) && (value & 1) ? c->seq : c->pa_at;
+        c->pa_off_at = (was & 1) && !(value & 1) ? c->seq : c->pa_off_at;
+        c->headphones |= (value & 0x1ffeu) != 0;
+        value &= c->pa_dead ? ~1u : ~0u;
+    }
+    if (reg == 0x728u) {
+        c->mix_at = !(was >> 6 & 1) && (value >> 6 & 1) ? c->seq : c->mix_at;
+        c->mix_off_at = (was >> 6 & 1) && !(value >> 6 & 1) ? c->seq : c->mix_off_at;
+        c->headphones |= (value & 0x380u) != 0;
+    }
+    return fake_pmic_write(&c->f, reg, value);
+}
+
+static u32 fake_codec_millis(void *ctx)
+{
+    return fake_pmic_millis(&((fake_codec *)ctx)->f);
+}
+
+static void fake_codec_reset(fake_codec *c, u32 fill)
+{
+    memset(c, 0, sizeof(*c));
+    fake_pmic_reset(&c->f);
+    /* something in every bit this driver does not own, to see it survives */
+    for (u32 r = 0x700u; r < 0x780u; r += 4) {
+        c->f.reg[r] = fill;
+    }
+    c->f.reg[0x724u] = 0x4000u;
+    c->f.reg[0x728u] = 0x2420u;
+    c->f.reg[0xc14u] = 0x4001u;
+    c->f.reg[0x830u] = 0x0101u;
+}
+
+static void test_speaker(void)
+{
+    static fake_codec c;
+    static u32 before[0x1000];
+    const mos_pmic_bus bus = {fake_codec_read, fake_codec_write, fake_codec_millis, &c};
+    mos_spk s;
+
+    /* The gain codes run from quiet to loud. */
+    for (int i = 1; i < MOS_SPK_LEVELS; i++) {
+        CHECK(mos_spk_gain[i] < mos_spk_gain[i - 1]);
+    }
+
+    /* Open: converter, then amplifier, then its input. */
+    int n = 0;
+    for (int k = 0; k < 2; k++) {
+        fake_codec_reset(&c, k ? 0xa5a5u : 0x5a5au);
+        memcpy(before, c.f.reg, sizeof(before));
+        memset(&s, 0, sizeof(s));
+        CHECK_EQ(mos_spk_open(&s), MOS_SPK_ERR_BUS);        /* not prepared */
+        CHECK_EQ(c.seq, 0);
+        CHECK_EQ(mos_spk_prepare(&s, &bus), MOS_SPK_OK);
+        CHECK_EQ(c.f.reg[0x724u] & 0x3fffu, 0u);            /* nothing is on yet */
+        CHECK_EQ(c.f.reg[0xc14u], 0x4001u);                 /* the reset was a pulse */
+        CHECK_EQ(c.f.reg[0xc08u] >> 4 & 1u, 1u);
+        CHECK_EQ(c.f.reg[0xde8u] >> 8 & 1u, 1u);            /* the crystal is kept on */
+        CHECK_EQ(mos_spk_open(&s), MOS_SPK_OK);
+        CHECK(c.das_at > 0 && c.das_at < c.pa_at && c.pa_at < c.mix_at);
+        CHECK_EQ(c.f.reg[0x724u], 0x4000u | 0x2001u);
+        CHECK_EQ(c.f.reg[0x728u] & 0x3e0u, 0x40u);          /* DAC to speaker, no headset mic */
+        CHECK_EQ(c.f.reg[0x72cu] & 0xf0ffu, 0xa0ffu);       /* level 2 twice; headphones muted */
+        CHECK_EQ(c.f.reg[0x714u] >> 14 & 1u, 0u);           /* class AB */
+        CHECK_EQ(c.f.reg[0x714u] >> 9 & 7u, 4u);
+        CHECK_EQ(c.f.reg[0x710u] >> 7 & 0xfu, 4u << 1 | 1u); /* EMI 4, spread spectrum */
+        CHECK_EQ(c.f.reg[0x830u], 0x0101u | 0x14u);
+        CHECK_EQ(c.headphones, 0);
+        n = c.seq;
+        CHECK_EQ(mos_spk_open(&s), MOS_SPK_OK);             /* open already: no write */
+        CHECK_EQ(mos_spk_prepare(&s, &bus), MOS_SPK_OK);
+        CHECK_EQ(c.seq, n);
+
+        /* Close: the input goes before the amplifier. Open again works. */
+        CHECK_EQ(mos_spk_close(&s), MOS_SPK_OK);
+        CHECK(c.mix_off_at > 0 && c.mix_off_at < c.pa_off_at);
+        CHECK_EQ(c.f.reg[0x724u], 0x4000u);
+        CHECK_EQ(mos_spk_close(&s), MOS_SPK_OK);
+        CHECK_EQ(mos_spk_open(&s), MOS_SPK_OK);
+        CHECK_EQ(c.f.reg[0x724u], 0x4000u | 0x2001u);
+
+        /* Off: every register is as it was, and no fuse was touched. */
+        CHECK_EQ(mos_spk_off(&s), MOS_SPK_OK);
+        CHECK_EQ(memcmp(before, c.f.reg, sizeof(before)), 0);
+        CHECK_EQ(c.f.efuse_writes, 0);
+        CHECK_EQ(mos_spk_off(&s), MOS_SPK_OK);
+    }
+
+    /* Not an SC2720: only the ID is read. */
+    fake_codec_reset(&c, 0xa5a5u);
+    c.f.reg[0xc04u] = 0x2730u;
+    memset(&s, 0, sizeof(s));
+    CHECK_EQ(mos_spk_prepare(&s, &bus), MOS_SPK_ERR_BUS);
+    CHECK_EQ(c.seq, 0);
+    /* An output that is on already, or a codec in reset, is left alone. */
+    static const struct {
+        u32 reg, bit;
+    } k_busy[] = {{0x724u, 1u}, {0x724u, 1u << 5}, {0x728u, 1u << 6}, {0x728u, 1u << 9},
+                  {0xc14u, 1u << 8}};
+    for (u32 i = 0; i < sizeof(k_busy) / sizeof(k_busy[0]); i++) {
+        fake_codec_reset(&c, 0xa5a5u);
+        c.f.reg[k_busy[i].reg] |= k_busy[i].bit;
+        memset(&s, 0, sizeof(s));
+        CHECK_EQ(mos_spk_prepare(&s, &bus), MOS_SPK_ERR_BUSY);
+        CHECK_EQ(c.seq, 0);
+    }
+    /* An amplifier that does not stay on is reported and closed again. */
+    fake_codec_reset(&c, 0xa5a5u);
+    c.pa_dead = 1;
+    memcpy(before, c.f.reg, sizeof(before));
+    memset(&s, 0, sizeof(s));
+    CHECK_EQ(mos_spk_prepare(&s, &bus), MOS_SPK_OK);
+    CHECK_EQ(mos_spk_open(&s), MOS_SPK_ERR_VERIFY);
+    CHECK_EQ(c.f.reg[0x724u], 0x4000u);
+    CHECK_EQ(c.f.reg[0x728u] >> 6 & 1u, 0u);
+    CHECK_EQ(mos_spk_off(&s), MOS_SPK_OK);
+    CHECK_EQ(memcmp(before, c.f.reg, sizeof(before)), 0);
+
+    /* The bus dies at any write: an error, never a hang or a false "open"; and
+     * once it is back, off restores everything. */
+    for (int at = 1; at <= n; at++) {
+        fake_codec_reset(&c, 0xa5a5u);
+        memcpy(before, c.f.reg, sizeof(before));
+        memset(&s, 0, sizeof(s));
+        c.fail_at = at;
+        int rc = mos_spk_prepare(&s, &bus);
+        if (rc == MOS_SPK_OK) {
+            rc = mos_spk_open(&s);
+            CHECK_EQ(rc, MOS_SPK_ERR_BUS);
+            CHECK_EQ(s.open, 0);
+            CHECK(mos_spk_off(&s) != MOS_SPK_OK);
+            c.fail_at = 0;
+            CHECK_EQ(mos_spk_off(&s), MOS_SPK_OK);
+            CHECK_EQ(memcmp(before, c.f.reg, sizeof(before)), 0);
+        } else {
+            CHECK_EQ(rc, MOS_SPK_ERR_BUS);
+        }
+    }
 }
 
 int main(void)
@@ -5109,6 +5508,7 @@ int main(void)
     test_diag_key_hook();
     test_cover_table();
     test_store();
+    test_shell_sound();
     test_file_manager();
     test_file_options();
     test_fb_ops_cache();
@@ -5116,7 +5516,9 @@ int main(void)
     test_apps_scene_cache();
     test_home_stopwatch_scene_cache();
     test_audio();
-    test_audio_feed();
+    test_audio_level();
+    test_audio_out();
+    test_speaker();
 
     printf("%d checks, %d failure(s)\n", g_checks, g_failures);
     if (g_halted) {

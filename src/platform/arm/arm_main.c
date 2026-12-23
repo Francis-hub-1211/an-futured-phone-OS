@@ -9,7 +9,7 @@
  * in-RAM ring buffer (no UART driver).
  */
 #include "mos_fb.h"
-#include "mos_audio_vbc.h"
+#include "mos_audio.h"
 #include "mos_usblog.h"
 #include "mos_fat.h"
 #include "mos_sd.h"
@@ -68,9 +68,8 @@ static u32 g_mre_t0, g_mre_shown;
 static u32 g_back_since;
 static int g_back_held;
 
-/* Power saving (Diagnostics, key 1): 99 off/not tried, 0 on, < 0 refused at
- * that step of t117_idle_init. Never on by itself: a WFI that is never woken
- * would stop the phone until it is restarted. */
+/* Power saving (Diagnostics, key 1): 99 off/not tried, 0 on, < 0 refused by
+ * t117_tick_use. Never on by itself until it has been seen on the phone. */
 static int g_idle_rc = 99;
 static int g_idle_on;
 static u32 g_idle_sleeps;
@@ -101,6 +100,7 @@ static int g_swallow_keys;
 
 static int arm_key_poll(void)
 {
+    t117_audio_poll(0);         /* here too: a Java game loops in this hook */
     if (g_swallow_keys) {
         int action;
         while (ta1272_key_event(t117_millis(), &action) != MOS_KEY_NONE) {
@@ -327,7 +327,7 @@ static const char *batt_state_text(void)
 }
 
 /* Status first, then the log ring (oldest to newest). */
-#define DIAG_STATUS_LINES 16
+#define DIAG_STATUS_LINES 17
 
 static int diag_line(int i, char *out, int cap)
 {
@@ -400,25 +400,37 @@ static int diag_line(int i, char *out, int cap)
                          (unsigned)sizeof(g_log_ring));
             return 1;
         case 13: {
-            static const char *const k_why[] = {"", "không có CBAR", "không thấy GIC của ARM",
-                                                "Generic Timer không chạy",
-                                                "ngắt timer không tới GIC"};
-            u32 base, khz;
-            t117_idle_info(&base, &khz);
             if (g_idle_on) {
-                mos_snprintf(out, (size_t)cap, "Tiết kiệm pin: bật · GIC 0x%08x · %u kHz · %u lần ngủ",
-                             (unsigned)base, (unsigned)khz, (unsigned)g_idle_sleeps);
-            } else if (g_idle_rc < 0 && g_idle_rc >= -4) {
-                mos_snprintf(out, (size_t)cap, "Tiết kiệm pin: không bật được (%s)", k_why[-g_idle_rc]);
+                mos_snprintf(out, (size_t)cap, "Tiết kiệm pin: bật · %u ngắt · %u lần ngủ · %u ngắt lạ",
+                             (unsigned)t117_ticks(), (unsigned)g_idle_sleeps,
+                             (unsigned)t117_stray_irqs());
+            } else if (g_idle_rc < 0) {
+                mos_snprintf(out, (size_t)cap, "Tiết kiệm pin: không bật được (%s)",
+                             g_idle_rc == -1 ? "timer không trả lời" : "không có ngắt timer");
             } else {
                 mos_strlcpy(out, "Tiết kiệm pin: tắt", (size_t)cap);
             }
             return 1;
         }
         case 14:
-            mos_strlcpy(out, "Phím 1: bật/tắt tiết kiệm pin (thử) · Phím 2: đọc lại thẻ nhớ",
+            mos_strlcpy(out, "Phím 1: tiết kiệm pin (thử) · Phím 2: đọc lại thẻ nhớ · Phím 3: thử loa",
                         (size_t)cap);
             return 1;
+        case 15: {
+            static const char *const k_why[] = {"", "khối âm thanh đang bị chiếm",
+                                                "khối âm thanh không trả lời", "FIFO lỗi",
+                                                "SC2720 từ chối", "không có ngắt timer"};
+            t117_audio_state a;
+            t117_audio_info(&a);
+            if (a.error < 0 && a.error >= -5) {
+                mos_snprintf(out, (size_t)cap, "Loa: không bật được (%s)", k_why[-a.error]);
+            } else {
+                mos_snprintf(out, (size_t)cap, "Loa: %s · âm lượng %d · %u lần bật · hụt %u/%u",
+                             a.on ? "đang bật" : "nghỉ", mos_audio_level(), (unsigned)a.starts,
+                             (unsigned)a.underruns, (unsigned)a.missed);
+            }
+            return 1;
+        }
         case 12:
             if (g_card_rc == 0) {
                 mos_snprintf(out, (size_t)cap, "Thẻ nhớ: FAT%d, %d tệp, %u lỗi SD", g_fat.type,
@@ -520,12 +532,22 @@ static int diag_key_fn(int key)
     if (key == MOS_KEY_1) {
         if (g_idle_on) {
             g_idle_on = 0;
+            (void)t117_tick_use(T117_TICK_IDLE, 0, MOS_NULL);
             mos_log("idle: off\n");
         } else {
-            g_idle_rc = t117_idle_init();
+            g_idle_rc = t117_tick_use(T117_TICK_IDLE, 1, MOS_NULL);
             g_idle_on = g_idle_rc == 0;
             mos_log("idle: %s (%d)\n", g_idle_on ? "on" : "refused", g_idle_rc);
         }
+        return 1;
+    }
+    if (key == MOS_KEY_3) {
+        /* C major chord and its octave; louder than a key click */
+        static const u16 k_chord[4] = {523, 659, 784, 1047};
+        for (int i = 0; i < 4; i++) {
+            mos_audio_tone(k_chord[i], 900, 110, MOS_WAVE_TRIANGLE);
+        }
+        mos_log("audio: test, output %d level %d\n", mos_audio_output(), mos_audio_level());
         return 1;
     }
     if (key == MOS_KEY_2) {
@@ -729,12 +751,49 @@ static void step_game(void)
     }
 }
 
+/* A CPU fault: say what and where, on the screen and in the log, and keep the
+ * USB log running so a PC can fetch it. */
+static void fault_report(const t117_fault_info *f)
+{
+    static const char *const k_kind[] = {"?", "UNDEFINED INSTRUCTION", "STRAY EXCEPTION",
+                                         "CODE FETCH ABORT", "DATA ABORT", "?", "?", "FIQ"};
+    char line[48];
+    const u16 white = MOS_RGB565(255, 255, 255);
+    mos_log("FAULT %s pc %08x lr %08x addr %08x status %08x cpsr %08x\n",
+            k_kind[f->kind & 7u], (unsigned)f->pc, (unsigned)f->regs[14], (unsigned)f->address,
+            (unsigned)f->status, (unsigned)f->cpsr);
+    for (int i = 0; i < 13; i++) {
+        mos_log("r%d %08x%s", i, (unsigned)f->regs[i], i % 4 == 3 || i == 12 ? "\n" : "  ");
+    }
+    arm_vibrate_set(0);
+    if (g_fb.pixels != MOS_NULL) {
+        mos_fb_fill(&g_fb, 0, 0, MOS_PANEL_W, MOS_PANEL_H, MOS_RGB565(110, 12, 24));
+        mos_fb_text(&g_fb, 12, 24, "OS STOPPED", white, 3);
+        mos_fb_text(&g_fb, 12, 70, k_kind[f->kind & 7u], white, 1);
+        const u32 v[4] = {f->pc, f->regs[14], f->address, f->status};
+        static const char *const k_name[4] = {"PC  ", "LR  ", "ADDR", "STAT"};
+        for (int i = 0; i < 4; i++) {
+            mos_snprintf(line, sizeof(line), "%s %08x", k_name[i], (unsigned)v[i]);
+            mos_fb_text(&g_fb, 12, 96 + i * 24, line, white, 2);
+        }
+        mos_fb_text(&g_fb, 12, 210, "PHOTOGRAPH THIS SCREEN.", white, 1);
+        mos_fb_text(&g_fb, 12, 226, "REMOVE THE BATTERY TO RESTART.", white, 1);
+        arm_panel_present(g_framebuffer, MOS_PANEL_W, MOS_PANEL_H);
+    }
+    for (;;) {
+        t117_usb_poll();
+        mos_usblog_poll(&g_usblog, t117_usb_log_port(), g_log_ring, sizeof(g_log_ring), g_log_len);
+    }
+}
+
 int kmain(void)
 {
     /* Declaration lives in mos_platform.h indirectly; keep the signature the
      * same as the C entry point the assembly stub calls. */
     /* Caches first (MOS_DCACHE builds only), before any driver runs. */
     const int dcache = t117_cache_init();
+    t117_vectors_install();
+    t117_on_fault(fault_report);
     mos_fb_attach(&g_fb, g_framebuffer, MOS_PANEL_W, MOS_PANEL_H);
 
     mos_usblog_init(&g_usblog);     /* the boot log goes out from the start */
@@ -782,9 +841,8 @@ int kmain(void)
         mos_log("image: none at 0x%08x\n", (unsigned)MOS_IMAGE_BASE);
     }
 
-    /* Audio output: stub today (no verified VBC/codec registers), so this
-     * reports "silent" and leaves mos_audio_output() at 0. */
-    mos_audio_vbc_init();
+    /* Speaker: only announced here; it opens with the first sound. */
+    mos_log("audio: %s\n", t117_audio_init() == 0 ? "ready" : "no SC2720 answer");
 
     mos_log("power key: %s\n", pwr_rc == 0 ? "ok" : "no PMIC answer");
     mos_shell_init(&g_ui);
@@ -806,6 +864,7 @@ int kmain(void)
             mos_usblog_poll(&g_usblog, t117_usb_log_port(), g_log_ring, sizeof(g_log_ring),
                             g_log_len);
             mos_shell_tick(&g_ui, t117_millis());   /* alarm vibration keeps going */
+            t117_audio_poll(1);
             step_game();
             continue;
         }
@@ -844,8 +903,8 @@ int kmain(void)
                    !mos_shell_needs_frames(&g_ui) && !g_loading && g_ui.screen != MOS_SCREEN_SNAKE &&
                    !g_ui.ringing && !(g_ui.torch_on && g_ui.torch_sos) &&
                    !(g_ui.screen == MOS_SCREEN_STOPWATCH && g_ui.stopwatch.running)) {
-            /* nothing to draw and no key: sleep until the next 10 ms poll */
-            t117_idle(10);
+            /* nothing to draw and no key: sleep until the next tick */
+            t117_idle();
             g_idle_sleeps++;
         }
         g_ticks++;
