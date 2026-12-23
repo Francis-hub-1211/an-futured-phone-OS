@@ -22,6 +22,7 @@
 #include "mos_fb.h"
 #include "mos_image.h"
 #include "mos_launcher.h"
+#include "mos_player.h"
 #include "mos_sd.h"
 #include "mos_settings.h"
 #include "mos_snake.h"
@@ -42,6 +43,7 @@ enum {
     MOS_SCREEN_TORCH,   /* Đèn pin */
     MOS_SCREEN_RING,    /* the alarm is ringing */
     MOS_SCREEN_SNAKE,   /* Rắn săn mồi, opened from Games */
+    MOS_SCREEN_PLAYER,  /* Nghe nhạc: a music file of the card */
     MOS_SCREEN_LOADING, /* a .vxp from the card is being loaded / failed */
     MOS_SCREEN_DIAG     /* Chẩn đoán: what the platform reports, then its log */
 };
@@ -194,6 +196,10 @@ typedef struct {
     int ring_vibe;
     int ring_phase;
     int ring_note;      /* last alarm note played */
+    /* Music: plays only while its screen is open. */
+    mos_player player;
+    u32 player_vol_ms;  /* the volume was changed then; 0 = not shown */
+    int player_ended;   /* the end of this file was seen: once on to the next */
     /* Snake: the game, and its place in the Games list (after the image's
      * games, before the card shortcuts). */
     mos_snake snake;

@@ -1204,7 +1204,7 @@ static void draw_files(const mos_shell *sh, const mos_fb *fb)
     if (total == 0) {
         mos_icon_draw_l(fb, fb->width / 2 - MOS_ICON_SIZE_L / 2, 120, MOS_ICON_FOLDER, pal->text_faint);
         mos_text_center(fb, fb->width / 2, 176, "Thẻ nhớ trống", pal->text, MOS_FONT_M);
-        mos_text_center(fb, fb->width / 2, 200, "Chép tệp .vxp vào thẻ để chơi", pal->text_faint,
+        mos_text_center(fb, fb->width / 2, 200, "Chép game .vxp hoặc nhạc vào thẻ", pal->text_faint,
                         MOS_FONT_S);
         mos_ui_softkeys(fb, MOS_NULL, MOS_NULL, "Quay lại");
         return;
@@ -1217,12 +1217,13 @@ static void draw_files(const mos_shell *sh, const mos_fb *fb)
             break;
         }
         const int y = y0 + r * FILES_ROW_H;
-        const int vxp = mos_sd_is_vxp(name);
+        const int vxp = mos_sd_is_vxp(name), music = mos_player_can_play(name);
         if (k == sh->files_sel) {
             mos_ui_row_focus(fb, 6, y, fb->width - 12, FILES_ROW_H - 4);
         }
-        mos_ui_tile(fb, 12, y + 4, 28, vxp ? MOS_ICON_GAMES : MOS_ICON_FILE, MOS_NULL,
-                    vxp ? MOS_COL_APP0 : MOS_COL_APP9);
+        mos_ui_tile(fb, 12, y + 4, 28,
+                    vxp ? MOS_ICON_GAMES : (music ? MOS_ICON_MUSIC : MOS_ICON_FILE), MOS_NULL,
+                    vxp ? MOS_COL_APP0 : (music ? MOS_COL_APP7 : MOS_COL_APP9));
         char sz[16];
         size_text(size, sz, sizeof(sz));
         const int sz_w = mos_text_width(MOS_FONT_S, sz);
@@ -1430,7 +1431,7 @@ void mos_shell_sd_changed(mos_shell *sh)
         sh->app = napps - 1;
     }
     if (!mos_sd_present()) {
-        if (sh->screen == MOS_SCREEN_FILES) {
+        if (sh->screen == MOS_SCREEN_FILES || sh->screen == MOS_SCREEN_PLAYER) {
             sh->screen = MOS_SCREEN_APPS;
         }
         sh->files_mode = MOS_FILES_LIST;
@@ -1844,16 +1845,31 @@ static void edit_key(mos_shell *sh, int key)
     sh->edit_ms = now;
 }
 
+/* Mở: a game starts, music plays. */
+static void open_file(mos_shell *sh, const char *name)
+{
+    if (mos_player_can_play(name)) {
+        if (!mos_audio_output()) {
+            toast(sh, "Chưa phát được âm thanh ở đây");
+        } else if (!mos_player_open(&sh->player, name, now_ms())) {
+            toast(sh, "Tệp này không phát được");
+        } else {
+            sh->player_vol_ms = 0;
+            sh->screen = MOS_SCREEN_PLAYER;
+        }
+    } else if (!mos_sd_is_vxp(name)) {
+        toast(sh, "Chỉ mở được game .vxp và nhạc");
+    } else if (!mos_shell_open_vxp(sh, name)) {
+        toast(sh, "Không đọc được thẻ nhớ");
+    }
+}
+
 static void files_action(mos_shell *sh, int action)
 {
     switch (action) {
     case 0:
         sh->files_mode = MOS_FILES_LIST;
-        if (!mos_sd_is_vxp(sh->files_target)) {
-            toast(sh, "Chỉ mở được tệp .vxp");
-        } else if (!mos_shell_open_vxp(sh, sh->files_target)) {
-            toast(sh, "Không đọc được thẻ nhớ");
-        }
+        open_file(sh, sh->files_target);
         return;
     case 1: {
         if (!mos_sd_can_rename()) {
@@ -2357,6 +2373,8 @@ static int sos_lit_at(u32 elapsed_ms)
     return 0;
 }
 
+static int player_go(mos_shell *sh, int step);
+
 /* A note, where there is something to play it. */
 static void sound(int hz, int ms, int vol)
 {
@@ -2383,7 +2401,27 @@ int mos_shell_tick(mos_shell *sh, u32 now_ms)
     } else if (sh->snake.state == MOS_SNAKE_RUN) {
         sh->snake.state = MOS_SNAKE_PAUSE;  /* left by the power key or an alarm */
     }
-    if (sh->snake.state != MOS_SNAKE_RUN && sh->screen != MOS_SCREEN_SETTINGS) {
+    if (sh->screen == MOS_SCREEN_PLAYER) {
+        changed |= mos_player_tick(&sh->player, now_ms);
+        if (sh->player.state != MOS_PLAYER_DONE) {
+            sh->player_ended = 0;
+        } else if (!sh->player_ended) {
+            sh->player_ended = !player_go(sh, 1);
+            changed = 1;
+        }
+        if (sh->player_vol_ms != 0 && now_ms - sh->player_vol_ms > 1500u) {
+            sh->player_vol_ms = 0;
+            changed = 1;
+        }
+    } else if (sh->player.state != MOS_PLAYER_CLOSED) {
+        if (sh->screen == MOS_SCREEN_RING) {
+            mos_player_pause(&sh->player);  /* the alarm is heard alone */
+        } else {
+            mos_player_close(&sh->player);  /* left by the power key */
+        }
+    }
+    if (sh->snake.state != MOS_SNAKE_RUN && sh->screen != MOS_SCREEN_SETTINGS &&
+        sh->screen != MOS_SCREEN_PLAYER) {
         state_commit(sh, 0);    /* a new record once the round stops, a new volume */
     }
     if (sh->ringing) {
@@ -2507,6 +2545,145 @@ static void draw_torch(const mos_shell *sh, const mos_fb *fb)
     }
     mos_ui_softkeys(fb, sh->torch_sos ? "Dừng SOS" : "SOS", sh->torch_on ? "Tắt" : "Bật",
                     "Quay lại");
+}
+
+/* ------------------------------------------------------------------ music -- */
+
+/* The music file `step` places after (or before) the one playing, in the order
+ * of the file list. 1 when there is one and it plays. */
+static int player_go(mos_shell *sh, int step)
+{
+    const int total = files_visible_count();
+    char name[MOS_SD_NAME_LEN];
+    int at = -1;
+    for (int k = 0; k < total && at < 0; k++) {
+        if (files_visible(k, name, sizeof(name), MOS_NULL) &&
+            mos_strcmp(name, sh->player.file) == 0) {
+            at = k;
+        }
+    }
+    for (int k = at + step; k >= 0 && k < total; k += step) {
+        if (files_visible(k, name, sizeof(name), MOS_NULL) && mos_player_can_play(name) &&
+            mos_player_open(&sh->player, name, now_ms())) {
+            files_focus(sh, k);         /* the list opens on it again */
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void player_key(mos_shell *sh, int key)
+{
+    mos_player *p = &sh->player;
+    switch (key) {
+    case MOS_KEY_OK:
+    case MOS_KEY_5:
+        mos_player_toggle(p, now_ms());
+        break;
+    case MOS_KEY_LEFT:
+    case MOS_KEY_4:
+        mos_player_seek(p, -10000);
+        break;
+    case MOS_KEY_RIGHT:
+    case MOS_KEY_6:
+        mos_player_seek(p, 10000);
+        break;
+    case MOS_KEY_UP:
+    case MOS_KEY_2:
+    case MOS_KEY_DOWN:
+    case MOS_KEY_8:
+        mos_audio_set_level(mos_audio_level() + (key == MOS_KEY_UP || key == MOS_KEY_2 ? 1 : -1));
+        sh->player_vol_ms = now_ms() | 1u;
+        break;
+    case MOS_KEY_SOFT_LEFT:
+    case MOS_KEY_HASH:
+        if (!player_go(sh, 1)) {
+            toast(sh, "Hết danh sách");
+        }
+        break;
+    case MOS_KEY_STAR:
+        if (mos_player_time_ms(p) > 3000u || !player_go(sh, -1)) {
+            mos_player_seek(p, -0x7fffffff);
+        }
+        break;
+    case MOS_KEY_BACK:
+    case MOS_KEY_SOFT_RIGHT:
+        mos_player_close(p);
+        sh->screen = MOS_SCREEN_FILES;
+        break;
+    default:
+        break;
+    }
+}
+
+static void time_text(u32 ms, char *out, int cap)
+{
+    const u32 s = ms / 1000u;
+    mos_snprintf(out, (size_t)cap, "%u:%02u", (unsigned)(s / 60u), (unsigned)(s % 60u));
+}
+
+static void draw_player(const mos_shell *sh, const mos_fb *fb)
+{
+    const mos_palette *pal = pal_of(sh);
+    const mos_player *p = &sh->player;
+    const int cx = fb->width / 2;
+    const int playing = p->state == MOS_PLAYER_PLAYING;
+    /* the still part: everything that changes only with the file or a key */
+    const u32 key = scene_key(MOS_SCREEN_PLAYER, sh) | ((u32)p->state << 24);
+    u32 extra = p->size;
+    for (const char *c = p->file; *c != '\0'; c++) {
+        extra = extra * 31u + (u8)*c;
+    }
+    if (!scene_load_x(fb, key, extra)) {
+        char title[MOS_IMAGE_NAME_LEN], fitted[MOS_IMAGE_NAME_LEN + 4], sub[40], sz[16];
+        mos_ui_wallpaper(fb);
+        mos_ui_header(fb, "Nghe nhạc", MOS_NULL);
+        mos_fb_glow(fb, cx, 112, 74, MOS_COL_APP7, playing ? 70 : 30);
+        mos_ui_tile(fb, cx - 32, 80, 64, MOS_ICON_MUSIC, MOS_NULL, MOS_COL_APP7);
+        mos_shell_game_label(p->file, title, sizeof(title));
+        mos_text_fit(MOS_FONT_M, title, fb->width - 24, fitted, sizeof(fitted));
+        mos_text_center(fb, cx, 160, fitted, pal->title, MOS_FONT_M);
+        size_text(p->size, sz, sizeof(sz));
+        mos_snprintf(sub, sizeof(sub), "%s · %s", p->midi ? "MIDI" : (p->wav ? "WAV" : "MP3"), sz);
+        mos_text_center(fb, cx, 182, sub, pal->text_faint, MOS_FONT_S);
+        mos_ui_softkeys(fb, "Bài sau",
+                        playing ? "Tạm dừng" : (p->state == MOS_PLAYER_DONE ? "Phát lại" : "Phát"),
+                        "Quay lại");
+        scene_save_x(fb, key, extra);
+    }
+    mos_ui_status_bar(fb);
+
+    /* level bars, the newest on the right */
+    const int bw = 6, gap = 2, base = 238;
+    const int x0 = cx - (MOS_PLAYER_BARS * (bw + gap) - gap) / 2;
+    for (int i = 0; i < MOS_PLAYER_BARS; i++) {
+        const int h = 3 + p->bar[(p->bar_at + i) % MOS_PLAYER_BARS] * 2;
+        mos_fb_round(fb, x0 + i * (bw + gap), base - h, bw, h, 2,
+                     playing ? MOS_COL_APP7 : pal->panel_edge, 256);
+    }
+
+    /* progress */
+    const u32 t = mos_player_time_ms(p);
+    const int px = 16, pw = fb->width - 32, py = 250;
+    char text[24];
+    mos_fb_round(fb, px, py, pw, 6, 3, pal->panel_edge, 256);
+    if (p->length_ms != 0) {
+        const int w = (int)(t / 16u * (u32)pw / (p->length_ms / 16u + 1u));
+        mos_fb_round(fb, px, py, w < 6 ? 6 : w, 6, 3, pal->accent, 256);
+        mos_fb_disc(fb, px + (w < 6 ? 6 : w), py + 3, 5, pal->title, 256);
+        time_text(p->length_ms, text, sizeof(text));
+        mos_text_right(fb, px + pw, py + 12, text, pal->text_dim, MOS_FONT_S);
+    }
+    time_text(t, text, sizeof(text));
+    mos_text_draw(fb, px, py + 12, text, pal->text, MOS_FONT_S);
+    if (sh->player_vol_ms != 0) {
+        if (mos_audio_level() == 0) {
+            mos_strlcpy(text, "Tắt tiếng", sizeof(text));
+        } else {
+            mos_snprintf(text, sizeof(text), "Âm lượng %d/9", mos_audio_level());
+        }
+        mos_text_center(fb, cx, py + 12, text, pal->title, MOS_FONT_S);
+    }
 }
 
 /* ------------------------------------------------------------ diagnostics -- */
@@ -2686,6 +2863,9 @@ void mos_shell_draw(const mos_shell *sh, const mos_fb *fb)
     case MOS_SCREEN_FILES:
         draw_files(sh, fb);
         draw_files_layer(sh, fb);
+        break;
+    case MOS_SCREEN_PLAYER:
+        draw_player(sh, fb);
         break;
     case MOS_SCREEN_LOADING:
         draw_loading(sh, fb);
@@ -3267,7 +3447,8 @@ static int shell_handle_key(mos_shell *sh, int key)
                 sh->launch_state = 0;
                 sh->diag_from = sh->launch_from;
             } else {
-                sh->diag_from = sh->screen;
+                /* music stops with its screen: back to the list, not to it */
+                sh->diag_from = sh->screen == MOS_SCREEN_PLAYER ? MOS_SCREEN_FILES : sh->screen;
             }
         }
         sh->screen = MOS_SCREEN_DIAG;
@@ -3282,6 +3463,9 @@ static int shell_handle_key(mos_shell *sh, int key)
         return MOS_UI_NONE;
     case MOS_SCREEN_TORCH:
         torch_key(sh, key);
+        return MOS_UI_NONE;
+    case MOS_SCREEN_PLAYER:
+        player_key(sh, key);
         return MOS_UI_NONE;
     case MOS_SCREEN_SNAKE:
         if (key == MOS_KEY_BACK || key == MOS_KEY_SOFT_RIGHT) {
@@ -3392,11 +3576,7 @@ static int shell_handle_key(mos_shell *sh, int key)
         } else if (key == MOS_KEY_OK) {
             char name[MOS_SD_NAME_LEN];
             if (files_visible(sh->files_sel, name, sizeof(name), MOS_NULL)) {
-                if (!mos_sd_is_vxp(name)) {
-                    toast(sh, "Chỉ mở được tệp .vxp");
-                } else if (!mos_shell_open_vxp(sh, name)) {
-                    toast(sh, "Không đọc được thẻ nhớ");
-                }
+                open_file(sh, name);
             }
             return MOS_UI_NONE;
         }

@@ -3533,6 +3533,176 @@ static void test_shell_sound(void)
     mos_sd_set_ops(MOS_NULL, MOS_NULL);
 }
 
+/* Lets `ms` pass with sound and the shell running, like a main loop. */
+static void run_music(mos_shell *sh, u32 *now, u32 ms)
+{
+    s16 pcm[160];
+    for (u32 t = 0; t < ms; t += 10) {
+        mos_audio_render(pcm, 160);
+        *now += 10;
+        mos_shell_tick(sh, *now);
+    }
+}
+
+/* The music player, opened from the File manager. */
+static void test_music_player(void)
+{
+    static test_card card;
+    static mos_shell sh;
+    mos_fb fb;
+    u32 now = 100000;
+    static const u8 k_midi[] = {
+        'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 96,
+        'M', 'T', 'r', 'k', 0, 0, 0, 13,
+        0x00, 0x90, 69, 100, 0x60, 0x80, 69, 0, 0x60, 0xFF, 0x2F, 0x00, 0x00,
+    };
+    static const char *const k_names[5] = {"a.mp3", "b.txt", "c.mid", "d.MP3", "broken.wav"};
+    mos_fb_attach(&fb, g_fb_pixels, FB_W, FB_H);
+    CHECK(mos_player_can_play("x.mp3") && mos_player_can_play("X.WAV"));
+    CHECK(mos_player_can_play("x.mid") && mos_player_can_play("x.MIDI"));
+    CHECK(!mos_player_can_play(".mp3") && !mos_player_can_play("mp3"));
+    CHECK(!mos_player_can_play("x.mp3.txt") && !mos_player_can_play(MOS_NULL));
+
+    memset(&card, 0, sizeof(card));
+    card.inserted = 1;
+    card.count = 5;
+    for (int i = 0; i < 5; i++) {
+        strcpy(card.name[i], k_names[i]);
+        card.size[i] = 100;
+    }
+    memcpy(card.data[0], mp3_game, sizeof(mp3_game));
+    card.size[0] = sizeof(mp3_game);
+    memcpy(card.data[2], k_midi, sizeof(k_midi));
+    card.size[2] = sizeof(k_midi);
+    memcpy(card.data[3], mp3_music, sizeof(mp3_music));
+    card.size[3] = sizeof(mp3_music);
+    mos_sd_set_ops(&k_test_card_ops, &card);
+    mos_audio_init();
+    mos_audio_set_level(5);
+    mos_shell_init(&sh);
+    mos_shell_sd_changed(&sh);
+    sh.screen = MOS_SCREEN_FILES;
+
+    /* No speaker: a note says so, the list stays. */
+    mos_audio_set_output(0);
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.screen, MOS_SCREEN_FILES);
+    CHECK(sh.toast != MOS_NULL);
+    mos_audio_set_output(1);
+
+    /* Mở plays the file; the time runs; the bars move. */
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.screen, MOS_SCREEN_PLAYER);
+    CHECK_EQ(sh.player.state, MOS_PLAYER_PLAYING);
+    CHECK_EQ(sh.player.length_ms, 1368u);
+    run_music(&sh, &now, 600);
+    CHECK(mos_player_time_ms(&sh.player) >= 550 && mos_player_time_ms(&sh.player) <= 700);
+    int moving = 0;
+    for (int i = 0; i < MOS_PLAYER_BARS; i++) {
+        moving += sh.player.bar[i] > 3;
+    }
+    CHECK(moving >= 4);
+    mos_shell_draw(&sh, &fb);
+    /* Pause holds; the volume keys work and are not saved from here. */
+    mos_shell_handle(&sh, MOS_KEY_5);
+    CHECK_EQ(sh.player.state, MOS_PLAYER_PAUSED);
+    const u32 at = mos_player_time_ms(&sh.player);
+    const int writes = card.writes;
+    run_music(&sh, &now, 300);
+    CHECK_EQ(mos_player_time_ms(&sh.player), at);
+    mos_shell_handle(&sh, MOS_KEY_UP);
+    CHECK_EQ(mos_audio_level(), 6);
+    CHECK(sh.player_vol_ms != 0);
+    mos_shell_draw(&sh, &fb);
+    run_music(&sh, &now, 100);
+    CHECK_EQ(card.writes, writes);
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.player.state, MOS_PLAYER_PLAYING);
+    /* Seeking stays inside the file; back past the start is the start. */
+    mos_shell_handle(&sh, MOS_KEY_LEFT);
+    CHECK_EQ(sh.player.state, MOS_PLAYER_PLAYING);
+    CHECK_EQ(mos_player_time_ms(&sh.player), 0u);
+    mos_shell_handle(&sh, MOS_KEY_RIGHT);
+    CHECK_EQ(mos_player_time_ms(&sh.player), 868u);
+
+    /* The end leads to the next music file: over the text, to the MIDI, to
+     * the second MP3; there the list of playable files ends. */
+    run_music(&sh, &now, 900);
+    CHECK_STR(sh.player.file, "c.mid");
+    CHECK_EQ(sh.player.midi, 1);
+    CHECK_EQ(sh.files_sel, 2);
+    CHECK_EQ(sh.player.length_ms, 0u);
+    mos_shell_draw(&sh, &fb);
+    run_music(&sh, &now, 1300);
+    CHECK_STR(sh.player.file, "d.MP3");
+    run_music(&sh, &now, 1000);
+    CHECK_STR(sh.player.file, "d.MP3");
+    CHECK_EQ(sh.screen, MOS_SCREEN_PLAYER);
+    CHECK_EQ(sh.player.state, MOS_PLAYER_DONE);
+    CHECK_EQ(mos_player_time_ms(&sh.player), sh.player.length_ms);
+    mos_shell_draw(&sh, &fb);
+    mos_shell_handle(&sh, MOS_KEY_OK);          /* once more */
+    CHECK_EQ(sh.player.state, MOS_PLAYER_PLAYING);
+    /* * near the start goes to the file before. */
+    mos_shell_handle(&sh, MOS_KEY_STAR);
+    CHECK_STR(sh.player.file, "c.mid");
+    mos_shell_handle(&sh, MOS_KEY_HASH);
+    CHECK_STR(sh.player.file, "d.MP3");
+
+    /* An alarm pauses it, and it is still there afterwards. */
+    sh.alarm_on = 1;
+    sh.alarm_hour = 7;
+    sh.alarm_minute = 0;
+    mos_shell_set_time(&sh, 2026, 12, 23, 6, 59, 59);
+    mos_shell_set_time(&sh, 2026, 12, 23, 7, 0, 0);
+    CHECK_EQ(sh.screen, MOS_SCREEN_RING);
+    mos_shell_tick(&sh, sh.ring_start + 10);
+    CHECK_EQ(sh.screen, MOS_SCREEN_RING);
+    CHECK_EQ(sh.player.state, MOS_PLAYER_PAUSED);
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.screen, MOS_SCREEN_PLAYER);
+    CHECK_EQ(sh.player.state, MOS_PLAYER_PAUSED);
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.player.state, MOS_PLAYER_PLAYING);
+
+    /* Back stops the music and shows the list on this file; the volume is
+     * kept now. */
+    mos_shell_handle(&sh, MOS_KEY_SOFT_RIGHT);
+    CHECK_EQ(sh.screen, MOS_SCREEN_FILES);
+    CHECK_EQ(sh.files_sel, 3);
+    CHECK_EQ(sh.player.state, MOS_PLAYER_CLOSED);
+    CHECK_EQ(mos_clip_current(), 0);
+    mos_state st;
+    mos_shell_tick(&sh, now);
+    CHECK_EQ(mos_state_load(&st), 1);
+    CHECK_EQ(st.volume, 6);
+
+    /* A file that is not what its name says does not open the player. */
+    sh.files_sel = 4;
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.screen, MOS_SCREEN_FILES);
+    /* The power key stops the music too, and so does taking the card out. */
+    sh.files_sel = 0;
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.player.state, MOS_PLAYER_PLAYING);
+    mos_shell_handle(&sh, MOS_KEY_POWER);
+    mos_shell_tick(&sh, now);
+    CHECK_EQ(sh.player.state, MOS_PLAYER_CLOSED);
+    sh.screen = MOS_SCREEN_FILES;
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.screen, MOS_SCREEN_PLAYER);
+    card.inserted = 0;
+    mos_shell_sd_changed(&sh);
+    CHECK_EQ(sh.screen, MOS_SCREEN_APPS);
+    mos_shell_tick(&sh, now);
+    CHECK_EQ(mos_clip_current(), 0);
+
+    mos_audio_init();
+    mos_audio_set_output(0);
+    mos_audio_set_level(MOS_AUDIO_LEVEL_DEFAULT);
+    mos_sd_set_ops(MOS_NULL, MOS_NULL);
+}
+
 /* File manager, the loading screen and Games shortcuts (src/ui/shell.c). */
 static void test_file_manager(void)
 {
@@ -5874,6 +6044,7 @@ int main(void)
     test_cover_table();
     test_store();
     test_shell_sound();
+    test_music_player();
     test_file_manager();
     test_file_options();
     test_fb_ops_cache();

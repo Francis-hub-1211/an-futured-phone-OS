@@ -59,6 +59,7 @@ static int g_output;
 static int g_level = MOS_AUDIO_LEVEL_DEFAULT;
 static int g_hw_volume;
 static int g_app_gain = 256;     /* the volume a game asked for */
+static s32 g_peak;
 
 /* ------------------------------------------------------------ voices -- */
 
@@ -436,16 +437,29 @@ static int midi_rewind(void)
     return 1;
 }
 
+static int read_mem(void *ctx, u32 off, u8 *dst, u32 n)
+{
+    mos_memcpy(dst, (const u8 *)ctx + off, n);
+    return (int)n;
+}
+
 int mos_audio_midi_play(const u8 *smf, u32 len, int repeat)
+{
+    return mos_audio_midi_play_file(smf == MOS_NULL ? MOS_NULL : read_mem, (void *)(uintptr_t)smf,
+                                    len, repeat);
+}
+
+int mos_audio_midi_play_file(mos_clip_read read, void *ctx, u32 len, int repeat)
 {
     if (g_playing) {
         midi_release(-1, -1);
         g_playing = 0;
     }
-    if (smf == MOS_NULL || len == 0 || len > MOS_AUDIO_MIDI_CAP) {
+    g_midi_len = 0;
+    if (read == MOS_NULL || len == 0 || len > MOS_AUDIO_MIDI_CAP ||
+        read(ctx, 0, g_midi, len) != (int)len) {
         return 0;
     }
-    mos_memcpy(g_midi, smf, len);
     g_midi_len = len;
     if (!midi_rewind()) {
         g_midi_len = 0;
@@ -555,6 +569,13 @@ int mos_audio_busy(void)
     return (g_playing && !g_paused) || mos_audio_active() > 0 || mos_clip_busy();
 }
 
+int mos_audio_take_peak(void)
+{
+    const s32 p = g_peak > 32767 ? 32767 : g_peak;
+    g_peak = 0;
+    return (int)p;
+}
+
 void mos_audio_set_app_gain(int gain)
 {
     g_app_gain = gain < 0 ? 0 : (gain > 256 ? 256 : gain);
@@ -595,6 +616,8 @@ void mos_audio_render(s16 *out, int frames)
         }
         for (int s = 0; s < n; s++) {
             s32 mix = own[s] + ((app[s] * g_app_gain) >> 8);
+            const s32 loud = mix < 0 ? -mix : mix;
+            g_peak = loud > g_peak ? loud : g_peak;
             mix = (mix * g_master) >> 8;
             if (mix > 32767) {
                 mix = 32767;

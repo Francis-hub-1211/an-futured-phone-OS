@@ -221,20 +221,20 @@ static int open_mp3(source *s, u32 start_ms, u32 *length_ms)
         *length_ms = f.kbps != 0 ? (s->size - first) / (u32)f.kbps * 8u : 0;
     }
 
-    /* Later start: step over whole frames. */
-    u32 skip = start_ms > *length_ms && *length_ms != 0 ? *length_ms : start_ms;
-    skip = skip / (frame_us / 1000u + 1u);
-    u32 at = first;
-    for (; skip > 0; skip--) {
-        if (win_fill(&w, s) != 0 || mos_mp3_find(w.buf, w.have, &f) == 0) {
-            break;
-        }
-        at = s->at - (u32)w.have + (u32)f.used;
-        if (win_advance(&w, s, &f) != 0) {
-            break;
+    /* A later start goes by the share of the file, in 1024 parts: right for a
+     * constant bit rate, near enough for others, and quick from a card. */
+    s->at = first;
+    if (start_ms != 0 && *length_ms != 0) {
+        const u32 all = s->size - first;
+        const u32 part = start_ms >= *length_ms ? 1024u
+                         : start_ms < (1u << 22) ? start_ms * 1024u / *length_ms
+                                                 : start_ms / (*length_ms / 1024u + 1u);
+        s->at = first + all / 1024u * part + all % 1024u * part / 1024u;
+        w.have = 0;
+        if (win_fill(&w, s) == 0 && mos_mp3_find(w.buf, w.have, &f) != 0) {
+            s->at = s->at - (u32)w.have + (u32)f.offset;
         }
     }
-    s->at = at;
     return 1;
 }
 

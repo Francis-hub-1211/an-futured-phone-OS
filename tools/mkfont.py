@@ -423,6 +423,17 @@ def ic_bell(p):
     p.disc(12.0, 20.6, 1.7)
 
 
+def ic_music(p):
+    # two notes under one beam
+    p.disc(6.8, 17.8, 3.0)
+    p.disc(17.0, 15.8, 3.0)
+    p.line([(9.2, 17.4), (9.2, 5.6)])
+    p.line([(19.4, 15.4), (19.4, 3.6)])
+    p.poly([(9.2, 5.6), (19.4, 3.6), (19.4, 8.0), (9.2, 10.0)], "tone")
+    p.line([(9.2, 5.6), (19.4, 3.6)])
+    p.line([(9.2, 10.0), (19.4, 8.0)])
+
+
 ICONS = [
     ("MOS_ICON_GAMES", ic_games),
     ("MOS_ICON_CALC", ic_calc),
@@ -446,6 +457,7 @@ ICONS = [
     ("MOS_ICON_FORMAT", ic_format),
     ("MOS_ICON_TORCH", ic_torch),
     ("MOS_ICON_ALARM", ic_bell),
+    ("MOS_ICON_MUSIC", ic_music),
 ]
 
 

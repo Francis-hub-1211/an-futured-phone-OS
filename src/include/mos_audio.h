@@ -14,6 +14,7 @@
 #ifndef MOS_AUDIO_H
 #define MOS_AUDIO_H
 
+#include "mos_clip.h"
 #include "mos_types.h"
 
 #define MOS_AUDIO_RATE 16000
@@ -59,6 +60,8 @@ int mos_audio_tone(int freq_hz, int ms, int vol, int wave);
 void mos_audio_stop_all(void);
 /* Voices currently producing sound (tones and MIDI notes). */
 int mos_audio_active(void);
+/* The loudest sample since the last call, before the volume; for a meter. */
+int mos_audio_take_peak(void);
 /* 1 while there is something to render: a voice, a recording (mos_clip.h), or
  * a MIDI file that plays (also in its rests) and is not paused. */
 int mos_audio_busy(void);
@@ -68,6 +71,8 @@ int mos_audio_busy(void);
  * play once. Returns a handle >= 1, or 0 if the file is rejected (bad header,
  * SMPTE timing, too big). One file plays at a time; a new play replaces it. */
 int mos_audio_midi_play(const u8 *smf, u32 len, int repeat);
+/* The same from a file read through a function (mos_clip.h). */
+int mos_audio_midi_play_file(mos_clip_read read, void *ctx, u32 size, int repeat);
 void mos_audio_midi_stop(int handle);
 void mos_audio_midi_pause(int handle, int paused);
 int mos_audio_midi_playing(int handle);
