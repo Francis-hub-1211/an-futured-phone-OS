@@ -55,6 +55,21 @@ typedef struct {
     int key;    /* MOS_KEY_*, MOS_KEY_NONE when the code has no mapping */
 } mos_kpd_event;
 
+/* Matrix state for a controller that reports presses and releases as events
+ * and scans by itself (the UMS9117's). A key tapped and let go between two
+ * reads, while the OS was drawing, would never show in the state; here a
+ * press stays visible for `hold` reads, enough for the debounce above it, and
+ * a release that came earlier takes effect after them. */
+typedef struct {
+    u8 down[MOS_KPD_MAX_ROWS];
+    u8 released[MOS_KPD_MAX_ROWS];  /* let go already, still shown */
+    u8 hold[MOS_KPD_MAX_ROWS][MOS_KPD_MAX_COLS];
+} mos_kpd_latch;
+
+void mos_kpd_latch_event(mos_kpd_latch *l, int row, int col, int pressed, int hold);
+/* Copies the state to rows[0..count-1]; counts one read. */
+void mos_kpd_latch_read(mos_kpd_latch *l, u8 *rows, int count);
+
 typedef struct {
     mos_kpd_layout layout;
     mos_kpd_backend backend;

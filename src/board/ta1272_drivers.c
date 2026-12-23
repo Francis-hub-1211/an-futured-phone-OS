@@ -202,6 +202,16 @@ int ta1272_key_event(u32 now_ms, int *action)
     return MOS_KEY_NONE;
 }
 
+int ta1272_any_key_down(void)
+{
+    for (int r = 0; g_kpd_ready && r < k_layout.rows; r++) {
+        if (g_kpd.stable[r] != 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int ta1272_key_poll(u32 now_ms)
 {
     if (!g_kpd_ready) {

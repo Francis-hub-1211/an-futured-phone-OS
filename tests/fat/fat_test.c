@@ -5,7 +5,7 @@
  * tools/fatcheck.py (independent code) can judge it. tests/fat/run.py makes
  * the images with tools/mkfatimg.py, writes the scripts and checks results.
  *
- *   fattest IMAGE OUT SCRIPT [--fail-after N] [--read-only]
+ *   fattest IMAGE OUT SCRIPT [--fail-after N] [--lie N] [--read-only]
  *
  * Script lines:
  *   write NAME DATAFILE      expect success
@@ -19,6 +19,8 @@
  *   remount                  mount again from the image
  * --fail-after N: the device refuses every write after the first N, like a
  * power cut; failures are then expected and not reported.
+ * --lie N: write number N (from 0) reaches the card but reports an error, as
+ * when only the card's answer is lost; the later writes work again.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,7 +38,7 @@ const mos_platform *mos_plat = &t_plat;
 
 static unsigned char *g_img;
 static long g_size;
-static long g_writes, g_fail_after = -1;
+static long g_writes, g_fail_after = -1, g_lie = -1;
 
 static int dev_read(void *ctx, u32 lba, u8 *buf)
 {
@@ -57,9 +59,8 @@ static int dev_write(void *ctx, u32 lba, const u8 *buf)
     if (g_fail_after >= 0 && g_writes >= g_fail_after) {
         return -1;                      /* power is gone */
     }
-    g_writes++;
     memcpy(g_img + (long)lba * 512, buf, 512);
-    return 0;
+    return g_writes++ == g_lie ? -1 : 0;
 }
 
 static unsigned char *load(const char *path, long *size)
@@ -83,18 +84,20 @@ static unsigned char *load(const char *path, long *size)
 int main(int argc, char **argv)
 {
     if (argc < 4) {
-        fprintf(stderr, "usage: fattest IMAGE OUT SCRIPT [--fail-after N] [--read-only]\n");
+        fprintf(stderr, "usage: fattest IMAGE OUT SCRIPT [--fail-after N] [--lie N] [--read-only]\n");
         return 2;
     }
     int read_only = 0;
     for (int i = 4; i < argc; i++) {
         if (!strcmp(argv[i], "--fail-after") && i + 1 < argc) {
             g_fail_after = atol(argv[++i]);
+        } else if (!strcmp(argv[i], "--lie") && i + 1 < argc) {
+            g_lie = atol(argv[++i]);
         } else if (!strcmp(argv[i], "--read-only")) {
             read_only = 1;
         }
     }
-    const int lenient = g_fail_after >= 0;
+    const int lenient = g_fail_after >= 0 || g_lie >= 0;
     t_plat.uart_write = t_uart;
     t_plat.millis = t_millis;
     g_img = load(argv[1], &g_size);

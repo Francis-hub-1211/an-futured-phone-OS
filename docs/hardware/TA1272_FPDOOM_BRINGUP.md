@@ -280,7 +280,7 @@ cache thì việc vẽ trên máy thật sẽ nhanh hơn nhiều, nhưng mức t
 
 | Dữ kiện | Nguồn | Mức |
 |---|---|---|
-| fpdoom bật MMU + D-cache trên UMS9117: section 1 MB phẳng, RAM write-back, phần còn lại strongly-ordered, ACTLR = `0x6040`, TTBR0 thuộc tính `0x49`, DACR `0x57` | fpdoom `ums9117/entry.c` (`INIT_MMU` mặc định 1 trong `fpdoom/syscode.h`) và `ums9117/asmcode.s`, public domain | STRONGLY_SUPPORTED |
+| fpdoom bật MMU + D-cache trên UMS9117: section 1 MB phẳng, RAM write-back, phần còn lại strongly-ordered, ACTLR = `0x6040`, TTBR0 thuộc tính `0x49`, DACR `0x57` (ở đây dùng 1, xem mục 15) | fpdoom `ums9117/entry.c` (`INIT_MMU` mặc định 1 trong `fpdoom/syscode.h`) và `ums9117/asmcode.s`, public domain | STRONGLY_SUPPORTED |
 | Trước khi DMA của LCDC đọc khung hình phải clean D-cache | fpdoom `syscode.c` gọi `clean_dcache_range` trước khi gửi khung | STRONGLY_SUPPORTED |
 
 Khác fpdoom, để an toàn hơn:
@@ -336,6 +336,8 @@ Khác fpdoom:
 - Kiểu địa chỉ theo bit CCS của thẻ. fpdoom coi mọi thẻ SD 2.0 là SDHC, nên
   thẻ ≤ 2 GB sẽ đọc sai.
 - Không bật tốc độ cao; chạy 25 MHz.
+- Truyền lỗi thì reset đường lệnh và dữ liệu (bit CMD, DAT theo chuẩn SD Host
+  Controller, cạnh bit "all" mà fpdoom dùng: INFERRED) rồi thử lại, tối đa ba lần.
 
 Hệ thống tệp: chỉ thư mục gốc (thư mục con không hiện), tên dài UTF-8. Thẻ exFAT
 (thẻ > 32 GB như khi mua) và NTFS không đọc được; hãy format FAT32. Ghi theo thứ
@@ -343,12 +345,13 @@ tự để mất điện giữa chừng chỉ để lại cluster thất lạc (
 lệ duy nhất: đổi tên mà tên mới phải sang sector khác có thể để lại hai tên cho
 cùng dữ liệu, giống Linux vfat; khi đó xoá một tên sẽ không giải phóng dữ liệu
 tên kia đang dùng. `tests/fat/run.py` cắt điện sau từng lần ghi sector (252 điểm)
-và kiểm thẻ bằng `tools/fatcheck.py`, viết riêng với driver C.
+và kiểm thẻ bằng `tools/fatcheck.py`, viết riêng với driver C. Nó cũng thử
+trường hợp thẻ đã ghi nhưng báo lỗi (`--lie`), thẻ hỏng và thư mục gốc lặp vòng.
 
 Game `.vxp` trên thẻ: Quản lý tệp hoặc lối tắt trong Trò chơi nạp tệp (tối đa
 4 MB, ở `0x81000000`) rồi chạy trong MCR với 8 MB bộ nhớ khách (ở `0x81400000`),
-cả hai trong cửa sổ 32 MB của payload. Giữ Back 1,5 giây hoặc bấm phím nguồn
-để thoát.
+cả hai trong cửa sổ 32 MB của payload. Giữ phím mềm phải (Back) 1,5 giây hoặc
+bấm phím nguồn để thoát; phím nguồn đưa thẳng về màn hình chính.
 
 Chẩn đoán: dòng "Thẻ nhớ" (FAT mấy, bao nhiêu tệp, số lỗi SD, hoặc bước khởi tạo
 bị dừng). Phím 2 trên màn Chẩn đoán đọc lại thẻ sau khi thay thẻ.
@@ -392,3 +395,27 @@ Không tìm thấy nguồn công khai nào cho phần âm thanh của UMS9117:
 Phần mềm âm thanh (trộn tiếng, MIDI, `src/audio`) đã chạy trên bản web;
 `src/drivers/audio_vbc.c` giữ chỗ cho phần cứng và báo "silent" cho tới khi có
 nguồn đáng tin.
+
+## 15. Rà soát mã 2026-12-23
+
+Mức bằng chứng: HOST TESTED cho phần FAT, bàn phím (`mos_kpd_latch`), báo thức;
+CODE IMPLEMENTED cho phần thanh ghi. Chưa có gì DEVICE VERIFIED.
+
+| Lỗi | Hậu quả | Sửa |
+|---|---|---|
+| Zig (và clang từ bản 19) sinh lệnh đọc/ghi lệch địa chỉ | Bản MMU tắt treo máy (data abort) | `build.sh` cấm; `tools/check_align.py` làm build đỏ nếu trình biên dịch vẫn sinh |
+| Domain 0 là manager (`0x57` của fpdoom) nên bit XN bị bỏ qua | Lõi có thể nạp lệnh trước từ thanh ghi thiết bị (bản D-cache) | DACR = 1 (client); xoá WXN, UWXN, AFE |
+| Thoát game chỉ nghe `MOS_KEY_BACK`, mã mà bàn phím TA-1272 không có | Giữ Back không thoát được game | Nhận cả phím mềm phải; phím còn giữ không lọt sang shell |
+| Bấm và nhả giữa hai lần quét | Mất phím khi máy đang vẽ chậm | `mos_kpd_latch` |
+| Lệnh tắt rung bị lỗi vẫn ghi là đã tắt | Motor có thể rung mãi | Giữ trạng thái, thử tắt lại |
+| Đọc PMIC lúc bật đèn nền không giới hạn thời gian | Treo khi khởi động nếu PMIC im | `adi_read` tối đa 3 ms; đọc lỗi thì không ghi |
+| Đọc lại thẻ thất bại vẫn dùng danh sách thẻ cũ | Có thể ghi nhầm lên thẻ khác | Gỡ thẻ trước khi đọc lại |
+| Ghi đè một tên đang dùng chung dữ liệu với tên khác | Mất dữ liệu của tên kia | Không giải phóng cụm dùng chung |
+| Thẻ đã ghi mục thư mục nhưng báo lỗi | Tệp trỏ vào cụm trống | Không giải phóng, chỉ để lại cụm thất lạc |
+| Thư mục gốc FAT32 lặp vòng | Treo | Tối đa 65.536 mục |
+| Boot sector hỏng làm tràn số 32 bit; FAT32 tắt mirroring; FSVer lạ | Đọc/ghi sai chỗ | Kiểm trước khi mount; dùng đúng bản FAT đang hoạt động |
+| Đổi tên chỉ khác hoa/thường | Bị từ chối | Cho phép |
+| Báo thức reo trong game rồi thoát game | Rung tới 60 giây mà không có màn hình để tắt | Mở màn hình báo thức khi game kết thúc |
+
+Chưa chắc chắn, cần máy thật: thứ tự đọc gói setup USB EP0 (mục 11) và bit reset
+CMD/DAT của SDIO0 (mục 12).

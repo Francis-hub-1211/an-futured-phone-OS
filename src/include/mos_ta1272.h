@@ -64,6 +64,8 @@ int ta1272_key_poll(u32 now_ms);
 /* Like ta1272_key_poll, but every event with its action (MOS_KPD_DOWN, UP,
  * REPEAT), for games that need releases. MOS_KEY_NONE when there is none. */
 int ta1272_key_event(u32 now_ms, int *action);
+/* 1 while any key is held (debounced state of the last scan). */
+int ta1272_any_key_down(void);
 
 /* The TA-1272 keymap as a driver layout (from ta1272_hw_extracted.h). */
 const mos_kpd_layout *ta1272_kpd_layout(void);

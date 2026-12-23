@@ -223,8 +223,7 @@ static mcr_status parse_elf(const u8 *data, u32 size, mcr_container *out)
 
 mcr_status mcr_container_parse(const u8 *data, u32 size, mcr_container *out)
 {
-    u32 end, tags_off, info_off;
-    u16 i;
+    u32 end, tags_off, info_off, i;
 
     if (out == MOS_NULL) {
         return MCR_ERR_ARG;

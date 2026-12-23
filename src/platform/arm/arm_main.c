@@ -93,8 +93,20 @@ void arm_key_push(int key)
     }
 }
 
+/* Set when a game ends with keys still down (Back held to leave it): they
+ * belong to the game, so nothing reaches the shell until all are released.
+ * Otherwise the held Back would go on repeating through the shell's screens. */
+static int g_swallow_keys;
+
 static int arm_key_poll(void)
 {
+    if (g_swallow_keys) {
+        int action;
+        while (ta1272_key_event(t117_millis(), &action) != MOS_KEY_NONE) {
+        }
+        g_swallow_keys = ta1272_any_key_down();
+        return MOS_KEY_NONE;
+    }
     if (g_key_tail == g_key_head) {
         /* Matrix keypad driver: returns MOS_KEY_NONE until a KPD backend is
          * attached (none on the phone yet, see mos_ta1272.h). */
@@ -171,8 +183,11 @@ static int g_vibe_rc = 99;
 static int arm_vibrate_set(int on)
 {
     g_vibe_rc = mos_sc2720_vibrate(t117_pmic_bus(), on, 3);
-    g_vibe_on = on && g_vibe_rc == MOS_PMIC_OK;
-    g_vibe_since = t117_millis();
+    if (g_vibe_rc == MOS_PMIC_OK) {
+        g_vibe_on = on;
+        g_vibe_since = t117_millis();
+    }
+    /* on a failure the motor keeps its state: clock_poll tries "off" again */
     return g_vibe_rc == MOS_PMIC_OK ? 0 : -1;
 }
 
@@ -180,8 +195,10 @@ static void clock_poll(void)
 {
     const u32 now = t117_millis();
     if (g_vibe_on && now - g_vibe_since > SC2720_VIBR_MAX_ON_MS) {
-        arm_vibrate_set(0);          /* a stuck caller cannot run the motor on */
-        mos_log("vibrator: stopped after %u ms\n", (unsigned)SC2720_VIBR_MAX_ON_MS);
+        /* a stuck caller, or a switch-off that failed, cannot run the motor on */
+        if (arm_vibrate_set(0) == 0) {
+            mos_log("vibrator: stopped after %u ms\n", (unsigned)SC2720_VIBR_MAX_ON_MS);
+        }
     }
     if (g_rtc_rc != 99 && (s32)(now - g_rtc_next) < 0) {
         return;
@@ -522,6 +539,9 @@ static int diag_key_fn(int key)
 
 static void card_mount(void)
 {
+    /* Until the mount succeeds there is no card: after a failed re-read the
+     * file list of the card that was there before must not stay in use. */
+    mos_sd_set_ops(MOS_NULL, MOS_NULL);
     int rc = t117_sd_init();
     if (rc == 0) {
         rc = mos_fat_mount(&g_fat, t117_sd_dev());
@@ -547,6 +567,7 @@ static void game_stop(const char *why)
 {
     g_mre_active = 0;
     g_back_held = 0;
+    g_swallow_keys = 1;
     mre_runtime_close(&g_mre);
     mos_log("mre: stopped (%s)\n", why);
     mos_shell_game_ended(&g_ui);
@@ -641,14 +662,16 @@ static void step_launch(void)
 }
 
 /* One pass while a game runs: its keys (with releases), its timers, and its
- * screen at most every 20 ms. Back held 1.5 s or the power key leave it. */
+ * screen at most every 20 ms. Back held 1.5 s or the power key leave it. The
+ * TA-1272 keypad has no key of its own for Back: it is the right soft key, as
+ * everywhere in the shell. */
 static void step_game(void)
 {
     const u32 now = t117_millis();
     int action = 0;
     int key;
     while ((key = ta1272_key_event(now, &action)) != MOS_KEY_NONE) {
-        if (key == MOS_KEY_BACK) {
+        if (key == MOS_KEY_BACK || key == MOS_KEY_SOFT_RIGHT) {
             if (action == MOS_KPD_DOWN) {
                 g_back_held = 1;
                 g_back_since = now;
@@ -676,6 +699,7 @@ static void step_game(void)
     const int level = t117_power_key();
     if (level >= 0 && mos_pwrkey_feed(&g_pwr, level, now) == MOS_KEY_POWER) {
         game_stop("power key");
+        mos_shell_handle(&g_ui, MOS_KEY_POWER);     /* and goes home, as on the web */
         return;
     }
     const mcr_status st = mre_runtime_tick(&g_mre, now - g_mre_t0, MRE_BUDGET);

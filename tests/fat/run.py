@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import random
+import struct
 import subprocess
 import sys
 import tempfile
@@ -60,7 +61,11 @@ def run(img, script, *extra):
     with open(sc, "w") as f:
         f.write("\n".join("\t".join(map(str, l)) for l in script) + "\n")
     out = os.path.join(TMP, "out.img")
-    r = subprocess.run([FATTEST, img, out, sc] + list(extra), capture_output=True, text=True)
+    try:
+        r = subprocess.run([FATTEST, img, out, sc] + list(extra), capture_output=True, text=True,
+                           timeout=60)
+    except subprocess.TimeoutExpired:       # a hang is a failure, not a stuck build
+        r = subprocess.CompletedProcess([], 124, "timed out: the driver hangs", "")
     return r, out
 
 
@@ -181,11 +186,102 @@ def shared_after_cut():
     else:
         expect(False, "shared chain: no cut point leaves both names")
         return
-    r, out2 = run(out, [("remove", "Tank City.vxp"), ("check", "Tank City 2.vxp", big)])
+    both = os.path.join(TMP, "both.img")        # run() writes over its last output
+    os.replace(out, both)
+    r, out2 = run(both, [("remove", "Tank City.vxp"), ("check", "Tank City 2.vxp", big)])
     expect(r.returncode == 0, "shared chain: %s" % r.stdout)
     res = fatcheck(out2)
     expect(not [e for e in res["errors"] if "lost cluster" not in e],
            "shared chain after delete: %s" % res["errors"])
+
+
+    # writing a new version of one name must keep the other name's data too
+    new = blob(900)
+    r, out3 = run(both, [("write", "Tank City.vxp", new), ("check", "Tank City.vxp", new),
+                        ("write", "after.bin", blob(60000)),     # would reuse freed clusters
+                        ("check", "Tank City 2.vxp", big)])
+    expect(r.returncode == 0, "shared chain, replace: %s" % r.stdout)
+    res = fatcheck(out3)
+    expect(not [e for e in res["errors"] if "lost cluster" not in e],
+           "shared chain after replace: %s" % res["errors"])
+
+
+def lost_answers(fat, mb):
+    """A write that reached the card but reported an error (its answer was
+    lost). The driver must not free clusters an entry on the card points to:
+    lost clusters are harmless, a freed chain in use is data loss."""
+    img, script, _ = scenario(fat, mb)
+    r, _ = run(img, script)
+    writes = int(r.stdout.split(",")[-1].split()[0])
+    allowed = ("lost cluster", "differs from copy")
+    renames = [("/" + l[1], "/" + l[2]) for l in script if l[0] == "rename"]
+    bad = []
+    for n in range(writes):
+        r, out = run(img, script, "--lie", str(n))
+        errs = [e for e in fatcheck(out)["errors"] if not any(a in e for a in allowed) and
+                not any(e.endswith("in both %s and %s" % p) or
+                        e.endswith("in both %s and %s" % p[::-1]) for p in renames)]
+        if errs:
+            bad.append((n, errs[:2]))
+    expect(not bad, "FAT%d lost answers: %d of %d writes: %s" % (fat, len(bad), writes, bad[:3]))
+
+
+def rename_case():
+    """Changing only the case of a name is a rename like any other."""
+    img, script, _ = scenario(16, 16)
+    small = script[1][2]
+    r, out = run(img, [("rename", "README.TXT", "Readme.txt"), ("remount",),
+                       ("check", "Readme.txt", small), ("count", 3)])
+    expect(r.returncode == 0, "rename case: %s" % r.stdout)
+    expect(not fatcheck(out)["errors"], "rename case: %s" % fatcheck(out)["errors"])
+
+
+def damaged_cards():
+    """Broken or unusual boot sectors and a root directory that loops."""
+    base = bytearray(mkfatimg.make(32, 40, [("A.TXT", b"x")], True))
+    spc, nf = base[13], base[16]
+    rsvd, = struct.unpack_from("<H", base, 14)
+    fat_secs, = struct.unpack_from("<I", base, 36)
+    root, = struct.unpack_from("<I", base, 44)
+
+    def attempt(what, b, script, want_mount):
+        img = os.path.join(TMP, "damaged.img")
+        with open(img, "wb") as f:
+            f.write(b)
+        r, out = run(img, script)
+        expect(("mount failed" not in r.stdout) == want_mount and
+               (r.returncode == 0 or not want_mount) and r.returncode != 124,
+               "%s: rc %d %s" % (what, r.returncode, r.stdout))
+        return out
+
+    # the root chain points at itself and holds neither an end mark nor a
+    # free entry: listing must end, and there is no room for a new name
+    b = bytearray(base)
+    for k in range(nf):
+        struct.pack_into("<I", b, (rsvd + k * fat_secs) * 512 + 4 * root, root)
+    data = (rsvd + nf * fat_secs + (root - 2) * spc) * 512
+    for i in range(spc * 16):
+        if b[data + 32 * i] == 0:
+            b[data + 32 * i:data + 32 * i + 32] = b"DUP     TXT\x20" + bytes(20)
+    attempt("looping root", b, [("write!", "a new long name.txt", blob(10))], True)
+    # sizes chosen so 32-bit sums wrap round
+    b = bytearray(base)
+    struct.pack_into("<I", b, 36, 0x80000000 + fat_secs)
+    attempt("FAT size wraps", b, [], False)
+    b = bytearray(base)
+    struct.pack_into("<H", b, 42, 1)                    # FSVer 0:1
+    attempt("newer FAT32 version", b, [], False)
+    # mirroring off, copy 1 active: copy 0 is stale and must not be used
+    b = bytearray(base)
+    struct.pack_into("<H", b, 40, 0x81)
+    f0, f1 = rsvd * 512, (rsvd + fat_secs) * 512
+    b[f0 + 8:f0 + 512] = bytes(504)
+    d = blob(3000)
+    out = attempt("second FAT active", b, [("write", "B.BIN", d), ("remount",),
+                                           ("check", "B.BIN", d)], True)
+    raw = open(out, "rb").read()
+    expect(raw[f0:f0 + 512] == bytes(b[f0:f0 + 512]) and raw[f1:f1 + 512] != bytes(b[f1:f1 + 512]),
+           "second FAT active: the wrong copy was written")
 
 
 def read_only():
@@ -232,6 +328,10 @@ def main():
     card_full()
     read_only()
     shared_after_cut()
+    rename_case()
+    damaged_cards()
+    lost_answers(12, 2)
+    lost_answers(32, 40)
     cuts = sum(power_cuts(fat, mb) for fat, mb in ((12, 2), (32, 40)))
     print("fat tests: %d checks, %d failure(s) (%d power-cut points)" % (checks, failures, cuts))
     return 1 if failures else 0

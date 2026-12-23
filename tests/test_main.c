@@ -3364,7 +3364,20 @@ static void test_file_manager(void)
     mos_shell_launch_result(&sh, 1, "Tank City 1990");
     CHECK_EQ(sh.shortcuts, 1);
     CHECK(strcmp(sh.games.names[sh.games_base], "Tank City 1990") == 0);
+    /* An alarm during the game only vibrates; when the game ends its screen
+     * opens, so a key can stop it, and leads back to the File manager. */
+    sh.alarm_on = 1;
+    sh.alarm_hour = 6;
+    sh.alarm_minute = 15;
+    mos_shell_set_time(&sh, 2026, 12, 23, 6, 15, 0);
+    CHECK_EQ(sh.ringing, 1);
+    CHECK_EQ(sh.screen, MOS_SCREEN_LOADING);
     mos_shell_game_ended(&sh);
+    CHECK_EQ(sh.screen, MOS_SCREEN_RING);
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.ringing, 0);
+    CHECK_EQ(sh.screen, MOS_SCREEN_FILES);
+    sh.alarm_on = 0;
 
     /* Reboot: the shortcut comes back from the card. */
     mos_shell_init(&sh);
@@ -4028,6 +4041,61 @@ static int mock_kpd_read(void *ctx, u8 *rows, int count)
 }
 
 static const mos_kpd_backend k_mock_kpd = {mock_kpd_read, NULL};
+
+static int latch_kpd_read(void *ctx, u8 *rows, int count)
+{
+    mos_kpd_latch_read((mos_kpd_latch *)ctx, rows, count);
+    return 0;
+}
+
+/* A controller that reports events: taps between two reads are not lost. */
+static void test_kpd_latch(void)
+{
+    mos_kpd_latch l;
+    memset(&l, 0, sizeof(l));
+    const mos_kpd_backend be = {latch_kpd_read, &l};
+    mos_kpd k;
+    mos_kpd_event e;
+    CHECK_EQ(mos_kpd_init(&k, ta1272_kpd_layout(), &be, TA1272_KPD_DEBOUNCE, 500, 100),
+             MOS_KPD_OK);
+    /* pressed and released before the first read: one DOWN, then one UP */
+    mos_kpd_latch_event(&l, 0, 2, 1, TA1272_KPD_DEBOUNCE);
+    mos_kpd_latch_event(&l, 0, 2, 0, TA1272_KPD_DEBOUNCE);
+    int downs = 0, ups = 0;
+    for (u32 t = 0; t < 12; t++) {
+        mos_kpd_scan(&k, t);
+        while (mos_kpd_next(&k, &e)) {
+            CHECK_EQ(e.key, MOS_KEY_UP);
+            CHECK(e.action == MOS_KPD_DOWN ? ups == 0 : downs == 1);
+            downs += e.action == MOS_KPD_DOWN;
+            ups += e.action == MOS_KPD_UP;
+        }
+    }
+    CHECK_EQ(downs, 1);
+    CHECK_EQ(ups, 1);
+    CHECK_EQ(l.down[0], 0);
+    /* a key held on stays down, and its release works at once */
+    mos_kpd_latch_event(&l, 1, 0, 1, TA1272_KPD_DEBOUNCE);
+    for (u32 t = 20; t < 40; t++) {
+        mos_kpd_scan(&k, t);
+    }
+    CHECK_EQ(mos_kpd_is_down(&k, 1, 0), 1);
+    mos_kpd_latch_event(&l, 1, 0, 0, TA1272_KPD_DEBOUNCE);
+    CHECK_EQ(l.down[1], 0);
+    /* pressed again before the shown release: stays down */
+    mos_kpd_latch_event(&l, 2, 1, 1, 3);
+    mos_kpd_latch_event(&l, 2, 1, 0, 3);
+    mos_kpd_latch_event(&l, 2, 1, 1, 3);
+    u8 rows[MOS_KPD_MAX_ROWS];
+    for (int i = 0; i < 6; i++) {
+        mos_kpd_latch_read(&l, rows, MOS_KPD_MAX_ROWS);
+        CHECK_EQ(rows[2], 1u << 1);
+    }
+    /* places outside the matrix are ignored */
+    mos_kpd_latch_event(&l, 8, 0, 1, 3);
+    mos_kpd_latch_event(&l, 0, -1, 1, 3);
+    CHECK_EQ(l.down[0], 0);
+}
 
 static void test_kpd_driver(void)
 {
@@ -4884,6 +4952,7 @@ int main(void)
     test_ui_text();
     test_panel_be565();
     test_hw_detect();
+    test_kpd_latch();
     test_kpd_driver();
     test_lcd_driver();
     test_lcd_vendor_seq();

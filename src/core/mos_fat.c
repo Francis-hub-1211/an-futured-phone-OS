@@ -4,6 +4,9 @@
 
 #define NONE 0xffffffffu
 #define ENT_PER_SEC (MOS_FAT_SECTOR / 32u)
+/* A directory holds at most 65,536 entries (2 MB, fatgen103). It also bounds
+ * every walk of a FAT32 root whose chain loops on a damaged card. */
+#define DIR_MAX_ENTRIES 65536u
 
 static u32 rd16(const u8 *p)
 {
@@ -42,6 +45,9 @@ static int dev_write(mos_fat *fs, u32 lba, const u8 *buf)
 {
     if (fs->dev->write == MOS_NULL || fs->dev->write(fs->dev->ctx, lba, buf) != 0) {
         fs->io_error = 1;
+        if (lba == fs->buf_lba) {
+            fs->buf_lba = NONE;         /* old or new on the card: read it again */
+        }
         return -1;
     }
     if (lba == fs->buf_lba) {
@@ -290,6 +296,9 @@ static int dirent_at(mos_fat *fs, u32 n, u32 *lba, u32 *off)
         }
         *lba = fs->root_lba + n / ENT_PER_SEC;
         return 0;
+    }
+    if (n >= DIR_MAX_ENTRIES) {
+        return 1;
     }
     const u32 per = fs->spc * ENT_PER_SEC;
     const u32 ci = n / per;
@@ -761,15 +770,21 @@ int mos_fat_mount(mos_fat *fs, const mos_blockdev *dev)
     const u32 total = rd16(s + 19) ? rd16(s + 19) : rd32(s + 32);
     const u32 fat_secs = rd16(s + 22) ? rd16(s + 22) : rd32(s + 36);
     const u32 root_secs = (root_ents * 32u + MOS_FAT_SECTOR - 1u) / MOS_FAT_SECTOR;
-    const u32 meta = rsvd + nfats * fat_secs + root_secs;
-    if (total == 0 || fat_secs == 0 || meta >= total) {
+    /* compared without sums that could wrap round on a damaged boot sector */
+    if (fat_secs == 0 || total <= rsvd || fat_secs > (total - rsvd) / nfats ||
+        root_secs >= total - rsvd - nfats * fat_secs || part > NONE - total) {
         return fs->last_error = MOS_FAT_ERR_FS;
     }
+    const u32 meta = rsvd + nfats * fat_secs + root_secs;
     const u32 clusters = (total - meta) / spc;
+    if (clusters > 0x0ffffff5u) {           /* more than FAT32 can number */
+        return fs->last_error = MOS_FAT_ERR_FS;
+    }
     const int type = clusters < 4085u ? 12 : clusters < 65525u ? 16 : 32;
     /* the FAT must have an entry for every cluster */
     const u32 need = type == 12 ? (clusters + 2u) * 3u / 2u + 1u : (clusters + 2u) * (u32)(type / 8);
-    if (need > fat_secs * MOS_FAT_SECTOR || (type == 32) != (root_ents == 0)) {
+    if ((need + MOS_FAT_SECTOR - 1u) / MOS_FAT_SECTOR > fat_secs ||
+        (type == 32) != (root_ents == 0)) {
         return fs->last_error = MOS_FAT_ERR_FS;
     }
     fs->part_lba = part;
@@ -790,6 +805,17 @@ int mos_fat_mount(mos_fat *fs, const mos_blockdev *dev)
         if (fs->root_clus < 2u || fs->root_clus >= clusters + 2u) {
             fs->type = 0;
             return fs->last_error = MOS_FAT_ERR_FS;
+        }
+        /* BPB_ExtFlags bit 7: mirroring off, only the copy in bits 0..3 is
+         * current. BPB_FSVer other than 0:0 must not be mounted. */
+        const u32 ext = rd16(s + 40), active = ext & 0x0fu;
+        if (rd16(s + 42) != 0 || ((ext & 0x80u) && active >= nfats)) {
+            fs->type = 0;
+            return fs->last_error = MOS_FAT_ERR_FS;
+        }
+        if (ext & 0x80u) {
+            fs->fat_lba += active * fat_secs;
+            fs->nfats = 1;
         }
     }
     const int rc = mos_fat_rescan(fs);
@@ -964,7 +990,10 @@ static int find_slots(mos_fat *fs, u32 k, u32 *at, u32 *zero)
             if (next == NONE) {
                 return MOS_FAT_ERR_IO;
             }
-            if (is_end(fs, next) || guard++ > fs->clusters) {
+            if (++guard * fs->spc * ENT_PER_SEC >= DIR_MAX_ENTRIES) {
+                return MOS_FAT_ERR_FULL;    /* as big as a directory gets, or a loop */
+            }
+            if (is_end(fs, next)) {
                 break;
             }
             last = next;
@@ -1141,6 +1170,18 @@ static int delete_entries(mos_fat *fs, const mos_fat_file *f)
     }
 }
 
+/* After a rename cut short (see mos_fat_rename) two names can share the data:
+ * then the clusters stay with the other name. */
+static int chain_shared(const mos_fat *fs, int idx, u32 first)
+{
+    for (int i = 0; i < fs->count; i++) {
+        if (i != idx && fs->files[i].first == first) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int finish(mos_fat *fs, int rc)
 {
     if (fat_flush(fs) != 0 && rc == MOS_FAT_OK) {
@@ -1201,10 +1242,12 @@ int mos_fat_write(mos_fat *fs, const char *name, const u8 *src, u32 len)
         wr16(e + 18, fs->date);
         e[11] |= 0x20;                  /* archive */
         if (dirent_write(fs, f.slot, e) != 0) {
-            free_chain(fs, first);
+            /* The entry may have reached the card all the same, so neither
+             * chain is freed: lost clusters are harmless, a file pointing at
+             * free ones is not. */
             return finish(fs, MOS_FAT_ERR_IO);
         }
-        if (f.first) {
+        if (f.first && !chain_shared(fs, idx, f.first)) {
             free_chain(fs, f.first);
         }
         return finish(fs, MOS_FAT_OK);
@@ -1220,8 +1263,8 @@ int mos_fat_write(mos_fat *fs, const char *name, const u8 *src, u32 len)
     wr16(e + 26, first & 0xffffu);
     wr32(e + 28, len);
     rc = add_entries(fs, name, e);
-    if (rc != MOS_FAT_OK && first) {
-        free_chain(fs, first);
+    if (rc != MOS_FAT_OK && rc != MOS_FAT_ERR_IO && first) {
+        free_chain(fs, first);          /* after an I/O error: kept, as above */
     }
     return finish(fs, rc);
 }
@@ -1240,13 +1283,7 @@ int mos_fat_remove(mos_fat *fs, const char *name)
         return finish(fs, MOS_FAT_ERR_IO);
     }
     int rc = delete_entries(fs, &f);
-    /* After a rename cut short (see mos_fat_rename) two names can share the
-     * data: then only the name goes, the clusters stay with the other one. */
-    int shared = 0;
-    for (int i = 0; i < fs->count; i++) {
-        shared |= i != idx && f.first != 0 && fs->files[i].first == f.first;
-    }
-    if (rc == MOS_FAT_OK && f.first && !shared) {
+    if (rc == MOS_FAT_OK && f.first && !chain_shared(fs, idx, f.first)) {
         free_chain(fs, f.first);
     }
     return finish(fs, rc);
@@ -1259,7 +1296,8 @@ int mos_fat_rename(mos_fat *fs, const char *from, const char *to)
     }
     const int idx = mos_fat_find(fs, from);
     const u32 tlen = to != MOS_NULL ? mos_strlen(to) : 0u;
-    if (idx < 0 || tlen == 0 || tlen >= MOS_SD_NAME_LEN || mos_fat_find(fs, to) >= 0 ||
+    const int clash = mos_fat_find(fs, to);     /* itself: only the case changes */
+    if (idx < 0 || tlen == 0 || tlen >= MOS_SD_NAME_LEN || (clash >= 0 && clash != idx) ||
         to[tlen - 1] == ' ' || to[tlen - 1] == '.') {
         return MOS_FAT_ERR_NAME;
     }

@@ -1473,6 +1473,13 @@ void mos_shell_game_ended(mos_shell *sh)
             }
         }
     }
+    if (sh->ringing) {
+        /* An alarm began during the game and could only vibrate: now it gets
+         * its screen, so that a key can stop it. */
+        sh->ring_from = sh->screen;
+        sh->screen = MOS_SCREEN_RING;
+        sh->anim_phase = 0;
+    }
 }
 
 static void draw_loading(const mos_shell *sh, const mos_fb *fb)

@@ -170,15 +170,21 @@ int t117_cache_init(void)
                      "mcr p15, 0, %0, c7, c5, 0\n\t"  /* ICIALLU */
                      "mcr p15, 0, %0, c7, c5, 6\n\t"  /* BPIALL */
                      "dsb\n\tisb" ::"r"(0u) : "memory");
-    /* TTBR0 with fpdoom's walk attributes; TTBCR.N = 0; domain 0 manager. */
+    /* TTBR0 with fpdoom's walk attributes; TTBCR.N = 0; domain 0 client.
+     * fpdoom makes it a manager (0x57), but the XN bit is not checked for
+     * manager domains, so it would not keep the core from prefetching
+     * instructions out of device registers. As a client, AP = 3 still allows
+     * every load and store. */
     __asm__ volatile("mcr p15, 0, %0, c2, c0, 0" ::"r"((u32)(uintptr_t)g_ttb | 0x49u));
     __asm__ volatile("mcr p15, 0, %0, c2, c0, 2" ::"r"(0u));
-    __asm__ volatile("mcr p15, 0, %0, c3, c0, 0" ::"r"(0x57u));
+    __asm__ volatile("mcr p15, 0, %0, c3, c0, 0" ::"r"(1u));
     __asm__ volatile("dsb\n\tisb" ::: "memory");
     u32 sctlr;
     __asm__ volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(sctlr));
     sctlr |= 1u | 4u | 0x1000u;             /* M, C, I */
     sctlr &= ~(2u | 1u << 28);              /* no alignment trap, TRE off */
+    sctlr &= ~(1u << 29 | 1u << 20 | 1u << 19); /* AFE, UWXN, WXN off: AP = 3 is
+                                             * read/write and RAM stays executable */
     __asm__ volatile("mcr p15, 0, %0, c1, c0, 0\n\tisb" ::"r"(sctlr) : "memory");
     g_dcache = 1;
 #endif
@@ -711,16 +717,39 @@ int t117_sd_init(void)
     return 0;
 }
 
+/* After a failed transfer: reset the command and data lines, as the SD Host
+ * Controller standard asks before the next command (Software Reset register,
+ * CMD and DAT bits; the "all" bit next to them is the one fpdoom uses, and the
+ * register layout is the standard's). Without it one CRC error could leave
+ * the card unreadable until it is started again. */
+static void sd_recover(void)
+{
+    SDIO0->clk_ctrl |= 3u << 25;
+    (void)sd_wait_set(&SDIO0->clk_ctrl, 3u << 25, 0, 10u);
+}
+
+/* One block, up to three times: reading or writing the same block again is
+ * harmless. */
+static int sd_transfer(u32 tr, u32 arg, u32 ints)
+{
+    for (int attempt = 0; attempt < 3; attempt++) {
+        if (sd_ok(sd_cmd(tr, arg, ints, 1, MOS_NULL))) {
+            return 0;
+        }
+        sd_recover();
+    }
+    return -1;
+}
+
 static int sd_read_block(void *ctx, u32 lba, u8 *buf)
 {
     (void)ctx;
     if (!g_sd_ready) {
         return -1;
     }
-    const u32 st = sd_cmd(SD_CMD(17, SD_RESP_48) | SD_CMD_IND_CHK | SD_CMD_CRC_CHK | SD_CMD_DMA |
-                              SD_CMD_READ | SD_CMD_DATA,
-                          lba << g_sd_shift, SD_INT_DATA, 1, MOS_NULL);
-    if (!sd_ok(st)) {
+    if (sd_transfer(SD_CMD(17, SD_RESP_48) | SD_CMD_IND_CHK | SD_CMD_CRC_CHK | SD_CMD_DMA |
+                        SD_CMD_READ | SD_CMD_DATA,
+                    lba << g_sd_shift, SD_INT_DATA) != 0) {
         return -1;
     }
 #ifdef MOS_DCACHE
@@ -739,10 +768,9 @@ static int sd_write_block(void *ctx, u32 lba, const u8 *buf)
         return -1;
     }
     mos_memcpy(g_sd_block, buf, sizeof(g_sd_block));
-    const u32 st = sd_cmd(SD_CMD(24, SD_RESP_48) | SD_CMD_IND_CHK | SD_CMD_CRC_CHK | SD_CMD_DMA |
-                              SD_CMD_DATA,
-                          lba << g_sd_shift, SD_INT_DATA & ~SD_INT_DATA_END, 1, MOS_NULL);
-    return sd_ok(st) ? 0 : -1;
+    return sd_transfer(SD_CMD(24, SD_RESP_48) | SD_CMD_IND_CHK | SD_CMD_CRC_CHK | SD_CMD_DMA |
+                           SD_CMD_DATA,
+                       lba << g_sd_shift, SD_INT_DATA & ~SD_INT_DATA_END);
 }
 
 static const mos_blockdev k_sd_dev = {sd_read_block, sd_write_block, MOS_NULL};
@@ -786,14 +814,22 @@ void t117_wait_ms(u32 ms)
 
 /* ------------------------------------------------------------------- ADI -- */
 
-static u32 adi_read(u32 addr)
+/* fpdoom's adi_read with a time limit: it runs during boot, before anything
+ * is on the screen, where a silent PMIC must not stop the OS. */
+static int adi_read(u32 addr, u32 *value)
 {
-    s32 a;
+    const u32 t0 = t117_millis();
     MEM4(ADI_BASE + 0x28u) = addr;
-    do {
-        a = (s32)MEM4(ADI_BASE + 0x2cu);
-    } while (a < 0);
-    return (u16)a;
+    for (;;) {
+        const u32 a = MEM4(ADI_BASE + 0x2cu);
+        if (!(a & 0x80000000u)) {
+            *value = a & 0xffffu;
+            return 0;
+        }
+        if (t117_millis() - t0 > 3u) {
+            return -1;
+        }
+    }
 }
 
 static int adi_write(u32 addr, u32 val)
@@ -808,10 +844,21 @@ static int adi_write(u32 addr, u32 val)
     return 0;
 }
 
+/* Read, change the bits of mask, write; nothing is written after a failed
+ * read. */
+static int adi_update(u32 addr, u32 mask, u32 bits)
+{
+    u32 v;
+    if (adi_read(addr, &v) != 0) {
+        return -1;
+    }
+    return adi_write(addr, (v & ~mask) | bits);
+}
+
 /* PMIC registers through the ADI, for src/drivers/pmic_sc2720.c. The SC2720
  * sees offset r at 0x40600000 + 0x8000 + r (mainline spi-sprd-adi.c,
  * ADI_10BIT_SLAVE_OFFSET; the backlight registers above sit in the same
- * window). The read has a time limit, unlike adi_read. */
+ * window). Unlike adi_read this checks which register answered. */
 #define T117_PMIC_WINDOW (ADI_BASE + 0x8000u)
 
 /* Wait until the ADI write FIFO is empty (REG_ADI_ARM_FIFO_STS bit 10), so a
@@ -942,41 +989,39 @@ static void pin_init(const u32 *pinmap)
 
 static int whtled_on(void)
 {
-    return (adi_read(0x40608000u + 0x180u) >> 12) & 1u;
+    u32 v;
+    return adi_read(0x40608000u + 0x180u, &v) == 0 && ((v >> 12) & 1u);
 }
 
 /* fpdoom backlight_init (BACKLIGHT_METHOD 1). */
 static void backlight_init(void)
 {
-    adi_write(0x40608c08u, adi_read(0x40608c08u) | 0x200u);
-    adi_write(0x40608c10u, adi_read(0x40608c10u) | 0x80u);   /* 0x80 backlight */
-    adi_write(0x40608decu, adi_read(0x40608decu) & ~5u);
-    adi_write(0x406081c8u, adi_read(0x406081c8u) & ~0xffu);
+    adi_update(0x40608c08u, 0x200u, 0x200u);
+    adi_update(0x40608c10u, 0x80u, 0x80u);          /* 0x80 backlight */
+    adi_update(0x40608decu, 5u, 0);
+    adi_update(0x406081c8u, 0xffu, 0);
     for (u32 i = 0; i < 4; i++) {
-        adi_write(0x406081b8u + i * 4u, adi_read(0x406081b8u + i * 4u) & ~0x3fu);
+        adi_update(0x406081b8u + i * 4u, 0x3fu, 0);
     }
 }
 
 /* fpdoom sys_brightness, "new method" (no PWM flicker); 0..100. */
 void t117_brightness(u32 percent)
 {
-    u32 tmp;
     u32 mask = 0;
     if (percent > 100u) {
         percent = 100u;
     }
-    tmp = adi_read(0x406081d8u) | 1u;
     if (percent != 0) {
         for (u32 i = 0; i < 4; i++) {
             mask |= 0xcu << (i * 4u);       /* all four channels in use */
         }
-        tmp &= ~1u;
     }
-    adi_write(0x406081d8u, tmp);
+    adi_update(0x406081d8u, 1u, percent != 0 ? 0u : 1u);
     adi_write(0x40608180u, mask);
     for (u32 i = 0; i < 4; i++) {
         const u32 level = (percent * T117_BL_CURRENT + 50u) / 100u;
-        adi_write(0x406081b8u + i * 4u, (adi_read(0x406081b8u + i * 4u) & ~0x3fu) | level);
+        adi_update(0x406081b8u + i * 4u, 0x3fu, level);
     }
 }
 
@@ -1136,8 +1181,9 @@ typedef volatile struct {
  * are presses and 4-7 releases in four slots, and slot n's key is byte n of
  * key_status, bits 4-6 the keymap row and 0-2 its column (fpdoom sys_event;
  * the keymap is indexed row * 8 + column). This keeps the matrix those events
- * describe, which is what mos_kpd's backend returns. */
-static u8 g_kpd_down[MOS_KPD_MAX_ROWS];
+ * describe, which is what mos_kpd's backend returns; mos_kpd_latch keeps a tap
+ * shorter than one slow frame from being lost. */
+static mos_kpd_latch g_kpd_latch;
 
 static int kpd_read(void *ctx, u8 *rows, int count)
 {
@@ -1152,21 +1198,12 @@ static int kpd_read(void *ctx, u8 *rows, int count)
                     continue;
                 }
                 const u32 k = st >> ((i & 3u) * 8u);
-                const u32 r = (k >> 4) & 7u;
-                const u32 c = k & 7u;
-                if (r < MOS_KPD_MAX_ROWS) {
-                    if (i < 4) {
-                        g_kpd_down[r] |= (u8)(1u << c);
-                    } else {
-                        g_kpd_down[r] &= (u8)~(1u << c);
-                    }
-                }
+                mos_kpd_latch_event(&g_kpd_latch, (int)((k >> 4) & 7u), (int)(k & 7u), i < 4,
+                                    TA1272_KPD_DEBOUNCE);
             }
         }
     }
-    for (int r = 0; r < count; r++) {
-        rows[r] = r < MOS_KPD_MAX_ROWS ? g_kpd_down[r] : 0;
-    }
+    mos_kpd_latch_read(&g_kpd_latch, rows, count);
     return 0;
 }
 
@@ -1207,9 +1244,7 @@ static void kpd_open(void)
     ctrl &= ~0xfcfc00u;
     ctrl |= cmask << 16 | rmask << 8;
     KPD->ctrl = ctrl;
-    for (int r = 0; r < MOS_KPD_MAX_ROWS; r++) {
-        g_kpd_down[r] = 0;
-    }
+    mos_memset(&g_kpd_latch, 0, sizeof(g_kpd_latch));
 }
 
 static const mos_kpd_backend k_kpd = {kpd_read, MOS_NULL};

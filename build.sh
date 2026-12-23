@@ -28,13 +28,16 @@ fi
 # Compiler: Zig (pip package) first; otherwise a system clang with lld, which is
 # what Linux/cloud machines usually have and where pip may be blocked.
 # ARM_TARGET holds the flags that differ between the two for the payload.
+# No unaligned loads or stores: with the MMU off (masstelos.dhtb) all memory is
+# strongly ordered and an unaligned access is a data abort, which stops the
+# phone. Zig, and clang from version 19, would emit them by default.
 if $PY -m ziglang version >/dev/null 2>&1; then
     ZIG="$PY -m ziglang cc"
-    ARM_TARGET="-target arm-freestanding-eabi -mcpu=cortex_a7"
+    ARM_TARGET="-target arm-freestanding-eabi -mcpu=cortex_a7+strict_align"
 elif command -v clang >/dev/null 2>&1 && command -v ld.lld >/dev/null 2>&1; then
     echo "note: zig not found, using system clang + lld"
     ZIG="clang"
-    ARM_TARGET="--target=arm-none-eabi -mcpu=cortex-a7 -fuse-ld=lld"
+    ARM_TARGET="--target=arm-none-eabi -mcpu=cortex-a7 -mno-unaligned-access -fuse-ld=lld"
 else
     echo "error: no compiler. Install zig or clang+lld:" >&2
     echo "  $PY -m pip install --target .tools/py ziglang" >&2
@@ -147,6 +150,8 @@ $PY tools/mkpinmap.py ${PINMAP:+"$PINMAP"} build/t117_pinmap.c
 ARMFLAGS="$ARM_TARGET -marm -mfloat-abi=soft \
           -ffreestanding -fno-builtin -fno-pic -fno-stack-protector \
           -nostdlib -DMOS_FREESTANDING -O2 -Isrc/include"
+$ZIG $ARMFLAGS -c -o build/align_probe.o src/platform/arm/aeabi.c
+$PY tools/check_align.py build/align_probe.o
 $ZIG $ARMFLAGS -Wl,-T,src/boot/link.ld -Wl,--gc-sections \
      -o build/masstelos.elf src/boot/start_arm.S $COMMON src/platform/arm/arm_main.c \
      src/platform/arm/t117_hw.c src/platform/arm/aeabi.c build/t117_pinmap.c

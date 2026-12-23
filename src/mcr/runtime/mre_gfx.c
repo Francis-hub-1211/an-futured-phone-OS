@@ -28,8 +28,13 @@
 
 /* --------------------------------------------------------------- helpers -- */
 
+/* Pixels at a guest address; an odd one is refused, since a halfword access
+ * there would be a data abort on the phone. */
 static u16 *host_px(mre_runtime *rt, u32 addr, u32 bytes)
 {
+    if (addr & 1u) {
+        return MOS_NULL;
+    }
     return (u16 *)(void *)mcr_arm_region_rw(&rt->cpu, addr, bytes);
 }
 
@@ -856,7 +861,7 @@ const u16 *mre_gfx_visible(const mre_runtime *rt)
     if (rt->gfx.flushes == 0 && rt->gfx.layer[0].used) {
         const u8 *p = mcr_arm_region_of(&rt->cpu, rt->gfx.layer[0].buf,
                                         (u32)MRE_SCREEN_W * MRE_SCREEN_H * 2u);
-        if (p != MOS_NULL && rt->gfx.layer[0].w == MRE_SCREEN_W &&
+        if (p != MOS_NULL && !(rt->gfx.layer[0].buf & 1u) && rt->gfx.layer[0].w == MRE_SCREEN_W &&
             rt->gfx.layer[0].h == MRE_SCREEN_H) {
             return (const u16 *)(const void *)p;
         }

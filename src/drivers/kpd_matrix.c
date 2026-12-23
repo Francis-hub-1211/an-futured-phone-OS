@@ -42,6 +42,40 @@ int mos_kpd_unisoc_to_mos(u16 code)
     }
 }
 
+void mos_kpd_latch_event(mos_kpd_latch *l, int row, int col, int pressed, int hold)
+{
+    if (l == MOS_NULL || row < 0 || row >= MOS_KPD_MAX_ROWS || col < 0 ||
+        col >= MOS_KPD_MAX_COLS) {
+        return;
+    }
+    const u8 bit = (u8)(1u << col);
+    if (pressed) {
+        l->down[row] |= bit;
+        l->released[row] &= (u8)~bit;
+        l->hold[row][col] = (u8)(hold < 0 ? 0 : hold > 255 ? 255 : hold);
+    } else if (l->hold[row][col] != 0) {
+        l->released[row] |= bit;
+    } else {
+        l->down[row] &= (u8)~bit;
+    }
+}
+
+void mos_kpd_latch_read(mos_kpd_latch *l, u8 *rows, int count)
+{
+    for (int r = 0; r < count; r++) {
+        rows[r] = r < MOS_KPD_MAX_ROWS ? l->down[r] : 0;
+    }
+    for (int r = 0; r < MOS_KPD_MAX_ROWS; r++) {
+        for (int c = 0; c < MOS_KPD_MAX_COLS; c++) {
+            const u8 bit = (u8)(1u << c);
+            if (l->hold[r][c] != 0 && --l->hold[r][c] == 0 && (l->released[r] & bit)) {
+                l->released[r] &= (u8)~bit;
+                l->down[r] &= (u8)~bit;
+            }
+        }
+    }
+}
+
 int mos_kpd_init(mos_kpd *k, const mos_kpd_layout *layout, const mos_kpd_backend *backend,
                  int debounce, u32 repeat_delay_ms, u32 repeat_rate_ms)
 {
