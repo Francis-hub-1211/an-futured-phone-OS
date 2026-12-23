@@ -135,6 +135,7 @@ mcr_status mre_runtime_open(mre_runtime *rt, const u8 *file, u32 size,
     mre_gfx_reset(rt);
     mre_event_reset(rt);
     mre_timer_reset(rt);
+    mre_sound_reset(rt);
     mre_input_reset(rt);
     mre_fs_reset(rt);
     rt->exit_requested = 0;
@@ -196,6 +197,7 @@ void mre_runtime_close(mre_runtime *rt)
     }
     mre_loader_release(rt);
     mos_audio_stop_all(); /* a closed app must not keep playing */
+    mos_audio_set_app_gain(256);
     rt->cpu.svc = MOS_NULL;
     rt->cpu.svc_user = MOS_NULL;
     rt->api.count = 0;
@@ -287,7 +289,8 @@ mcr_status mre_runtime_tick(mre_runtime *rt, u32 now_ms, u32 budget)
     if (rt->exit_requested) {
         return MCR_OK;
     }
-    return mre_timer_tick(rt, now_ms, budget);
+    const mcr_status st = mre_sound_tick(rt, budget);
+    return st != MCR_OK || rt->exit_requested ? st : mre_timer_tick(rt, now_ms, budget);
 }
 
 mcr_status mre_runtime_start(mre_runtime *rt, u32 budget)

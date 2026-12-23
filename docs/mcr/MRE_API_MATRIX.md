@@ -5,14 +5,14 @@ Sinh tự động bởi `tools/gen_api_matrix.py` từ các bảng `MRE_ROW` tro
 
 Nhãn: **CONFIRMED** (chữ ký và ý nghĩa từ header SDK), **STRONGLY_SUPPORTED**
 (header + hành vi game khớp), **INFERRED** (header cho hình dạng, ý nghĩa đọc từ
-game hoặc OS này chưa làm được: không SIM, không mạng, chưa có âm thanh),
+game hoặc OS này chưa làm được: không SIM, không mạng),
 **UNKNOWN** (không có header; chỉ biết tên và cách game gọi, nên trả lời trung
 tính và ghi lại khoảng trống thay vì đoán).
 Header tham chiếu: `gtrxAC/mre-makefile/sdk/include` (chỉ đọc chữ ký, không chép code).
 
 Import không có trong bảng: trả 0 và được đếm là *unanswered*.
 
-Tổng: 227 hàm.
+Tổng: 237 hàm.
 
 | Import | Nhóm | Bằng chứng | Ghi chú |
 |---|---|---|---|
@@ -225,21 +225,31 @@ Tổng: 227 hàm.
 | `vm_vsprintf` | system | CONFIRMED | vmstdlib.h: (buf, fmt, va_list) AAPCS va_list = arg pointer |
 | `vm_mul_lang_set_lang` | system | CONFIRMED | vmmullang.h: 1..3 accepted (ENG/CHS/CHT), else 0 |
 | `vm_mul_lang_get_lang` | system | CONFIRMED | vmmullang.h: last set, VM_LANG_ENG (1) by default |
-| `vm_set_volume` | sound | INFERRED | vmmm.h: no audio driver yet; no effect |
-| `vm_midi_play_by_bytes` | sound | INFERRED | vmmm.h: OS MIDI player (src/audio); handle >= 1, callback never called |
-| `vm_midi_play_by_bytes_ex` | sound | INFERRED | vmmm.h: same as vm_midi_play_by_bytes |
-| `vm_midi_play` | sound | INFERRED | vmmm.h: arguments unknown, silent, handle 1 |
+| `vm_set_volume` | sound | INFERRED | vmmm.h: 0..6, the game's own volume; 3 (default) and above are full |
+| `vm_get_volume` | sound | INFERRED | vmmm.h: the volume set, 3 by default |
+| `vm_midi_play_by_bytes` | sound | STRONGLY_SUPPORTED | vmmm.h: (buf, len, repeat, cb); handle >= 1, cb(handle, 2) at the end |
+| `vm_midi_play_by_bytes_ex` | sound | INFERRED | vmmm.h: (buf, len, start, repeat, path, cb); the start time is not used |
+| `vm_midi_play` | sound | STRONGLY_SUPPORTED | vmmm.h: (resid, repeat, cb); the file comes from vm_reg_res_provider |
+| `vm_midi_play_ex` | sound | INFERRED | vmmm.h: (resid, start, repeat, path, cb); the start time is not used |
 | `vm_midi_stop` | sound | INFERRED | vmmm.h: stops that handle |
-| `vm_midi_stop_all` | sound | INFERRED | vmmm.h: stops all sound |
-| `vm_midi_pause` | sound | INFERRED | vmmm.h: 0 |
-| `vm_midi_resume` | sound | INFERRED | vmmm.h: 0 |
+| `vm_midi_stop_all` | sound | INFERRED | vmmm.h: stops MIDI |
+| `vm_midi_pause` | sound | INFERRED | vmmm.h: 0, -1 for a handle that is not playing |
+| `vm_midi_resume` | sound | INFERRED | vmmm.h: 0, -1 for a handle that is not playing |
 | `vm_midi_get_time` | sound | INFERRED | vmmm.h: (handle, *ms) writes ms played |
-| `vm_audio_play_bytes` | sound | INFERRED | vmmm.h: VM_AUDIO_SUCCEED (0), silent |
-| `vm_audio_play_file` | sound | INFERRED | vmmm.h: VM_AUDIO_SUCCEED (0), silent |
-| `vm_audio_stop` | sound | INFERRED | vmmm.h: 0 |
-| `vm_audio_pause` | sound | INFERRED | vmmm.h: 0 |
-| `vm_audio_resume` | sound | INFERRED | vmmm.h: 0 |
-| `vm_audio_get_time` | sound | INFERRED | vmmm.h: 0 |
-| `vm_audio_bytes_duration` | sound | INFERRED | vmmm.h: 0 |
+| `vm_audio_play_bytes` | sound | STRONGLY_SUPPORTED | vmmm.h: (data, len, format, start, path, cb); MP3, PCM WAV, MIDI by content; cb(5) at the end; other formats 0, silent |
+| `vm_audio_play_bytes_no_block` | sound | INFERRED | vmmm.h: (data, len, format, path, cb) |
+| `vm_audio_play_file` | sound | INFERRED | vmmm.h: (UCS-2 name, cb), a file of vm_file_*; -1 when missing |
+| `vm_audio_play_file_ex` | sound | INFERRED | vmmm.h: (name, start, path, cb) |
+| `vm_audio_stop` | sound | INFERRED | vmmm.h: (cb); 0, cb(1) in the next tick |
+| `vm_audio_stop_all` | sound | INFERRED | vmmm.h: 0 |
+| `vm_audio_pause` | sound | INFERRED | vmmm.h: (cb); 0, cb(2) in the next tick |
+| `vm_audio_resume` | sound | INFERRED | vmmm.h: (cb); 0, cb(3) in the next tick |
+| `vm_audio_get_time` | sound | INFERRED | vmmm.h: play time; ms INFERRED |
+| `vm_audio_bytes_duration` | sound | INFERRED | vmmm.h: (data, len, format); ms INFERRED, -1 when not playable |
+| `vm_audio_duration` | sound | INFERRED | vmmm.h: (UCS-2 name); ms INFERRED, -1 when not playable |
+| `vm_audio_play_beep` | sound | INFERRED | vmmm.h: a short note |
+| `vm_audio_is_app_playing` | sound | INFERRED | vmmm.h: FALSE, no other app plays |
+| `vm_audio_is_calling` | sound | INFERRED | vmmm.h: FALSE, no calls |
+| `vm_audio_terminate_background_play` | sound | INFERRED | vmmm.h: void, nothing plays in the background |
 | `vm_audio_suspend_bg_play` | sound | INFERRED | vmmm.h: no effect |
 | `vm_audio_resume_bg_play` | sound | INFERRED | vmmm.h: no effect |

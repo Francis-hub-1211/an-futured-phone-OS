@@ -1,6 +1,7 @@
 /* Francis's OS - audio service (see mos_audio.h). */
 #include "mos_audio.h"
 
+#include "mos_clip.h"
 #include "mos_string.h"
 
 /* Phase step per sample for MIDI notes 0..127 at MOS_AUDIO_RATE:
@@ -57,6 +58,7 @@ static int g_master = 256;
 static int g_output;
 static int g_level = MOS_AUDIO_LEVEL_DEFAULT;
 static int g_hw_volume;
+static int g_app_gain = 256;     /* the volume a game asked for */
 
 /* ------------------------------------------------------------ voices -- */
 
@@ -531,6 +533,8 @@ void mos_audio_init(void)
     g_playing = 0;
     g_paused = 0;
     g_midi_len = 0;
+    g_app_gain = 256;
+    mos_clip_stop();
     apply_level();
 }
 
@@ -543,9 +547,20 @@ void mos_audio_stop_all(void)
         }
     }
     g_playing = 0;
+    mos_clip_stop();
 }
 
-int mos_audio_busy(void) { return (g_playing && !g_paused) || mos_audio_active() > 0; }
+int mos_audio_busy(void)
+{
+    return (g_playing && !g_paused) || mos_audio_active() > 0 || mos_clip_busy();
+}
+
+void mos_audio_set_app_gain(int gain)
+{
+    g_app_gain = gain < 0 ? 0 : (gain > 256 ? 256 : gain);
+}
+
+#define BLOCK 64
 
 void mos_audio_render(s16 *out, int frames)
 {
@@ -563,13 +578,23 @@ void mos_audio_render(s16 *out, int frames)
                 }
             }
         }
-        for (int s = 0; s < n; s++) {
-            s32 mix = 0;
-            for (int i = 0; i < MOS_AUDIO_VOICES; i++) {
-                if (g_v[i].active) {
-                    mix += voice_sample(&g_v[i]);
-                }
+        if (n > BLOCK) {
+            n = BLOCK;
+        }
+        s32 app[BLOCK], own[BLOCK];     /* music and the game's; the OS's notes */
+        mos_memset(app, 0, sizeof(app));
+        mos_memset(own, 0, sizeof(own));
+        for (int i = 0; i < MOS_AUDIO_VOICES; i++) {
+            s32 *to = g_v[i].midi ? app : own;
+            for (int s = 0; s < n && g_v[i].active; s++) {
+                to[s] += voice_sample(&g_v[i]);
             }
+        }
+        if (mos_clip_busy()) {
+            mos_clip_mix(app, n);
+        }
+        for (int s = 0; s < n; s++) {
+            s32 mix = own[s] + ((app[s] * g_app_gain) >> 8);
             mix = (mix * g_master) >> 8;
             if (mix > 32767) {
                 mix = 32767;

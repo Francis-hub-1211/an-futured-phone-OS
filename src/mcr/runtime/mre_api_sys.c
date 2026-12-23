@@ -536,70 +536,6 @@ static u32 h_find_next(mre_runtime *rt, const u32 *a) { return (u32)mre_fs_find_
 static u32 h_find_first_ext(mre_runtime *rt, const u32 *a) { return (u32)mre_fs_find_first(rt, a[0], a[1], 1); }
 static u32 h_find_next_ext(mre_runtime *rt, const u32 *a) { return (u32)mre_fs_find_next(rt, a[1], 1); }
 
-/* ----------------------------------------------------------------- sound -- */
-
-/* No audio driver yet: playback calls succeed silently, so games run on.
- * MIDI returns handle 1; the end-of-play callback is never called. */
-/* vmmm.h: vm_midi_play_by_bytes(midibuf, len, repeat, cb). The file is copied
- * out of guest memory and handed to the OS MIDI player (src/audio), which is
- * heard wherever the platform has a sound output (web emulator; not the
- * TA-1272 yet). The callback's event codes are not in the headers we have, so
- * it is never called rather than called with invented values. A file the
- * player rejects still gets a handle, as before, and stays silent.
- * The player copies the file into its own buffer, so it is read in place from
- * guest memory (no 48 KB staging copy). */
-static u32 h_midi_play(mre_runtime *rt, const u32 *a)
-{
-    const u32 len = a[1];
-    const u8 *smf = (a[0] == 0 || len == 0 || len > MOS_AUDIO_MIDI_CAP)
-                        ? MOS_NULL : mcr_arm_region_of(&rt->cpu, a[0], len);
-    if (smf == MOS_NULL) {
-        return 1u;
-    }
-    const int h = mos_audio_midi_play(smf, len, (int)a[2]);
-    return h > 0 ? (u32)h : 1u;
-}
-
-/* vm_midi_play's arguments are not in the headers read: stays silent. */
-static u32 h_midi_silent(mre_runtime *rt, const u32 *a) { (void)rt; (void)a; return 1u; }
-
-static u32 h_midi_stop(mre_runtime *rt, const u32 *a)
-{
-    (void)rt;
-    mos_audio_midi_stop((int)a[0]);
-    return 0;
-}
-
-static u32 h_midi_stop_all(mre_runtime *rt, const u32 *a)
-{
-    (void)rt;
-    (void)a;
-    mos_audio_stop_all();
-    return 0;
-}
-
-static u32 h_midi_pause(mre_runtime *rt, const u32 *a)
-{
-    (void)rt;
-    mos_audio_midi_pause((int)a[0], 1);
-    return 0;
-}
-
-static u32 h_midi_resume(mre_runtime *rt, const u32 *a)
-{
-    (void)rt;
-    mos_audio_midi_pause((int)a[0], 0);
-    return 0;
-}
-
-static u32 h_midi_get_time(mre_runtime *rt, const u32 *a)
-{
-    if (a[1] != 0) {
-        mcr_arm_write_u32(&rt->cpu, a[1], mos_audio_midi_time_ms((int)a[0]));
-    }
-    return 0;
-}
-
 static u32 h_res_load(mre_runtime *rt, const u32 *a) { return mre_res_load(rt, a[0], a[1]); }
 
 static u32 h_app_log(mre_runtime *rt, const u32 *a) { (void)rt; (void)a; return 0; }
@@ -739,22 +675,32 @@ const mre_row mre_rows_sys[] = {
     MRE_ROW("vm_vsprintf", SY, C, mre_h_vsprintf, "vmstdlib.h: (buf, fmt, va_list) AAPCS va_list = arg pointer"),
     MRE_ROW("vm_mul_lang_set_lang", SY, C, mre_h_lang_set, "vmmullang.h: 1..3 accepted (ENG/CHS/CHT), else 0"),
     MRE_ROW("vm_mul_lang_get_lang", SY, C, mre_h_lang_get, "vmmullang.h: last set, VM_LANG_ENG (1) by default"),
-    MRE_ROW("vm_set_volume", SO, I, h_zero, "vmmm.h: no audio driver yet; no effect"),
-    MRE_ROW("vm_midi_play_by_bytes", SO, I, h_midi_play, "vmmm.h: OS MIDI player (src/audio); handle >= 1, callback never called"),
-    MRE_ROW("vm_midi_play_by_bytes_ex", SO, I, h_midi_play, "vmmm.h: same as vm_midi_play_by_bytes"),
-    MRE_ROW("vm_midi_play", SO, I, h_midi_silent, "vmmm.h: arguments unknown, silent, handle 1"),
-    MRE_ROW("vm_midi_stop", SO, I, h_midi_stop, "vmmm.h: stops that handle"),
-    MRE_ROW("vm_midi_stop_all", SO, I, h_midi_stop_all, "vmmm.h: stops all sound"),
-    MRE_ROW("vm_midi_pause", SO, I, h_midi_pause, "vmmm.h: 0"),
-    MRE_ROW("vm_midi_resume", SO, I, h_midi_resume, "vmmm.h: 0"),
-    MRE_ROW("vm_midi_get_time", SO, I, h_midi_get_time, "vmmm.h: (handle, *ms) writes ms played"),
-    MRE_ROW("vm_audio_play_bytes", SO, I, h_zero, "vmmm.h: VM_AUDIO_SUCCEED (0), silent"),
-    MRE_ROW("vm_audio_play_file", SO, I, h_zero, "vmmm.h: VM_AUDIO_SUCCEED (0), silent"),
-    MRE_ROW("vm_audio_stop", SO, I, h_zero, "vmmm.h: 0"),
-    MRE_ROW("vm_audio_pause", SO, I, h_zero, "vmmm.h: 0"),
-    MRE_ROW("vm_audio_resume", SO, I, h_zero, "vmmm.h: 0"),
-    MRE_ROW("vm_audio_get_time", SO, I, h_zero, "vmmm.h: 0"),
-    MRE_ROW("vm_audio_bytes_duration", SO, I, h_zero, "vmmm.h: 0"),
+    MRE_ROW("vm_set_volume", SO, I, mre_h_set_volume, "vmmm.h: 0..6, the game's own volume; 3 (default) and above are full"),
+    MRE_ROW("vm_get_volume", SO, I, mre_h_get_volume, "vmmm.h: the volume set, 3 by default"),
+    MRE_ROW("vm_midi_play_by_bytes", SO, S, mre_h_midi_play_bytes, "vmmm.h: (buf, len, repeat, cb); handle >= 1, cb(handle, 2) at the end"),
+    MRE_ROW("vm_midi_play_by_bytes_ex", SO, I, mre_h_midi_play_bytes_ex, "vmmm.h: (buf, len, start, repeat, path, cb); the start time is not used"),
+    MRE_ROW("vm_midi_play", SO, S, mre_h_midi_play, "vmmm.h: (resid, repeat, cb); the file comes from vm_reg_res_provider"),
+    MRE_ROW("vm_midi_play_ex", SO, I, mre_h_midi_play_ex, "vmmm.h: (resid, start, repeat, path, cb); the start time is not used"),
+    MRE_ROW("vm_midi_stop", SO, I, mre_h_midi_stop, "vmmm.h: stops that handle"),
+    MRE_ROW("vm_midi_stop_all", SO, I, mre_h_midi_stop_all, "vmmm.h: stops MIDI"),
+    MRE_ROW("vm_midi_pause", SO, I, mre_h_midi_pause, "vmmm.h: 0, -1 for a handle that is not playing"),
+    MRE_ROW("vm_midi_resume", SO, I, mre_h_midi_resume, "vmmm.h: 0, -1 for a handle that is not playing"),
+    MRE_ROW("vm_midi_get_time", SO, I, mre_h_midi_get_time, "vmmm.h: (handle, *ms) writes ms played"),
+    MRE_ROW("vm_audio_play_bytes", SO, S, mre_h_audio_play_bytes, "vmmm.h: (data, len, format, start, path, cb); MP3, PCM WAV, MIDI by content; cb(5) at the end; other formats 0, silent"),
+    MRE_ROW("vm_audio_play_bytes_no_block", SO, I, mre_h_audio_play_bytes_nb, "vmmm.h: (data, len, format, path, cb)"),
+    MRE_ROW("vm_audio_play_file", SO, I, mre_h_audio_play_file, "vmmm.h: (UCS-2 name, cb), a file of vm_file_*; -1 when missing"),
+    MRE_ROW("vm_audio_play_file_ex", SO, I, mre_h_audio_play_file_ex, "vmmm.h: (name, start, path, cb)"),
+    MRE_ROW("vm_audio_stop", SO, I, mre_h_audio_stop, "vmmm.h: (cb); 0, cb(1) in the next tick"),
+    MRE_ROW("vm_audio_stop_all", SO, I, mre_h_audio_stop_all, "vmmm.h: 0"),
+    MRE_ROW("vm_audio_pause", SO, I, mre_h_audio_pause, "vmmm.h: (cb); 0, cb(2) in the next tick"),
+    MRE_ROW("vm_audio_resume", SO, I, mre_h_audio_resume, "vmmm.h: (cb); 0, cb(3) in the next tick"),
+    MRE_ROW("vm_audio_get_time", SO, I, mre_h_audio_get_time, "vmmm.h: play time; ms INFERRED"),
+    MRE_ROW("vm_audio_bytes_duration", SO, I, mre_h_audio_bytes_duration, "vmmm.h: (data, len, format); ms INFERRED, -1 when not playable"),
+    MRE_ROW("vm_audio_duration", SO, I, mre_h_audio_duration, "vmmm.h: (UCS-2 name); ms INFERRED, -1 when not playable"),
+    MRE_ROW("vm_audio_play_beep", SO, I, mre_h_audio_beep, "vmmm.h: a short note"),
+    MRE_ROW("vm_audio_is_app_playing", SO, I, h_zero, "vmmm.h: FALSE, no other app plays"),
+    MRE_ROW("vm_audio_is_calling", SO, I, h_zero, "vmmm.h: FALSE, no calls"),
+    MRE_ROW("vm_audio_terminate_background_play", SO, I, h_zero, "vmmm.h: void, nothing plays in the background"),
     MRE_ROW("vm_audio_suspend_bg_play", SO, I, h_zero, "vmmm.h: no effect"),
     MRE_ROW("vm_audio_resume_bg_play", SO, I, h_zero, "vmmm.h: no effect"),
 };

@@ -49,6 +49,8 @@ void mre_event_register(mre_runtime *rt, const char *name, u32 cb)
         rt->ev.keyboard_cb = cb;
     } else if (mre_streq(name, "vm_reg_pen_callback")) {
         rt->ev.pen_cb = cb;
+    } else if (mre_streq(name, "vm_reg_res_provider")) {
+        rt->snd.provider = cb;
     } else {
         rt->ev.unknown_registrations++;
     }
@@ -57,10 +59,19 @@ void mre_event_register(mre_runtime *rt, const char *name, u32 cb)
 mcr_status mre_event_call(mre_runtime *rt, u32 addr, u32 a0, u32 a1, u32 a2,
                           u32 budget)
 {
+    return mre_event_call_ret(rt, addr, a0, a1, a2, budget, MOS_NULL);
+}
+
+mcr_status mre_event_call_ret(mre_runtime *rt, u32 addr, u32 a0, u32 a1, u32 a2,
+                              u32 budget, u32 *ret)
+{
     mcr_arm saved;
     mcr_arm_status st;
     u32 sp;
 
+    if (ret != MOS_NULL) {
+        *ret = 0;
+    }
     if (rt == MOS_NULL) {
         return MCR_ERR_ARG;
     }
@@ -98,6 +109,9 @@ mcr_status mre_event_call(mre_runtime *rt, u32 addr, u32 a0, u32 a1, u32 a2,
         return MCR_OK;
     }
     if (st == MCR_ARM_OK || st == MCR_ARM_ERR_LIMIT) {
+        if (ret != MOS_NULL && st == MCR_ARM_OK) {
+            *ret = rt->cpu.r[0];
+        }
         rt->cpu = saved;
         return MCR_OK;
     }

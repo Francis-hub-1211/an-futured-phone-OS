@@ -9,6 +9,9 @@
 
 #include "mos_audio.h"
 #include "mos_audio_out.h"
+#include "mos_clip.h"
+#include "mos_mp3.h"
+#include "mp3_fixture.h"
 #include "mos_board.h"
 #include "mos_cap.h"
 #include "mos_classfile.h"
@@ -5201,6 +5204,324 @@ static void test_audio_level(void)
     mos_audio_set_level(MOS_AUDIO_LEVEL_DEFAULT);
 }
 
+/* ---------------------------------------------- MP3 and WAV recordings -- */
+
+/* FNV-1a over the samples: the decoder is all integers, so every compiler and
+ * CPU must give these bits. The values were taken after a comparison with
+ * minimp3 (floating point): at most 1 apart, 0.14 on average (rms). */
+static u32 mp3_hash(const u8 *file, int len, int *frames, int window)
+{
+    static mos_mp3 d;
+    static s16 pcm[2 * MOS_MP3_FRAME_SAMPLES];
+    mos_mp3_frame f;
+    u32 h = 2166136261u;
+    int at = 0;
+    mos_mp3_init(&d);
+    *frames = 0;
+    while (at < len) {
+        const int n = mos_mp3_decode(&d, file + at, len - at < window ? len - at : window, pcm, &f);
+        for (int i = 0; i < n * f.channels; i++) {
+            h = (h ^ ((u32)pcm[i] & 0xffu)) * 16777619u;
+            h = (h ^ ((u32)pcm[i] >> 8 & 0xffu)) * 16777619u;
+        }
+        *frames += n > 0;
+        if (f.used == 0) {
+            break;
+        }
+        at += f.used;
+    }
+    return h;
+}
+
+static void test_mp3(void)
+{
+    static mos_mp3 d;
+    static s16 pcm[2 * MOS_MP3_FRAME_SAMPLES + 2];
+    static u8 bad[sizeof(mp3_music)];
+    mos_mp3_frame f;
+    int frames;
+    CHECK_EQ(mp3_hash(mp3_game, sizeof(mp3_game), &frames, 1 << 20), 0xe298917au);
+    CHECK_EQ(frames, 19);
+    CHECK_EQ(mp3_hash(mp3_music, sizeof(mp3_music), &frames, 1 << 20), 0x760f9629u);
+    CHECK_EQ(frames, 17);
+    CHECK_EQ(mp3_hash(mp3_tagged, sizeof(mp3_tagged), &frames, 1 << 20), 0x0836b092u);
+    CHECK_EQ(frames, 37);
+    /* the same through the window the player uses */
+    CHECK_EQ(mp3_hash(mp3_music, sizeof(mp3_music), &frames, MOS_MP3_WINDOW), 0x760f9629u);
+
+    CHECK_EQ(mos_mp3_find(mp3_music, sizeof(mp3_music), &f), 1152);
+    CHECK_EQ(f.hz, 44100);
+    CHECK_EQ(f.channels, 2);
+    CHECK_EQ(f.kbps, 64);
+    CHECK_EQ(mos_mp3_find(mp3_game, sizeof(mp3_game), &f), 576);
+    CHECK_EQ(f.hz, 8000);
+    CHECK_EQ(f.channels, 1);
+    CHECK_EQ(f.used, 72);
+
+    /* Nothing to find, or too little. */
+    memset(bad, 0x55, sizeof(bad));
+    CHECK_EQ(mos_mp3_find(bad, sizeof(bad), &f), 0);
+    CHECK_EQ(f.hz, 0);
+    mos_mp3_init(&d);
+    CHECK_EQ(mos_mp3_decode(&d, bad, sizeof(bad), pcm, &f), 0);
+    CHECK_EQ(f.used, (int)sizeof(bad));
+    for (int len = 0; len < 72; len++) {
+        mos_mp3_init(&d);
+        CHECK_EQ(mos_mp3_decode(&d, mp3_game, len, pcm, &f), 0);
+        CHECK(f.used <= len);
+    }
+
+    /* Damaged files: never outside the output, always onwards. */
+    u32 seed = 7;
+    for (int round = 0; round < 300; round++) {
+        memcpy(bad, mp3_music, sizeof(bad));
+        for (int k = 0; k < 1 + round % 40; k++) {
+            seed = seed * 1103515245u + 12345u;
+            const u32 at = (seed >> 8) % sizeof(bad);
+            seed = seed * 1103515245u + 12345u;
+            bad[at] = (u8)(seed >> 16);
+        }
+        mos_mp3_init(&d);
+        pcm[2 * MOS_MP3_FRAME_SAMPLES] = 0x5a5a;
+        int at = 0, calls = 0;
+        while (at < (int)sizeof(bad) && calls < 5000) {
+            const int n = mos_mp3_decode(&d, bad + at, (int)sizeof(bad) - at, pcm, &f);
+            CHECK(n >= 0 && n <= MOS_MP3_FRAME_SAMPLES);
+            if (f.used <= 0) {
+                break;
+            }
+            at += f.used;
+            calls++;
+        }
+        CHECK(at <= (int)sizeof(bad));
+        CHECK_EQ(pcm[2 * MOS_MP3_FRAME_SAMPLES], 0x5a5a);
+    }
+}
+
+typedef struct {
+    const u8 *p;
+    u32 size;
+    int fail_after;             /* this many reads work, -1 = all */
+    int reads;
+} mem_file;
+
+static int mem_read(void *ctx, u32 off, u8 *dst, u32 n)
+{
+    mem_file *m = (mem_file *)ctx;
+    if (m->fail_after >= 0 && m->reads >= m->fail_after) {
+        return -1;
+    }
+    m->reads++;
+    if (off >= m->size) {
+        return 0;
+    }
+    n = n > m->size - off ? m->size - off : n;
+    memcpy(dst, m->p + off, n);
+    return (int)n;
+}
+
+static u32 put_wav(u8 *w, int hz, int channels, int bits, int tone, int ms)
+{
+    const u32 n = (u32)hz * (u32)ms / 1000u, frame = (u32)(channels * bits / 8);
+    const u32 data = n * frame;
+    u32 at = 0;
+    const u32 head[11] = {0x46464952u, 36u + data + 10u, 0x45564157u, 0x20746d66u, 16u,
+                          1u | (u32)channels << 16, (u32)hz, (u32)hz * frame,
+                          frame | (u32)bits << 16, 0x5453494cu, 1u};
+    for (int i = 0; i < 11; i++, at += 4) {     /* a LIST chunk of odd length comes first */
+        w[at] = (u8)head[i];
+        w[at + 1] = (u8)(head[i] >> 8);
+        w[at + 2] = (u8)(head[i] >> 16);
+        w[at + 3] = (u8)(head[i] >> 24);
+    }
+    w[at++] = 'x';
+    w[at++] = 0;
+    memcpy(w + at, "data", 4);
+    for (int i = 0; i < 4; i++) {
+        w[at + 4 + (u32)i] = (u8)(data >> (8 * i));
+    }
+    at += 8;
+    for (u32 i = 0; i < n; i++) {
+        /* a triangle, 16000 high; on the right only half of it */
+        const u32 ph = i * (u32)tone % (u32)hz * 4u;
+        const int q = (int)(ph / (u32)hz), r = (int)(ph % (u32)hz);
+        int v = r * 16000 / hz;
+        v = q == 0 ? v : q == 1 ? 16000 - v : q == 2 ? -v : v - 16000;
+        for (int c = 0; c < channels; c++) {
+            const int x = c ? v / 2 : v;
+            if (bits == 8) {
+                w[at++] = (u8)(x / 256 + 128);
+            } else {
+                w[at++] = (u8)x;
+                w[at++] = (u8)(x >> 8);
+            }
+        }
+    }
+    return at;
+}
+
+/* Renders n samples: upward zero crossings and the peak. */
+static int count_rises(int n, int *peak)
+{
+    static s16 last;
+    s16 b[64];
+    int rises = 0;
+    *peak = 0;
+    last = 0;
+    while (n > 0) {
+        const int m = n < 64 ? n : 64;
+        mos_audio_render(b, m);
+        for (int i = 0; i < m; i++) {
+            rises += last < 0 && b[i] >= 0;
+            last = b[i];
+            *peak = abs(b[i]) > *peak ? abs(b[i]) : *peak;
+        }
+        n -= m;
+    }
+    return rises;
+}
+
+static void test_clip(void)
+{
+    static u8 wav[200000];
+    static const int k_rate[5] = {8000, 11025, 16000, 22050, 44100};
+    int peak;
+    u32 ms = 0;
+    mos_audio_init();
+    mos_audio_set_master(256);
+
+    /* WAV at every rate, width and channel count: the right note, as long as
+     * the file says, and its end is told once. */
+    for (int k = 0; k < 20; k++) {
+        const int hz = k_rate[k % 5], bits = k / 5 & 1 ? 8 : 16, ch = 1 + k / 10;
+        mem_file m = {wav, put_wav(wav, hz, ch, bits, 500, 1000), -1, 0};
+        CHECK_EQ(mos_clip_probe(mem_read, &m, m.size, &ms), MOS_CLIP_WAV);
+        CHECK(ms >= 999 && ms <= 1000);
+        const int h = mos_clip_play(mem_read, &m, m.size, 0);
+        CHECK(h > 0);
+        CHECK_EQ(mos_audio_busy(), 1);
+        const int rises = count_rises(MOS_AUDIO_RATE / 2, &peak);
+        CHECK(rises >= 249 && rises <= 251);
+        const int want = 16000 * 3 / 4 * (ch == 2 ? 3 : 4) / 4;
+        CHECK(peak > want * 9 / 10 && peak < want * 11 / 10);
+        CHECK(mos_clip_time_ms() >= 480 && mos_clip_time_ms() <= 700);
+        CHECK_EQ(mos_clip_take_ended(), 0);
+        count_rises(MOS_AUDIO_RATE * 6 / 10, &peak);
+        CHECK_EQ(mos_clip_current(), 0);
+        CHECK_EQ(mos_clip_take_ended(), h);
+        CHECK_EQ(mos_clip_take_ended(), 0);
+        CHECK_EQ(mos_audio_busy(), 0);
+        CHECK_EQ(count_rises(1000, &peak), 0);
+        CHECK_EQ(peak, 0);
+    }
+
+    /* MP3 out of a game: 19 frames of 72 ms. */
+    mem_file g = {mp3_game, sizeof(mp3_game), -1, 0};
+    CHECK_EQ(mos_clip_probe(mem_read, &g, g.size, &ms), MOS_CLIP_MP3);
+    CHECK_EQ(ms, 1368u);
+    int h = mos_clip_play(mem_read, &g, g.size, 0);
+    CHECK(h > 0);
+    count_rises(MOS_AUDIO_RATE / 5, &peak);     /* the encoder's run-in */
+    int rises = count_rises(MOS_AUDIO_RATE / 2, &peak);
+    CHECK(rises >= 499 && rises <= 501);
+    CHECK(peak > 16384 * 3 / 4 * 85 / 100 && peak < 16384);
+    /* Asking about another file meanwhile changes nothing. */
+    mem_file t = {mp3_tagged, sizeof(mp3_tagged), -1, 0};
+    CHECK_EQ(mos_clip_probe(mem_read, &t, t.size, &ms), MOS_CLIP_MP3);
+    CHECK(ms >= 900 && ms <= 1000);             /* from its Info frame */
+    rises = count_rises(MOS_AUDIO_RATE / 5, &peak);
+    CHECK(rises >= 199 && rises <= 201);
+    /* Pause holds the place and falls silent; resume goes on. */
+    const u32 at = mos_clip_time_ms();
+    mos_clip_pause(1);
+    CHECK_EQ(mos_clip_paused(), 1);
+    count_rises(MOS_AUDIO_RATE / 5, &peak);
+    count_rises(1000, &peak);
+    CHECK_EQ(peak, 0);
+    CHECK_EQ(mos_clip_time_ms(), at);
+    CHECK_EQ(mos_audio_busy(), 0);
+    CHECK_EQ(mos_clip_current(), h);
+    mos_clip_pause(0);
+    rises = count_rises(MOS_AUDIO_RATE / 10, &peak);
+    CHECK(rises >= 99 && rises <= 101);
+    count_rises(MOS_AUDIO_RATE, &peak);
+    CHECK_EQ(mos_clip_take_ended(), h);
+
+    /* 44.1 kHz stereo through the averaging path, and a late start. */
+    mem_file u = {mp3_music, sizeof(mp3_music), -1, 0};
+    CHECK_EQ(mos_clip_probe(mem_read, &u, u.size, &ms), MOS_CLIP_MP3);
+    CHECK(ms >= 430 && ms <= 450);
+    h = mos_clip_play(mem_read, &u, u.size, 200);
+    CHECK(h > 0);
+    CHECK(mos_clip_time_ms() == 200);
+    int n = 0;
+    while (mos_clip_current() == h && n < 100) {
+        count_rises(160, &peak);
+        n++;
+    }
+    CHECK(n >= 20 && n <= 28);                  /* 200..280 ms were left */
+
+    /* Stop: a short fade without the file, then silence; no "ended". */
+    h = mos_clip_play(mem_read, &g, g.size, 300);
+    count_rises(1600, &peak);
+    CHECK(peak > 5000);
+    const int reads = g.reads;
+    mos_audio_stop_all();
+    CHECK_EQ(mos_clip_current(), 0);
+    count_rises(4000, &peak);
+    count_rises(1000, &peak);
+    CHECK_EQ(peak, 0);
+    CHECK_EQ(g.reads, reads);
+    CHECK_EQ(mos_clip_take_ended(), 0);
+
+    /* The file goes away while it plays: the clip ends. */
+    u.reads = 0;
+    u.fail_after = 6;
+    h = mos_clip_play(mem_read, &u, u.size, 0);
+    CHECK(h > 0);
+    for (int i = 0; i < 100; i++) {
+        count_rises(160, &peak);
+    }
+    CHECK_EQ(mos_clip_take_ended(), h);
+
+    /* Not playable: text, an empty file, compressed WAV, cut headers. */
+    memset(wav, 'a', 5000);
+    mem_file x = {wav, 5000, -1, 0};
+    CHECK_EQ(mos_clip_probe(mem_read, &x, 5000, &ms), MOS_CLIP_NONE);
+    CHECK_EQ(mos_clip_play(mem_read, &x, 5000, 0), 0);
+    CHECK_EQ(mos_clip_play(mem_read, &x, 0, 0), 0);
+    CHECK_EQ(mos_clip_play(MOS_NULL, MOS_NULL, 100, 0), 0);
+    x.size = put_wav(wav, 8000, 1, 16, 500, 100);
+    wav[20] = 0x11;                             /* IMA ADPCM */
+    CHECK_EQ(mos_clip_play(mem_read, &x, x.size, 0), 0);
+    wav[20] = 1;
+    for (u32 cut = 0; cut < 62; cut++) {
+        x.size = cut;
+        const int c = mos_clip_play(mem_read, &x, cut, 0);
+        CHECK(c == 0 || cut >= 54);
+        count_rises(64, &peak);
+    }
+    x.size = put_wav(wav, 8000, 1, 16, 500, 100);
+    CHECK(mos_clip_play(mem_read, &x, x.size, 0) > 0);
+
+    /* A game's volume: its music, not the notes of the OS. */
+    mos_audio_init();
+    mos_audio_set_master(256);
+    mos_audio_set_app_gain(0);
+    CHECK(mos_clip_play(mem_read, &g, g.size, 300) > 0);
+    count_rises(1600, &peak);
+    CHECK_EQ(peak, 0);
+    mos_audio_tone(1000, 100, 200, MOS_WAVE_SQUARE);
+    count_rises(800, &peak);
+    CHECK(peak > 1000);
+    mos_audio_init();                           /* and it does not outlive the game */
+    CHECK(mos_clip_play(mem_read, &g, g.size, 300) > 0);
+    mos_audio_set_master(256);
+    count_rises(1600, &peak);
+    CHECK(peak > 5000);
+    mos_audio_init();
+}
+
 static void test_audio_out(void)
 {
     static mos_audio_out o;
@@ -5561,6 +5882,8 @@ int main(void)
     test_home_stopwatch_scene_cache();
     test_audio();
     test_audio_level();
+    test_mp3();
+    test_clip();
     test_audio_out();
     test_speaker();
 

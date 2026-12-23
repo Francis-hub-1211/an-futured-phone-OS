@@ -548,3 +548,19 @@ s32 mre_fs_find_next(mre_runtime *rt, u32 info_ptr, int ext)
     }
     return find_from(rt, rt->fs.find_next, info_ptr, ext) >= 0 ? 0 : -1;
 }
+
+int mre_fs_path(mre_runtime *rt, u32 wpath, char *out)
+{
+    return read_path(rt, wpath, out);
+}
+
+int mre_fs_lookup(mre_runtime *rt, const char *name, u32 *addr, u32 *size)
+{
+    const s32 i = find_file(rt, name);
+    if (i < 0 || rt->fs.files[i].is_dir) {
+        return 0;
+    }
+    *addr = rt->fs.files[i].data;
+    *size = rt->fs.files[i].size;
+    return 1;
+}

@@ -27,6 +27,8 @@
 #include "mre_jpeg.h"
 #include "jpeg_fixture.h"
 #include "mos_audio.h"
+#include "mos_clip.h"
+#include "../mp3_fixture.h"
 #include "mos_fb.h"
 #include "mos_platform.h"
 #include "armprog/prog.h"
@@ -1967,18 +1969,18 @@ static void test_mre_audio(void)
 
     const u32 h = call_row(&rt, "vm_midi_play_by_bytes", buf, sizeof(smf), 1, 0);
     CHECK(h >= 1);
-    CHECK(mos_audio_midi_playing((int)h));
+    CHECK(mos_audio_midi_playing(rt.snd.midi_os));
     CHECK(pcm_peak(4000) > 1000);                 /* 250 ms in: the note sounds */
     call_row(&rt, "vm_midi_get_time", h, out, 0, 0);
     CHECK_EQ(guest32(&rt, out), 250u);
     call_row(&rt, "vm_midi_stop", h, 0, 0, 0);
     pcm_peak(400);
     CHECK_EQ(pcm_peak(800), 0);
-    CHECK(!mos_audio_midi_playing((int)h));
+    CHECK_EQ(rt.snd.midi_os, 0);
 
     /* a bad pointer or a rejected file still returns a handle, silently */
-    CHECK_EQ(call_row(&rt, "vm_midi_play_by_bytes", 0, sizeof(smf), 1, 0), 1u);
-    CHECK_EQ(call_row(&rt, "vm_midi_play_by_bytes", buf, 4, 1, 0), 1u);
+    CHECK_EQ(call_row(&rt, "vm_midi_play_by_bytes", 0, sizeof(smf), 1, 0), h + 1u);
+    CHECK_EQ(call_row(&rt, "vm_midi_play_by_bytes", buf, 4, 1, 0), h + 2u);
     CHECK_EQ(pcm_peak(800), 0);
 
     /* closing the app silences it */
@@ -1987,7 +1989,221 @@ static void test_mre_audio(void)
     mre_runtime_close(&rt);
     pcm_peak(400);
     CHECK_EQ(pcm_peak(800), 0);
-    CHECK(!mos_audio_midi_playing((int)h2));
+    CHECK(h2 > h);
+    CHECK(!mos_audio_midi_playing(rt.snd.midi_os));
+}
+
+/* A guest function in ARM code that notes its arguments: word 0 = r0, word 1 =
+ * r1, word 2 = how often it was called. Returns its address. */
+static u32 put_callback(mre_runtime *rt, u32 *notes)
+{
+    static const u32 k_code[] = {
+        0xe59f2014u,    /* ldr r2, [pc, #20] */
+        0xe5820000u,    /* str r0, [r2] */
+        0xe5821004u,    /* str r1, [r2, #4] */
+        0xe5923008u,    /* ldr r3, [r2, #8] */
+        0xe2833001u,    /* add r3, r3, #1 */
+        0xe5823008u,    /* str r3, [r2, #8] */
+        0xe12fff1eu,    /* bx lr */
+    };
+    const u32 at = mre_mem_alloc(rt, sizeof(k_code) + 4u + 12u);
+    *notes = at + (u32)sizeof(k_code) + 4u;
+    for (u32 i = 0; i < 7u; i++) {
+        mcr_arm_write_u32(&rt->cpu, at + i * 4u, k_code[i]);
+    }
+    mcr_arm_write_u32(&rt->cpu, at + 28u, *notes);
+    for (u32 i = 0; i < 3u; i++) {
+        mcr_arm_write_u32(&rt->cpu, *notes + i * 4u, 0);
+    }
+    return at;
+}
+
+/* A resource provider: whatever the number, len and ptr of one file. */
+static u32 put_provider(mre_runtime *rt, u32 ptr, u32 len)
+{
+    const u32 k_code[] = {
+        0xe59f2008u,    /* ldr r2, [pc, #8]   length */
+        0xe5812000u,    /* str r2, [r1] */
+        0xe59f0004u,    /* ldr r0, [pc, #4]   address */
+        0xe12fff1eu,    /* bx lr */
+        len, ptr};
+    const u32 at = mre_mem_alloc(rt, sizeof(k_code));
+    for (u32 i = 0; i < 6u; i++) {
+        mcr_arm_write_u32(&rt->cpu, at + i * 4u, k_code[i]);
+    }
+    return at;
+}
+
+/* Six arguments: the last two on the guest stack, as AAPCS has it. */
+static u32 call_row6(mre_runtime *rt, const char *name, const u32 a[6])
+{
+    const u32 sp = MRE_STACK_BASE + MRE_STACK_SZ - 64;
+    rt->cpu.r[13] = sp;
+    mcr_arm_write_u32(&rt->cpu, sp, a[4]);
+    mcr_arm_write_u32(&rt->cpu, sp + 4, a[5]);
+    for (u16 i = 0; i < mre_rows_sys_count; i++) {
+        if (strcmp(mre_rows_sys[i].desc.name, name) == 0) {
+            return mre_rows_sys[i].fn(rt, a);
+        }
+    }
+    CHECK(0);
+    return 0;
+}
+
+static void test_mre_sound(void)
+{
+    static mre_runtime rt;
+    static const u8 smf[] = {
+        'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 96,
+        'M', 'T', 'r', 'k', 0, 0, 0, 13,
+        0x00, 0x90, 69, 100, 0x60, 0x80, 69, 0, 0x60, 0xFF, 0x2F, 0x00, 0x00,
+    };
+    u32 notes = 0, now = 0;
+    mos_audio_init();
+    mos_audio_set_level(MOS_AUDIO_LEVEL_MAX);
+    CHECK_EQ(mre_runtime_init(&rt), MCR_OK);
+    CHECK_EQ(mre_runtime_open(&rt, zf_pack, sizeof(zf_pack), g_backing, sizeof(g_backing)), MCR_OK);
+    const u32 mp3 = mre_mem_alloc(&rt, sizeof(mp3_game));
+    const u32 mid = mre_mem_alloc(&rt, sizeof(smf));
+    CHECK(mp3 != 0 && mid != 0);
+    mcr_arm_write_bytes(&rt.cpu, mp3, mp3_game, sizeof(mp3_game));
+    mcr_arm_write_bytes(&rt.cpu, mid, smf, sizeof(smf));
+    const u32 cb = put_callback(&rt, &notes);
+
+    /* vm_audio_play_bytes, as the Mtone games call it: format 5, callback
+     * sixth. It sounds, and the end is told once, from a tick. */
+    const u32 play[6] = {mp3, sizeof(mp3_game), 5, 0, 5, cb};
+    CHECK_EQ(call_row6(&rt, "vm_audio_play_bytes", play), 0u);
+    CHECK(pcm_peak(8000) > 5000);
+    CHECK_EQ(mre_runtime_tick(&rt, now += 10, 100000), MCR_OK);
+    CHECK_EQ(guest32(&rt, notes + 8), 0u);
+    const u32 t = call_row(&rt, "vm_audio_get_time", 0, 0, 0, 0);
+    CHECK(t >= 450 && t <= 600);
+    pcm_peak(16000);
+    CHECK_EQ(guest32(&rt, notes + 8), 0u);          /* not from inside the mixer */
+    CHECK_EQ(mre_runtime_tick(&rt, now += 10, 100000), MCR_OK);
+    CHECK_EQ(guest32(&rt, notes + 8), 1u);
+    CHECK_EQ(guest32(&rt, notes), 5u);              /* VM_AUDIO_RESULT_END_OF_FILE */
+    CHECK_EQ(mre_runtime_tick(&rt, now += 10, 100000), MCR_OK);
+    CHECK_EQ(guest32(&rt, notes + 8), 1u);
+    CHECK_EQ(call_row(&rt, "vm_audio_bytes_duration", mp3, sizeof(mp3_game), 5, 0), 1368u);
+    CHECK_EQ(call_row(&rt, "vm_audio_bytes_duration", mid, sizeof(smf), 5, 0), 0xffffffffu);
+
+    /* pause, resume and stop answer through their own callback */
+    CHECK_EQ(call_row6(&rt, "vm_audio_play_bytes", play), 0u);
+    CHECK_EQ(call_row(&rt, "vm_audio_pause", cb, 0, 0, 0), 0u);
+    CHECK_EQ(mre_runtime_tick(&rt, now += 10, 100000), MCR_OK);
+    CHECK_EQ(guest32(&rt, notes), 2u);
+    pcm_peak(1600);
+    CHECK_EQ(pcm_peak(1600), 0);
+    CHECK_EQ(call_row(&rt, "vm_audio_resume", cb, 0, 0, 0), 0u);
+    CHECK_EQ(mre_runtime_tick(&rt, now += 10, 100000), MCR_OK);
+    CHECK_EQ(guest32(&rt, notes), 3u);
+    CHECK(pcm_peak(8000) > 5000);
+    CHECK_EQ(call_row(&rt, "vm_audio_stop", cb, 0, 0, 0), 0u);
+    CHECK_EQ(mre_runtime_tick(&rt, now += 10, 100000), MCR_OK);
+    CHECK_EQ(guest32(&rt, notes), 1u);
+    CHECK_EQ(guest32(&rt, notes + 8), 4u);
+    pcm_peak(16000 + 8000);
+    CHECK_EQ(mre_runtime_tick(&rt, now += 10, 100000), MCR_OK);
+    CHECK_EQ(guest32(&rt, notes + 8), 4u);          /* a stopped file has no end */
+
+    /* bad arguments fail; a format without a decoder is silent */
+    const u32 far[6] = {0xf0000000u, 100, 5, 0, 5, cb};
+    CHECK_EQ(call_row6(&rt, "vm_audio_play_bytes", far), 0xffffffffu);
+    const u32 none[6] = {0, 100, 5, 0, 5, cb};
+    CHECK_EQ(call_row6(&rt, "vm_audio_play_bytes", none), 0xffffffffu);
+    const u32 amr[6] = {cb, 32, 3, 0, 5, cb};
+    CHECK_EQ(call_row6(&rt, "vm_audio_play_bytes", amr), 0u);
+    CHECK_EQ(pcm_peak(1600), 0);
+    CHECK_EQ(mre_runtime_tick(&rt, now += 10, 100000), MCR_OK);
+    CHECK_EQ(guest32(&rt, notes + 8), 4u);
+    /* a MIDI file through the audio call ends with the audio code */
+    const u32 as_clip[6] = {mid, sizeof(smf), 17, 0, 5, cb};
+    CHECK_EQ(call_row6(&rt, "vm_audio_play_bytes", as_clip), 0u);
+    CHECK(pcm_peak(4000) > 1000);
+    pcm_peak(16000);
+    CHECK_EQ(mre_runtime_tick(&rt, now += 10, 100000), MCR_OK);
+    CHECK_EQ(guest32(&rt, notes + 8), 5u);
+    CHECK_EQ(guest32(&rt, notes), 5u);
+
+    /* vm_midi_play: the app's resource function is asked in the next tick;
+     * the callback gets (handle, stopped). */
+    CHECK(call_row(&rt, "vm_midi_play", 7, 0, cb, 0) >= 1u);
+    CHECK_EQ(mre_runtime_tick(&rt, now += 10, 100000), MCR_OK);
+    CHECK_EQ(pcm_peak(1600), 0);                    /* no provider: silence */
+    mre_event_register(&rt, "vm_reg_res_provider", put_provider(&rt, mid, sizeof(smf)));
+    const u32 h = call_row(&rt, "vm_midi_play", 7, 0, cb, 0);
+    CHECK_EQ(pcm_peak(160), 0);
+    CHECK_EQ(mre_runtime_tick(&rt, now += 10, 100000), MCR_OK);
+    CHECK(pcm_peak(4000) > 1000);
+    pcm_peak(16000);
+    CHECK_EQ(mre_runtime_tick(&rt, now += 10, 100000), MCR_OK);
+    CHECK_EQ(guest32(&rt, notes + 8), 6u);
+    CHECK_EQ(guest32(&rt, notes), h);
+    CHECK_EQ(guest32(&rt, notes + 4), 2u);          /* VM_STATE_MIDI_STOP */
+    /* stopped before the tick came: the file is not played after all */
+    const u32 h2 = call_row(&rt, "vm_midi_play", 7, 0, cb, 0);
+    call_row(&rt, "vm_midi_stop", h2, 0, 0, 0);
+    CHECK_EQ(mre_runtime_tick(&rt, now += 10, 100000), MCR_OK);
+    CHECK_EQ(pcm_peak(1600), 0);
+    /* repeat is the fourth argument of the _ex form */
+    const u32 ex[6] = {mid, sizeof(smf), 0, 2, 5, 0};
+    CHECK(call_row6(&rt, "vm_midi_play_by_bytes_ex", ex) > h2);
+    pcm_peak(16000 + 1600);                         /* one pass is a second */
+    CHECK(pcm_peak(1600) > 1000);                   /* the second pass */
+    CHECK_EQ(call_row(&rt, "vm_midi_pause", h, 0, 0, 0), 0xffffffffu);  /* an old handle */
+    call_row(&rt, "vm_midi_stop_all", 0, 0, 0, 0);
+
+    /* the game's volume */
+    CHECK_EQ(call_row(&rt, "vm_get_volume", 0, 0, 0, 0), 3u);
+    int peak[7];
+    for (u32 v = 0; v <= 6u; v++) {
+        call_row(&rt, "vm_set_volume", v, 0, 0, 0);
+        CHECK_EQ(call_row(&rt, "vm_get_volume", 0, 0, 0, 0), v);
+        CHECK_EQ(call_row6(&rt, "vm_audio_play_bytes", play), 0u);
+        pcm_peak(4000);
+        peak[v] = pcm_peak(1600);
+    }
+    CHECK_EQ(peak[0], 0);
+    CHECK(peak[1] > 0 && peak[1] < peak[2] && peak[2] < peak[3]);
+    CHECK_EQ(peak[3], peak[6]);
+    call_row(&rt, "vm_set_volume", 77, 0, 0, 0);
+    CHECK_EQ(call_row(&rt, "vm_get_volume", 0, 0, 0, 0), 6u);
+    call_row(&rt, "vm_set_volume", 0, 0, 0, 0);
+
+    /* a file the game wrote; deleting it ends the sound */
+    const u32 wname = mre_mem_alloc(&rt, 32), nout = mre_mem_alloc(&rt, 4);
+    static const char k_name[] = "e:\\bg.mp3";
+    for (u32 i = 0; i < sizeof(k_name); i++) {
+        const u8 ch[2] = {(u8)k_name[i], 0};
+        mcr_arm_write_bytes(&rt.cpu, wname + 2u * i, ch, 2);
+    }
+    call_row(&rt, "vm_set_volume", 5, 0, 0, 0);
+    CHECK_EQ(call_row(&rt, "vm_audio_play_file", wname, cb, 0, 0), 0xffffffffu);
+    const s32 fh = mre_fs_open(&rt, wname, 4, 1);
+    CHECK(fh > 0);
+    CHECK_EQ(mre_fs_write(&rt, fh, mp3, sizeof(mp3_game), nout), (s32)sizeof(mp3_game));
+    mre_fs_close(&rt, fh);
+    CHECK_EQ(call_row(&rt, "vm_audio_duration", wname, 0, 0, 0), 1368u);
+    CHECK_EQ(call_row(&rt, "vm_audio_play_file", wname, cb, 0, 0), 0u);
+    pcm_peak(4000);
+    CHECK(pcm_peak(1600) > 5000);
+    pcm_peak(20000);
+    CHECK_EQ(mre_runtime_tick(&rt, now += 10, 100000), MCR_OK);
+    CHECK_EQ(guest32(&rt, notes + 8), 7u);
+
+    /* closing silences, and the next game starts at full volume */
+    call_row(&rt, "vm_set_volume", 0, 0, 0, 0);
+    CHECK_EQ(call_row6(&rt, "vm_audio_play_bytes", play), 0u);
+    mre_runtime_close(&rt);
+    CHECK_EQ(mos_clip_current(), 0);
+    pcm_peak(1600);
+    CHECK_EQ(mre_runtime_open(&rt, zf_pack, sizeof(zf_pack), g_backing, sizeof(g_backing)), MCR_OK);
+    CHECK_EQ(call_row(&rt, "vm_get_volume", 0, 0, 0, 0), 3u);
+    CHECK_EQ(rt.snd.provider, 0u);
+    mre_runtime_close(&rt);
+    mos_audio_init();
 }
 
 /* vm_sprintf / vm_vsprintf: guest arguments in AAPCS order (r2, r3, stack;
@@ -2497,6 +2713,7 @@ int main(void)
         { "arm-programs", test_armprog },
         { "mre-services", test_mre_services },
         { "mre-audio", test_mre_audio },
+        { "mre-sound", test_mre_sound },
         { "mre-fmt", test_mre_fmt },
         { "mre-elf", test_mre_elf },
         { "mre-jpeg", test_mre_jpeg },

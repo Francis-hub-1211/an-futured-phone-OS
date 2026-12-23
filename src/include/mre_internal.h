@@ -99,6 +99,10 @@ s32 mre_fs_get_attr(mre_runtime *rt, u32 wpath);
 s32 mre_fs_set_attr(mre_runtime *rt, u32 wpath, u32 attr);
 s32 mre_fs_find_first(mre_runtime *rt, u32 wpattern, u32 info_ptr, int ext);
 s32 mre_fs_find_next(mre_runtime *rt, u32 info_ptr, int ext);
+/* A guest path as the file system keeps it (out: MRE_FS_NAME bytes), and where
+ * the bytes of such a file are now. 0 when there is none. */
+int mre_fs_path(mre_runtime *rt, u32 wpath, char *out);
+int mre_fs_lookup(mre_runtime *rt, const char *name, u32 *addr, u32 *size);
 
 /* mre_res.c: loads one named resource into guest memory. 0 when absent. */
 u32 mre_res_load(mre_runtime *rt, u32 name_addr, u32 size_addr);
@@ -121,6 +125,9 @@ int mre_input_pop(mre_runtime *rt);
 /* mre_event.c: enter one guest callback with its own stack frame. */
 mcr_status mre_event_call(mre_runtime *rt, u32 addr, u32 a0, u32 a1, u32 a2,
                           u32 budget);
+/* The same, and what the callback returned (0 when it did not finish). */
+mcr_status mre_event_call_ret(mre_runtime *rt, u32 addr, u32 a0, u32 a1, u32 a2,
+                              u32 budget, u32 *ret);
 
 /* mre_timer.c: call every timer whose due time has passed. */
 mcr_status mre_timer_tick(mre_runtime *rt, u32 now_ms, u32 budget);
@@ -138,6 +145,32 @@ extern const mre_row mre_rows_gfx[];
 extern const u16 mre_rows_gfx_count;
 extern const mre_row mre_rows_sys[];
 extern const u16 mre_rows_sys_count;
+/* mre_sound.c: vm_audio_*, vm_midi_*, volume. */
+void mre_sound_reset(mre_runtime *rt);
+mcr_status mre_sound_tick(mre_runtime *rt, u32 budget);
+u32 mre_h_midi_play_bytes(mre_runtime *rt, const u32 *a);
+u32 mre_h_midi_play_bytes_ex(mre_runtime *rt, const u32 *a);
+u32 mre_h_midi_play(mre_runtime *rt, const u32 *a);
+u32 mre_h_midi_play_ex(mre_runtime *rt, const u32 *a);
+u32 mre_h_midi_stop(mre_runtime *rt, const u32 *a);
+u32 mre_h_midi_stop_all(mre_runtime *rt, const u32 *a);
+u32 mre_h_midi_pause(mre_runtime *rt, const u32 *a);
+u32 mre_h_midi_resume(mre_runtime *rt, const u32 *a);
+u32 mre_h_midi_get_time(mre_runtime *rt, const u32 *a);
+u32 mre_h_audio_play_bytes(mre_runtime *rt, const u32 *a);
+u32 mre_h_audio_play_bytes_nb(mre_runtime *rt, const u32 *a);
+u32 mre_h_audio_play_file(mre_runtime *rt, const u32 *a);
+u32 mre_h_audio_play_file_ex(mre_runtime *rt, const u32 *a);
+u32 mre_h_audio_stop(mre_runtime *rt, const u32 *a);
+u32 mre_h_audio_stop_all(mre_runtime *rt, const u32 *a);
+u32 mre_h_audio_pause(mre_runtime *rt, const u32 *a);
+u32 mre_h_audio_resume(mre_runtime *rt, const u32 *a);
+u32 mre_h_audio_get_time(mre_runtime *rt, const u32 *a);
+u32 mre_h_audio_bytes_duration(mre_runtime *rt, const u32 *a);
+u32 mre_h_audio_duration(mre_runtime *rt, const u32 *a);
+u32 mre_h_audio_beep(mre_runtime *rt, const u32 *a);
+u32 mre_h_set_volume(mre_runtime *rt, const u32 *a);
+u32 mre_h_get_volume(mre_runtime *rt, const u32 *a);
 /* mre_api_dev.c: phone services the OS lacks, answered per the SDK headers. */
 u32 mre_h_get_filename(mre_runtime *rt, const u32 *a);
 u32 mre_h_layer_count(mre_runtime *rt, const u32 *a);

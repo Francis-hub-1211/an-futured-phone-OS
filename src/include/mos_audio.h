@@ -46,6 +46,9 @@ int mos_audio_master(void);
 void mos_audio_set_level(int level);
 int mos_audio_level(void);
 void mos_audio_set_hw_volume(int hw);
+/* A game's own volume, 0..256: MIDI and recordings, not the OS's notes (an
+ * alarm must be heard in a game that is set to silent). */
+void mos_audio_set_app_gain(int gain);
 
 /* Mix the next `frames` samples into out (overwrites). */
 void mos_audio_render(s16 *out, int frames);
@@ -56,8 +59,8 @@ int mos_audio_tone(int freq_hz, int ms, int vol, int wave);
 void mos_audio_stop_all(void);
 /* Voices currently producing sound (tones and MIDI notes). */
 int mos_audio_active(void);
-/* 1 while there is something to render: a voice, or a MIDI file that plays
- * (also in its rests) and is not paused. */
+/* 1 while there is something to render: a voice, a recording (mos_clip.h), or
+ * a MIDI file that plays (also in its rests) and is not paused. */
 int mos_audio_busy(void);
 
 /* MIDI (SMF format 0 or 1, ticks-per-quarter timing). The bytes are copied,

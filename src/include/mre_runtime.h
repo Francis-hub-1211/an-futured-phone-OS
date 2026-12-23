@@ -235,6 +235,25 @@ typedef struct {
     u32 failures;
 } mre_fs_state;
 
+/* Sound of the app (mre_sound.c): one MIDI file and one recording. */
+typedef struct {
+    u32 provider;               /* vm_reg_res_provider: (resid, *len) -> bytes */
+    u32 len_slot;               /* guest word for its second argument */
+    u32 last_id;
+    u32 midi_id;                /* the app's handle, 0 = none */
+    int midi_os;                /* the OS player's handle, 0 = silent */
+    u32 midi_cb;                /* (handle, event) at the end */
+    u8 midi_as_clip;            /* started by vm_audio_play_*: clip_cb instead */
+    u8 res_wanted;              /* vm_midi_play: ask the provider next tick */
+    u8 volume;                  /* vm_set_volume, 0..6 */
+    u32 res_id, res_repeat;
+    int clip_os;                /* mos_clip handle */
+    u32 clip_cb;                /* (result) at the end */
+    u32 clip_addr, clip_size;   /* playing out of guest memory */
+    char clip_file[MRE_FS_NAME];        /* or out of this file */
+    u32 later_cb, later_result; /* answer to vm_audio_stop / pause / resume */
+} mre_sound_state;
+
 typedef struct {
     u32 sysevt_cb;
     u32 keyboard_cb;
@@ -294,6 +313,7 @@ typedef struct {
     mre_timer_state timer;
     mre_res_state res;
     mre_input_state in;
+    mre_sound_state snd;
 
     u32 img_scratch;       /* guest heap block reused by the PNG decoder */
     u32 img_scratch_bytes;

@@ -6,6 +6,7 @@
  *
  *   build/mrerun game.vxp [--ms 10000] [--keys 3000:ok,4500:down,...]
  *                         [--shots 1000,4000,9000] [--out dir] [--quiet]
+ *                         [--wav out.wav]   what the game plays, 16 kHz mono
  *
  * Keys: up down left right ok sl sr back 0-9 star hash. Each key is held
  * 150 ms (down, then up), like a thumb on a keypad.
@@ -16,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "mos_audio.h"
 #include "mos_platform.h"
 #include "mre_runtime.h"
 #include "mre_internal.h"
@@ -187,6 +189,43 @@ static int import_answered(const char *name)
     return 0;
 }
 
+/* Sound: rendered with the virtual clock whether or not it is kept, so music
+ * ends and its callbacks come as on a device with a speaker. */
+static FILE *g_wav;
+static u32 g_wav_bytes;
+static int g_wav_peak;
+
+static void put32(u8 *p, u32 v)
+{
+    p[0] = (u8)v; p[1] = (u8)(v >> 8); p[2] = (u8)(v >> 16); p[3] = (u8)(v >> 24);
+}
+
+static void wav_header(void)
+{
+    u8 h[44] = "RIFF....WAVEfmt \20\0\0\0\1\0\1\0........\2\0\20\0data";
+    put32(h + 4, 36u + g_wav_bytes);
+    put32(h + 24, MOS_AUDIO_RATE);
+    put32(h + 28, MOS_AUDIO_RATE * 2u);
+    put32(h + 40, g_wav_bytes);
+    fseek(g_wav, 0, SEEK_SET);
+    fwrite(h, 1, sizeof(h), g_wav);
+}
+
+static void render_ms(int ms)
+{
+    s16 pcm[MOS_AUDIO_RATE / 100];
+    const int n = MOS_AUDIO_RATE / 1000 * ms;
+    int i;
+    mos_audio_render(pcm, n);
+    for (i = 0; i < n; i++) {
+        const int a = pcm[i] < 0 ? -pcm[i] : pcm[i];
+        g_wav_peak = a > g_wav_peak ? a : g_wav_peak;
+    }
+    if (g_wav != NULL) {
+        g_wav_bytes += 2u * (u32)fwrite(pcm, 2, (size_t)n, g_wav);
+    }
+}
+
 static void report(const char *phase, mcr_status st)
 {
     printf("%s: %s (%d) reason=\"%s\" pc=0x%08x op=0x%08x addr=0x%08x lr=0x%08x%s\n",
@@ -233,6 +272,13 @@ int main(int argc, char **argv)
             parse_shots(argv[++i]);
         } else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) {
             out = argv[++i];
+        } else if (strcmp(argv[i], "--wav") == 0 && i + 1 < argc) {
+            g_wav = fopen(argv[++i], "wb");
+            if (g_wav == NULL) {
+                fprintf(stderr, "mrerun: cannot write %s\n", argv[i]);
+                return 2;
+            }
+            wav_header();
         } else if (strcmp(argv[i], "--quiet") == 0) {
             quiet = 1;
         } else if (strcmp(argv[i], "--seq") == 0 && i + 1 < argc) {
@@ -271,6 +317,9 @@ int main(int argc, char **argv)
     fclose(f);
     (void)quiet;
 
+    mos_audio_init();
+    mos_audio_set_level(MOS_AUDIO_LEVEL_MAX);
+    mos_audio_set_output(1);
     st = mre_runtime_init(&g_rt);
     mre_runtime_set_log(&g_rt, on_call, MOS_NULL);
     if (st == MCR_OK) {
@@ -337,6 +386,7 @@ int main(int argc, char **argv)
                 fault = 1;
             }
         }
+        render_ms(10);
         while (next_shot < g_shot_count && now >= g_shots[next_shot]) {
             write_ppm(out, g_shots[next_shot++]);
         }
@@ -350,6 +400,11 @@ int main(int argc, char **argv)
            (unsigned)g_rt.gfx.images, (unsigned)g_rt.gfx.images_refused,
            (unsigned)(g_rt.mem.in_use / 1024u), (unsigned)(g_rt.mem.peak / 1024u),
            mre_runtime_reason(&g_rt), mre_runtime_exit_requested(&g_rt) ? " (exit)" : "");
+    printf("sound: peak %d\n", g_wav_peak);
+    if (g_wav != NULL) {
+        wav_header();
+        fclose(g_wav);
+    }
     if (g_rt.cpu.null_reads != 0) {
         printf("null page: %u load(s) below 0x%x read as 0; first [0x%x] at pc 0x%08x\n",
                (unsigned)g_rt.cpu.null_reads, (unsigned)g_rt.cpu.null_page_size,

@@ -65,12 +65,12 @@ MCR_SRC="src/mcr/core/mcr_core.c src/mcr/core/mcr_time.c \
          src/mcr/runtime/mre_runtime.c src/mcr/runtime/mre_loader.c \
          src/mcr/runtime/mre_api.c src/mcr/runtime/mre_mem.c \
          src/mcr/runtime/mre_gfx.c src/mcr/runtime/mre_event.c \
-         src/mcr/runtime/mre_input.c src/mcr/runtime/mre_timer.c \
+         src/mcr/runtime/mre_input.c src/mcr/runtime/mre_timer.c src/mcr/runtime/mre_sound.c \
          src/mcr/runtime/mre_res.c src/mcr/runtime/mre_jpeg.c src/mcr/runtime/mre_img.c src/mcr/runtime/mre_text.c \
          src/mcr/runtime/mre_lifecycle.c src/mcr/runtime/mre_fs.c \
          src/mcr/runtime/mre_api_gfx.c src/mcr/runtime/mre_api_sys.c src/mcr/runtime/mre_fmt.c src/mcr/runtime/mre_api_dev.c \
          src/mcr/diagnostics/mcr_diag.c"
-COMMON="src/core/mos_string.c src/core/mos_pwrkey.c src/core/mos_time.c src/core/mos_usblog.c src/core/mos_fat.c src/core/mos_printf.c src/core/mos_log.c src/audio/mos_audio.c src/audio/mos_audio_out.c \
+COMMON="src/core/mos_string.c src/core/mos_pwrkey.c src/core/mos_time.c src/core/mos_usblog.c src/core/mos_fat.c src/core/mos_printf.c src/core/mos_log.c src/audio/mos_audio.c src/audio/mos_audio_out.c src/audio/mos_mp3.c src/audio/mos_clip.c \
         src/core/mos_settings.c src/core/mos_sd.c src/core/mos_store.c \
         src/core/mos_hw.c src/core/mos_cap.c src/board/board_ta1272.c \
         src/board/ta1272_drivers.c src/drivers/kpd_matrix.c src/drivers/lcd_dcs.c src/drivers/lcd_gc9305.c src/drivers/pmic_sc2720.c src/drivers/spk_sc2720.c \
