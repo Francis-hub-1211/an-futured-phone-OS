@@ -159,6 +159,28 @@ def fat32_root_grows():
     expect(len(res["files"]) == 60, "FAT32 root growth: %d files" % len(res["files"]))
 
 
+def more_files_than_listed():
+    """The driver lists 256 files. With more on the card, writing or renaming
+    to a name it does not list must not make a second file of that name, and
+    the OS's own files (first character '.') are always listed."""
+    img = os.path.join(TMP, "over.img")
+    with open(img, "wb") as f:
+        f.write(mkfatimg.make(32, 40, [("FILE%03d.TXT" % i, b"old %d" % i) for i in range(300)] +
+                              [(".state", b"kept")]))
+    d, kept = blob(900), os.path.join(TMP, "kept")
+    with open(kept, "wb") as f:
+        f.write(b"kept")
+    r, out = run(img, [("count", 256), ("check", ".state", kept), ("write", "FILE290.TXT", d),
+                       ("write", ".state", d), ("write", ".shortcuts", d), ("remount",),
+                       ("check", ".state", d), ("check", ".shortcuts", d),
+                       ("rename!", "FILE000.TXT", "FILE291.TXT")])
+    expect(r.returncode == 0, "many files: %s" % r.stdout)
+    res = fatcheck(out)
+    expect(not res["errors"], "many files: %s" % res["errors"][:3])
+    expect(len(res["files"]) == 302, "many files: %d files" % len(res["files"]))
+    expect(res["files"]["/FILE290.TXT"]["sha1"] == sha(d), "many files: FILE290.TXT not replaced")
+
+
 def card_full():
     img = os.path.join(TMP, "full.img")
     with open(img, "wb") as f:
@@ -325,6 +347,7 @@ def main():
     full_run(16, 16, superfloppy=True)
     many_files_fat16()
     fat32_root_grows()
+    more_files_than_listed()
     card_full()
     read_only()
     shared_after_cut()

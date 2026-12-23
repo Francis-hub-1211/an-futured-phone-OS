@@ -25,6 +25,7 @@
 #include "mos_sd.h"
 #include "mos_settings.h"
 #include "mos_snake.h"
+#include "mos_store.h"
 #include "mos_time.h"
 
 enum {
@@ -180,7 +181,7 @@ typedef struct {
     int edit_field;
     int clock_typed;
     mos_datetime clock_edit;
-    /* Alarm (kept in RAM). alarm_last is the minute (mos_datetime_minutes)
+    /* Alarm (remembered on the card, mos_store.h). alarm_last is the minute (mos_datetime_minutes)
      * it last rang, so it rings once; snooze_at a minute to ring again or -1.
      * While ringing, ring_from is the screen to go back to. */
     int alarm_on;
@@ -197,6 +198,13 @@ typedef struct {
     mos_snake snake;
     int snake_index;    /* -1 when the list was already full */
     int image_games;    /* entries 0..image_games-1 come from games.img */
+    /* What was last read from or offered to the store, so that only changes
+     * are written, and whether the store refused it (no card, read-only): then
+     * it is offered again when a card comes. */
+    mos_state stored;
+    int state_unsaved;
+    u8 cfg_stored[MOS_SET_BLOB_LEN];
+    int cfg_unsaved;
 } mos_shell;
 
 void mos_shell_init(mos_shell *sh);
@@ -255,11 +263,15 @@ int mos_shell_selected_index(const mos_shell *sh);
 /* Apps currently in the menu (MOS_SHELL_APPS, plus File manager with a card). */
 int mos_shell_app_count(void);
 
-/* The card was inserted or removed, or its files changed: re-reads the
- * shortcuts from it and rebuilds Games (image games + shortcuts). A platform
+/* The card was inserted or removed, or its files changed: re-reads the alarm,
+ * the Snake record and the shortcuts from it and rebuilds Games (image games + shortcuts). A platform
  * that also adds its own entries with mos_shell_add_name must add them again
  * after this call. */
 void mos_shell_sd_changed(mos_shell *sh);
+/* The platform's settings store appeared (the phone keeps it on the card):
+ * Settings changed while there was none are written to it, otherwise what it
+ * holds is loaded. */
+void mos_shell_store_changed(mos_shell *sh);
 
 /* Launching a .vxp from the card. The shell owns the screens; the platform
  * owns the file and the runtime:

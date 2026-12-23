@@ -92,8 +92,9 @@ Blob 29 byte (`mos_settings_encode`):
 - Decode từ chối magic sai, checksum sai, giá trị ngoài khoảng, tên rỗng → giữ mặc định.
 - **Chỉ ghi khi thoát app Settings** (`MOS_SET_BACK`), không ghi mỗi lần bấm phím,
   nên không phá flash.
-- ARM hiện `settings_read/write = MOS_NULL` → giá trị sống trong RAM, System hiện
-  `RAM ONLY`. Khi có dump flash TA-1272 thì chỉ cần điền 2 hook này, không sửa UI.
+- ARM: blob nằm trong tệp ẩn `.settings` trên thẻ nhớ khi có thẻ
+  (`src/core/mos_store.c`); không có thẻ thì hai hook là `MOS_NULL`, giá trị sống
+  trong RAM và System hiện `RAM ONLY`. Không ghi flash của máy.
 - Host: `--settings /tmp/x.bin`; mặc định `build/settings.bin`. Emulator:
   `build/settings.bin`.
 

@@ -610,14 +610,13 @@ static int make_sfn(mos_fat *fs, const char *name, u8 *sfn, int *need_lfn)
 
 /* ------------------------------------------------------------- listing -- */
 
-int mos_fat_rescan(mos_fat *fs)
+/* Calls visit for every file of the root, in order, until it returns 1. A
+ * name the OS cannot hold is passed as "". Returns 1 when stopped by visit, 0
+ * at the end, or a negative error. */
+typedef int (*root_visit)(mos_fat *fs, const mos_fat_file *f, void *arg);
+
+static int scan_root(mos_fat *fs, root_visit visit, void *arg)
 {
-    if (fs == MOS_NULL || fs->type == 0) {
-        return MOS_FAT_ERR_FS;
-    }
-    fs->count = 0;
-    fs->skipped = 0;
-    fs->cur_file = -1;
     u16 units[20 * 13 + 1];
     int lfn_n = 0, lfn_next = 0;    /* entries in the long name; next ord wanted */
     u8 lfn_chk = 0;
@@ -628,7 +627,7 @@ int mos_fat_rescan(mos_fat *fs)
             return MOS_FAT_ERR_IO;
         }
         if (rc > 0 || e[0] == 0) {
-            break;
+            return 0;
         }
         if (e[0] == 0xe5) {
             lfn_next = 0;
@@ -667,11 +666,7 @@ int mos_fat_rescan(mos_fat *fs)
         if (e[11] & 0x18) {
             continue;                   /* volume label or folder */
         }
-        if (fs->count >= MOS_FAT_MAX_FILES) {
-            fs->skipped++;
-            continue;
-        }
-        mos_fat_file *f = &fs->files[fs->count];
+        mos_fat_file file, *f = &file;
         int len = 0;
         f->name[0] = 0;
         if (have_lfn) {
@@ -683,18 +678,52 @@ int mos_fat_rescan(mos_fat *fs)
         } else {
             sfn_to_name(e, f->name, MOS_SD_NAME_LEN);
         }
-        if (len < 0 || f->name[0] == 0) {
-            fs->skipped++;              /* name too long for the OS */
-            continue;
+        if (len < 0) {
+            f->name[0] = 0;             /* name too long for the OS */
         }
         f->size = rd32(e + 28);
         f->first = rd16(e + 26) | (fs->type == 32 ? rd16(e + 20) << 16 : 0u);
         f->slot = n;
         f->lfn = (u8)(have_lfn ? lfn_n : 0);
         f->attr = e[11];
-        fs->count++;
+        if (visit(fs, f, arg)) {
+            return 1;
+        }
     }
-    return MOS_FAT_OK;
+}
+
+/* Lists a file. When the list is full the OS's own files (".state",
+ * ".shortcuts") still get in, in place of the last ordinary one. */
+static int visit_list(mos_fat *fs, const mos_fat_file *f, void *arg)
+{
+    (void)arg;
+    if (f->name[0] == 0) {
+        fs->skipped++;
+        return 0;
+    }
+    if (fs->count < MOS_FAT_MAX_FILES) {
+        fs->files[fs->count++] = *f;
+        return 0;
+    }
+    fs->skipped++;
+    for (int i = fs->count - 1; f->name[0] == '.' && i >= 0; i--) {
+        if (fs->files[i].name[0] != '.') {
+            fs->files[i] = *f;
+            break;
+        }
+    }
+    return 0;
+}
+
+int mos_fat_rescan(mos_fat *fs)
+{
+    if (fs == MOS_NULL || fs->type == 0) {
+        return MOS_FAT_ERR_FS;
+    }
+    fs->count = 0;
+    fs->skipped = 0;
+    fs->cur_file = -1;
+    return scan_root(fs, visit_list, MOS_NULL) < 0 ? MOS_FAT_ERR_IO : MOS_FAT_OK;
 }
 
 int mos_fat_find(mos_fat *fs, const char *name)
@@ -708,6 +737,35 @@ int mos_fat_find(mos_fat *fs, const char *name)
         }
     }
     return -1;
+}
+
+typedef struct {
+    const char *name;
+    mos_fat_file *out;
+} name_query;
+
+static int visit_name(mos_fat *fs, const mos_fat_file *f, void *arg)
+{
+    const name_query *q = (const name_query *)arg;
+    (void)fs;
+    if (f->name[0] == 0 || !lower_eq(f->name, q->name)) {
+        return 0;
+    }
+    *q->out = *f;
+    return 1;
+}
+
+/* The file called name, listed or not (a card can hold more than the list).
+ * 1 found, 0 not there, or a negative error. */
+static int locate(mos_fat *fs, const char *name, mos_fat_file *out)
+{
+    const int idx = mos_fat_find(fs, name);
+    if (idx >= 0) {
+        *out = fs->files[idx];
+        return 1;
+    }
+    name_query q = {name, out};
+    return fs->skipped != 0 ? scan_root(fs, visit_name, &q) : 0;
 }
 
 /* --------------------------------------------------------------- mount -- */
@@ -1172,14 +1230,18 @@ static int delete_entries(mos_fat *fs, const mos_fat_file *f)
 
 /* After a rename cut short (see mos_fat_rename) two names can share the data:
  * then the clusters stay with the other name. */
-static int chain_shared(const mos_fat *fs, int idx, u32 first)
+static int visit_shared(mos_fat *fs, const mos_fat_file *f, void *arg)
 {
-    for (int i = 0; i < fs->count; i++) {
-        if (i != idx && fs->files[i].first == first) {
-            return 1;
-        }
-    }
-    return 0;
+    const mos_fat_file *mine = (const mos_fat_file *)arg;
+    (void)fs;
+    return f->first == mine->first && f->slot != mine->slot;
+}
+
+/* 1 also when the root cannot be read: then nothing is freed. */
+static int chain_shared(mos_fat *fs, const mos_fat_file *mine)
+{
+    mos_fat_file f = *mine;
+    return scan_root(fs, visit_shared, &f) != 0;
 }
 
 static int finish(mos_fat *fs, int rc)
@@ -1226,10 +1288,14 @@ int mos_fat_write(mos_fat *fs, const char *name, const u8 *src, u32 len)
         return finish(fs, rc);
     }
     u8 e[32];
-    const int idx = mos_fat_find(fs, name);
-    if (idx >= 0) {
+    mos_fat_file f;
+    const int there = locate(fs, name, &f);
+    if (there < 0) {
+        free_chain(fs, first);
+        return finish(fs, MOS_FAT_ERR_IO);
+    }
+    if (there) {
         /* replace: the existing short entry now points at the new data */
-        const mos_fat_file f = fs->files[idx];
         if (dirent_read(fs, f.slot, e) != 0) {
             free_chain(fs, first);
             return finish(fs, MOS_FAT_ERR_IO);
@@ -1247,7 +1313,7 @@ int mos_fat_write(mos_fat *fs, const char *name, const u8 *src, u32 len)
              * free ones is not. */
             return finish(fs, MOS_FAT_ERR_IO);
         }
-        if (f.first && !chain_shared(fs, idx, f.first)) {
+        if (f.first && !chain_shared(fs, &f)) {
             free_chain(fs, f.first);
         }
         return finish(fs, MOS_FAT_OK);
@@ -1283,7 +1349,7 @@ int mos_fat_remove(mos_fat *fs, const char *name)
         return finish(fs, MOS_FAT_ERR_IO);
     }
     int rc = delete_entries(fs, &f);
-    if (rc == MOS_FAT_OK && f.first && !chain_shared(fs, idx, f.first)) {
+    if (rc == MOS_FAT_OK && f.first && !chain_shared(fs, &f)) {
         free_chain(fs, f.first);
     }
     return finish(fs, rc);
@@ -1296,12 +1362,16 @@ int mos_fat_rename(mos_fat *fs, const char *from, const char *to)
     }
     const int idx = mos_fat_find(fs, from);
     const u32 tlen = to != MOS_NULL ? mos_strlen(to) : 0u;
-    const int clash = mos_fat_find(fs, to);     /* itself: only the case changes */
-    if (idx < 0 || tlen == 0 || tlen >= MOS_SD_NAME_LEN || (clash >= 0 && clash != idx) ||
-        to[tlen - 1] == ' ' || to[tlen - 1] == '.') {
+    if (idx < 0 || tlen == 0 || tlen >= MOS_SD_NAME_LEN || to[tlen - 1] == ' ' ||
+        to[tlen - 1] == '.') {
         return MOS_FAT_ERR_NAME;
     }
     const mos_fat_file f = fs->files[idx];
+    mos_fat_file clash;
+    const int there = locate(fs, to, &clash);
+    if (there != 0 && (there < 0 || clash.slot != f.slot)) {    /* itself: a case change */
+        return there < 0 ? MOS_FAT_ERR_IO : MOS_FAT_ERR_NAME;
+    }
     u8 e[32];
     if (dirent_read(fs, f.slot, e) != 0) {
         return finish(fs, MOS_FAT_ERR_IO);

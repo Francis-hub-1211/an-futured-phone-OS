@@ -17,6 +17,7 @@
 #include "mos_game.h"
 #include "mos_image.h"
 #include "mos_shell.h"
+#include "mos_store.h"
 #include "mos_board.h"
 #include "mos_hw.h"
 #include "mos_platform.h"
@@ -232,16 +233,16 @@ static void clock_poll(void)
     }
 }
 
-static const mos_platform g_platform = {
+/* Not const: the settings hooks come and go with the card (card_mount). */
+static mos_platform g_platform = {
     .uart_write = arm_uart_write,
     .panel_present = arm_panel_present,
     .key_poll = arm_key_poll,
     .millis = arm_millis,
     .halt = arm_halt,
-    /* No flash/key-value store driver yet, so Settings values live in RAM for
-     * the session and Settings > System reports "RAM ONLY". Both hooks become
-     * real once the UMS9117 flash layout is known from a dump - do not fake a
-     * write to an unverified address. */
+    /* Settings live on the memory card (mos_store.h) while one is mounted.
+     * Without a card they stay in RAM and Settings > System says so. The
+     * phone's flash is never written. */
     .settings_read = MOS_NULL,
     .settings_write = MOS_NULL,
     /* Torch through the SC2720 current sink (mos_pmic.h: INFERRED for this
@@ -529,6 +530,7 @@ static int diag_key_fn(int key)
     }
     if (key == MOS_KEY_2) {
         card_mount();
+        mos_shell_store_changed(&g_ui);
         mos_shell_sd_changed(&g_ui);
         return 1;
     }
@@ -542,6 +544,8 @@ static void card_mount(void)
     /* Until the mount succeeds there is no card: after a failed re-read the
      * file list of the card that was there before must not stay in use. */
     mos_sd_set_ops(MOS_NULL, MOS_NULL);
+    g_platform.settings_read = MOS_NULL;
+    g_platform.settings_write = MOS_NULL;
     int rc = t117_sd_init();
     if (rc == 0) {
         rc = mos_fat_mount(&g_fat, t117_sd_dev());
@@ -549,6 +553,8 @@ static void card_mount(void)
             mos_fat_set_clock(&g_fat, g_rtc_now.year, g_rtc_now.month, g_rtc_now.day,
                               g_rtc_now.hour, g_rtc_now.minute, g_rtc_now.second);
             mos_sd_set_ops(mos_fat_sd_ops(&g_fat), &g_fat);
+            g_platform.settings_read = mos_card_settings_read;
+            g_platform.settings_write = mos_card_settings_write;
             mos_log("card: FAT%d, %d file(s), %u KB clusters\n", g_fat.type, g_fat.count,
                     (unsigned)(mos_fat_cluster_bytes(&g_fat) / 1024u));
         } else {
@@ -789,7 +795,8 @@ int kmain(void)
         mos_shell_set_games(&g_ui, &img);
     }
     card_mount();
-    mos_shell_sd_changed(&g_ui);        /* File manager and card shortcuts */
+    mos_shell_store_changed(&g_ui);     /* Settings kept on the card */
+    mos_shell_sd_changed(&g_ui);        /* File manager, card shortcuts, alarm */
 
     for (;;) {
         if (g_mre_active) {

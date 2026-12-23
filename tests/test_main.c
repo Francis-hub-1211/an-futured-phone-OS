@@ -30,6 +30,7 @@
 #include "mos_ta1272.h"
 #include "mos_platform.h"
 #include "mos_printf.h"
+#include "mos_store.h"
 #include "mos_string.h"
 #include "mos_theme.h"
 #include "mos_vm.h"
@@ -3248,6 +3249,143 @@ static void tc_add(test_card *c, const char *name, const char *text)
     tc_write(c, name, (const u8 *)text, (u32)strlen(text));
 }
 
+/* Alarm, Snake record and Settings kept on the card (src/core/mos_store.c). */
+static void test_store(void)
+{
+    static test_card card;
+    static mos_shell sh;
+    u8 b[MOS_STATE_LEN];
+    mos_state st = {1, 23, 59, 300}, got = {0, 0, 0, 0};
+    mos_state_encode(&st, b);
+    CHECK_EQ(mos_state_decode(&got, b, MOS_STATE_LEN), 1);
+    CHECK_EQ(got.alarm_on, 1);
+    CHECK_EQ(got.alarm_hour, 23);
+    CHECK_EQ(got.alarm_minute, 59);
+    CHECK_EQ(got.snake_best, 300);
+    /* any single changed byte is noticed, and leaves the struct alone */
+    for (int i = 0; i < MOS_STATE_LEN; i++) {
+        b[i] ^= 0x10;
+        got.snake_best = 7;
+        CHECK_EQ(mos_state_decode(&got, b, MOS_STATE_LEN), 0);
+        CHECK_EQ(got.snake_best, 7);
+        b[i] ^= 0x10;
+    }
+    CHECK_EQ(mos_state_decode(&got, b, MOS_STATE_LEN - 1), 0);
+    st.alarm_hour = 24;                 /* intact but out of range */
+    mos_state_encode(&st, b);
+    CHECK_EQ(mos_state_decode(&got, b, MOS_STATE_LEN), 0);
+
+    /* No card: the alarm works but is not kept, and the shell knows. */
+    memset(&card, 0, sizeof(card));
+    mos_sd_set_ops(&k_test_card_ops, &card);
+    g_store_len = 0;
+    mos_shell_init(&sh);
+    sh.screen = MOS_SCREEN_CLOCK;
+    mos_shell_handle(&sh, MOS_KEY_SOFT_LEFT);
+    mos_shell_handle(&sh, MOS_KEY_0);
+    mos_shell_handle(&sh, MOS_KEY_6);
+    mos_shell_handle(&sh, MOS_KEY_4);
+    mos_shell_handle(&sh, MOS_KEY_5);
+    mos_shell_handle(&sh, MOS_KEY_OK);
+    CHECK_EQ(sh.alarm_on, 1);
+    CHECK_EQ(sh.state_unsaved, 1);
+    CHECK_EQ(card.writes, 0);
+    /* A card with another alarm comes: the one just set wins and is kept,
+     * the card's better record stays. */
+    card.inserted = 1;
+    const mos_state old = {0, 9, 0, 41};
+    CHECK_EQ(mos_state_save(&old), 1);
+    CHECK_EQ(card.writes, 1);
+    mos_shell_sd_changed(&sh);
+    CHECK_EQ(sh.state_unsaved, 0);
+    CHECK_EQ(sh.snake.best, 41);
+    CHECK_EQ(card.writes, 2);
+    CHECK_EQ(mos_state_load(&got), 1);
+    CHECK_EQ(got.alarm_on, 1);
+    CHECK_EQ(got.alarm_hour, 6);
+    CHECK_EQ(got.alarm_minute, 45);
+    CHECK_EQ(got.snake_best, 41);
+    /* nothing changed: nothing written, however often it is asked */
+    mos_shell_sd_changed(&sh);
+    for (u32 t = 0; t < 50; t++) {
+        mos_shell_tick(&sh, t);
+    }
+    CHECK_EQ(card.writes, 2);
+    /* Restart: all of it comes back, without a write. */
+    mos_shell_init(&sh);
+    CHECK_EQ(sh.alarm_on, 0);
+    mos_shell_sd_changed(&sh);
+    CHECK_EQ(sh.alarm_on, 1);
+    CHECK_EQ(sh.alarm_hour, 6);
+    CHECK_EQ(sh.alarm_minute, 45);
+    CHECK_EQ(sh.snake.best, 41);
+    CHECK_EQ(card.writes, 2);
+    /* A new record is written once, when the round is over. */
+    sh.screen = MOS_SCREEN_SNAKE;
+    sh.snake.state = MOS_SNAKE_RUN;
+    sh.snake.last_step = 1000;
+    sh.snake.best = 50;
+    mos_shell_tick(&sh, 1000);
+    CHECK_EQ(card.writes, 2);
+    sh.snake.state = MOS_SNAKE_OVER;
+    mos_shell_tick(&sh, 1001);
+    mos_shell_tick(&sh, 1002);
+    CHECK_EQ(card.writes, 3);
+    CHECK_EQ(mos_state_load(&got), 1);
+    CHECK_EQ(got.snake_best, 50);
+    /* A read-only card refuses once per change, not on every tick. */
+    mos_sd_set_ops(&k_test_card_ro, &card);
+    sh.snake.best = 60;
+    mos_shell_tick(&sh, 1003);
+    CHECK_EQ(sh.state_unsaved, 1);
+    mos_sd_set_ops(&k_test_card_ops, &card);
+    mos_shell_tick(&sh, 1004);
+    CHECK_EQ(card.writes, 3);
+    /* A damaged file is ignored: the shell keeps what it has. */
+    card.data[tc_find(&card, MOS_SD_STATE)][6] ^= 1;
+    mos_shell_init(&sh);
+    mos_shell_sd_changed(&sh);
+    CHECK_EQ(sh.alarm_on, 0);
+    CHECK_EQ(sh.alarm_hour, 7);
+    /* OS files stay out of the File manager. */
+    CHECK_EQ(card.count, 1);
+
+    /* The Settings blob in a card file, as the phone keeps it. */
+    mos_settings cfg;
+    mos_settings_defaults(&cfg);
+    cfg.theme = 2;
+    u8 blob[MOS_SET_BLOB_LEN], back[MOS_SET_BLOB_LEN];
+    mos_settings_encode(&cfg, blob, (int)sizeof(blob));
+    const int before = card.writes;
+    CHECK_EQ(mos_card_settings_read(back, (int)sizeof(back)), 0);
+    CHECK_EQ(mos_card_settings_write(blob, (int)sizeof(blob)), MOS_SET_BLOB_LEN);
+    CHECK_EQ(mos_card_settings_write(blob, (int)sizeof(blob)), MOS_SET_BLOB_LEN);
+    CHECK_EQ(card.writes, before + 1);
+    CHECK_EQ(mos_card_settings_read(back, (int)sizeof(back)), MOS_SET_BLOB_LEN);
+    CHECK_EQ(memcmp(blob, back, sizeof(blob)), 0);
+    card.inserted = 0;
+    CHECK_EQ(mos_card_settings_read(back, (int)sizeof(back)), 0);
+    CHECK_EQ(mos_card_settings_write(blob, (int)sizeof(blob)), 0);
+
+    /* A store that appears late: what it holds is loaded, and leaving
+     * Settings without a change writes nothing. */
+    mos_shell_init(&sh);
+    CHECK_EQ(sh.cfg.theme, 0);
+    fake_settings_write(blob, (int)sizeof(blob));
+    mos_shell_store_changed(&sh);
+    CHECK_EQ(sh.cfg.theme, 2);
+    const int stores = g_store_writes;
+    sh.screen = MOS_SCREEN_SETTINGS;
+    mos_shell_handle(&sh, MOS_KEY_POWER);
+    CHECK_EQ(g_store_writes, stores);
+    sh.screen = MOS_SCREEN_SETTINGS;
+    sh.cfg.theme = 1;
+    mos_shell_handle(&sh, MOS_KEY_POWER);
+    CHECK_EQ(g_store_writes, stores + 1);
+    g_store_len = 0;
+    mos_sd_set_ops(MOS_NULL, MOS_NULL);
+}
+
 /* File manager, the loading screen and Games shortcuts (src/ui/shell.c). */
 static void test_file_manager(void)
 {
@@ -4970,6 +5108,7 @@ int main(void)
     test_divmod64();
     test_diag_key_hook();
     test_cover_table();
+    test_store();
     test_file_manager();
     test_file_options();
     test_fb_ops_cache();

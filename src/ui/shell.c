@@ -757,6 +757,79 @@ static void edit_settle(mos_shell *sh)
     sh->clock_typed = 0;
 }
 
+/* ------------------------------------------------------------- remembered -- */
+
+/* Alarm and Snake record to the card, when they differ from what was offered
+ * last (force: also when that was refused). */
+static void state_commit(mos_shell *sh, int force)
+{
+    const mos_state now = {sh->alarm_on, sh->alarm_hour, sh->alarm_minute, sh->snake.best};
+    if (!force && now.alarm_on == sh->stored.alarm_on &&
+        now.alarm_hour == sh->stored.alarm_hour && now.alarm_minute == sh->stored.alarm_minute &&
+        now.snake_best == sh->stored.snake_best) {
+        return;
+    }
+    sh->stored = now;
+    sh->state_unsaved = !mos_state_save(&now);
+}
+
+/* A card came or changed. An alarm set while no card could keep it wins over
+ * the card's; the better Snake record always stays. */
+static void state_sync(mos_shell *sh)
+{
+    mos_state card;
+    if (!mos_sd_present()) {
+        return;
+    }
+    if (!mos_state_load(&card)) {
+        if (sh->state_unsaved) {
+            state_commit(sh, 1);
+        }
+        return;
+    }
+    if (card.snake_best > sh->snake.best) {
+        sh->snake.best = card.snake_best;
+    }
+    if (!sh->state_unsaved) {
+        if (card.alarm_on != sh->alarm_on || card.alarm_hour != sh->alarm_hour ||
+            card.alarm_minute != sh->alarm_minute) {
+            sh->alarm_on = card.alarm_on;
+            sh->alarm_hour = card.alarm_hour;
+            sh->alarm_minute = card.alarm_minute;
+            sh->alarm_last = -1;
+            sh->snooze_at = -1;
+        }
+        sh->stored = card;
+    }
+    state_commit(sh, sh->state_unsaved);
+}
+
+/* Settings to the platform's store, when they changed. */
+static void cfg_commit(mos_shell *sh)
+{
+    u8 blob[MOS_SET_BLOB_LEN];
+    mos_settings_encode(&sh->cfg, blob, (int)sizeof(blob));
+    if (!sh->cfg_unsaved && mos_memcmp(blob, sh->cfg_stored, sizeof(blob)) == 0) {
+        return;
+    }
+    mos_memcpy(sh->cfg_stored, blob, sizeof(blob));
+    sh->cfg_unsaved = !mos_settings_save(&sh->cfg);
+}
+
+void mos_shell_store_changed(mos_shell *sh)
+{
+    mos_settings loaded;
+    if (sh == MOS_NULL || !mos_settings_persistent()) {
+        return;
+    }
+    if (sh->cfg_unsaved) {
+        cfg_commit(sh);
+    } else if (sh->screen != MOS_SCREEN_SETTINGS && mos_settings_load(&loaded)) {
+        sh->cfg = loaded;
+        mos_settings_encode(&sh->cfg, sh->cfg_stored, (int)sizeof(sh->cfg_stored));
+    }
+}
+
 static void clock_key(mos_shell *sh, int key)
 {
     if (sh->clock_mode == 0) {
@@ -802,11 +875,14 @@ static void clock_key(mos_shell *sh, int key)
             sh->alarm_last = -1;
             sh->snooze_at = -1;
             sh->clock_mode = 0;
-            toast(sh, "Đã bật báo thức");
+            state_commit(sh, 0);
+            toast(sh, sh->state_unsaved ? "Đã bật, tắt máy sẽ mất (không lưu được vào thẻ)"
+                                        : "Đã bật báo thức");
         } else if (key == MOS_KEY_SOFT_LEFT && sh->alarm_on) {
             sh->alarm_on = 0;
             sh->snooze_at = -1;
             sh->clock_mode = 0;
+            state_commit(sh, 0);
             toast(sh, "Đã tắt báo thức");
         }
         return;
@@ -1343,6 +1419,7 @@ void mos_shell_sd_changed(mos_shell *sh)
     if (sh == MOS_NULL) {
         return;
     }
+    state_sync(sh);
     shortcuts_load(sh);
     rebuild_games(sh);
     const int napps = mos_shell_app_count();
@@ -2124,6 +2201,8 @@ void mos_shell_init(mos_shell *sh)
     sh->snooze_at = -1;
     /* The platform's saved values (or the defaults when it has no store). */
     mos_settings_load(&sh->cfg);
+    mos_settings_encode(&sh->cfg, sh->cfg_stored, (int)sizeof(sh->cfg_stored));
+    sh->stored.alarm_hour = sh->alarm_hour;     /* the defaults: nothing to save yet */
     mos_settings_app_init(&sh->setapp);
 
     mos_calc_init(&sh->calc);
@@ -2283,6 +2362,9 @@ int mos_shell_tick(mos_shell *sh, u32 now_ms)
         changed |= mos_snake_tick(&sh->snake, now_ms);
     } else if (sh->snake.state == MOS_SNAKE_RUN) {
         sh->snake.state = MOS_SNAKE_PAUSE;  /* left by the power key or an alarm */
+    }
+    if (sh->snake.state != MOS_SNAKE_RUN) {
+        state_commit(sh, 0);                /* a new record, once the round stops */
     }
     if (sh->ringing) {
         const u32 t = now_ms - sh->ring_start;
@@ -3089,7 +3171,7 @@ static void shell_go_home(mos_shell *sh)
         return;                     /* a game is running: the platform ends it */
     }
     if (sh->screen == MOS_SCREEN_SETTINGS) {
-        mos_settings_save(&sh->cfg);
+        cfg_commit(sh);
     }
     if (sh->screen == MOS_SCREEN_LOADING || sh->launch_state == 1 || sh->launch_state == 3) {
         sh->launch_state = 0;       /* cancel: the platform drops the read */
@@ -3380,7 +3462,7 @@ static int shell_handle_key(mos_shell *sh, int key)
         if (action == MOS_SET_BACK) {
             /* Values change live; the store is written once on the way out so a
              * held arrow key does not hammer the flash. */
-            mos_settings_save(&sh->cfg);
+            cfg_commit(sh);
             sh->screen = MOS_SCREEN_APPS;
         }
         return MOS_UI_NONE;

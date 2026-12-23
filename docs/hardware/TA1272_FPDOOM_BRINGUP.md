@@ -238,8 +238,9 @@ Cách OS dùng:
   sau 60 giây. Rung theo nhịp 700 ms bật / 500 ms tắt.
 - Lớp ARM tự tắt mô-tơ nếu nó bật liên tục quá 5 giây, phòng khi code phía trên
   quên tắt.
-- Giờ báo thức chỉ giữ trong RAM. Tắt máy là mất, vì chưa lưu vào blob Settings
-  29 byte (không đổi định dạng blob đó tại chỗ).
+- Giờ báo thức và kỷ lục Rắn lưu trong tệp ẩn `.state` trên thẻ nhớ, cài đặt
+  trong `.settings` (blob 29 byte giữ nguyên), xem `src/include/mos_store.h`.
+  Không có thẻ thì chỉ giữ trong RAM và máy báo rõ. Chỉ ghi khi giá trị đổi.
 
 ### Lần nạp thử: nên xem gì
 
@@ -415,6 +416,7 @@ CODE IMPLEMENTED cho phần thanh ghi. Chưa có gì DEVICE VERIFIED.
 | Thư mục gốc FAT32 lặp vòng | Treo | Tối đa 65.536 mục |
 | Boot sector hỏng làm tràn số 32 bit; FAT32 tắt mirroring; FSVer lạ | Đọc/ghi sai chỗ | Kiểm trước khi mount; dùng đúng bản FAT đang hoạt động |
 | Đổi tên chỉ khác hoa/thường | Bị từ chối | Cho phép |
+| Thẻ có hơn 256 tệp: ghi hoặc đổi tên vào tệp ngoài danh sách | Hai tệp trùng tên | Tìm trên thẻ trước khi tạo; tệp ẩn của OS luôn có trong danh sách |
 | Báo thức reo trong game rồi thoát game | Rung tới 60 giây mà không có màn hình để tắt | Mở màn hình báo thức khi game kết thúc |
 
 Chưa chắc chắn, cần máy thật: thứ tự đọc gói setup USB EP0 (mục 11) và bit reset

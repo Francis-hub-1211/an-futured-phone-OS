@@ -82,7 +82,7 @@ typedef struct {
     u32 buf_lba;                 /* ~0 = none */
     /* the listing of the root directory */
     int count;
-    int skipped;                 /* files whose name does not fit */
+    int skipped;                 /* files not listed: name too long, or list full */
     mos_fat_file files[MOS_FAT_MAX_FILES];
     /* last root-directory cluster looked up (FAT32): index and cluster */
     u32 dir_ci, dir_c;
