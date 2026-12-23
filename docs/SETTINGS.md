@@ -44,10 +44,12 @@ là thấy ngay ở frame kế tiếp, không cần khởi động lại.
 | BRIGHTNESS | ❌ N/A | chưa có hook đèn nền trong `mos_platform` |
 | SCREEN TIMEOUT | ❌ N/A | chưa có bộ đếm idle / tắt panel |
 
-### SOUND (0/6) — cần `board.Audio`
-VOLUME, RING VOLUME, NOTIFY VOLUME, RINGTONE, NOTIFY SOUND, SILENT MODE đều hiện
-**N/A** và ghi chú "NO AUDIO DRIVER (board.Audio) YET". Không có loa/amp driver
-trong payload nên không giả vờ đổi âm lượng được.
+### SOUND (1/6)
+**VOLUME** (0 = tắt, 1–9) chạy khi nền tảng có ngõ ra loa: bản web và payload
+TA-1272. Trái/phải đổi mức và nghe thử một nốt; mức được nhớ trong tệp `.state`
+trên thẻ. Năm mục còn lại (RING VOLUME, NOTIFY VOLUME, RINGTONE, NOTIFY SOUND,
+SILENT MODE) hiện N/A với ghi chú "OS chưa có mục này. Hãy dùng Âm lượng.".
+Không có ngõ ra loa thì cả nhóm hiện N/A.
 
 ### STORAGE (0/4) — cần driver flash/filesystem
 INTERNAL, AVAILABLE, USED, MEMORY CARD hiện **N/A**: chưa có driver flash, chưa có
@@ -120,6 +122,6 @@ không bấm phím nào).
 
 1. `panel_backlight(int percent)` trong `mos_platform` → mở BRIGHTNESS.
 2. Idle timer trong main loop → mở SCREEN TIMEOUT.
-3. `board.Audio` (J2ME) + amp driver → mở cả nhóm SOUND.
+3. Nhạc chuông và chế độ im lặng → các mục SOUND còn lại.
 4. Driver flash + FAT → STORAGE có số thật, và `settings_read/write` ghi vào NVRAM.
 5. Màn hình khoá + chỗ lưu PIN (không để plaintext) → mở SECURITY.

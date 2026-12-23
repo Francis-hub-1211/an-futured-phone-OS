@@ -71,11 +71,12 @@ stack cellular nằm trong kernel đã ký.
 
 1. **Phase 5 của MCR**: hàng đợi sự kiện, ABI callback, đồng hồ ảo, rồi trả lời câu hỏi
    "game có rời màn splash không" (xem `docs/mcr/`).
-2. **Âm thanh**: `board.Audio` chưa có → game chạy im lặng. Thêm native/stub khi cần.
+2. **Âm thanh**: loa TA-1272 đã có driver, MP3/WAV/MIDI, nhạc trong game và trình nghe nhạc;
+   cần nghe thử trên máy thật (`docs/hardware/TA1272_AUDIO_RESEARCH.md`). Tai nghe chưa có.
 3. **Driver thật** (UART/LCD/keypad): chỉ làm khi có dump TA-1272. Không suy đoán địa chỉ.
 4. **Dọn tài liệu**: số test trong README/HANDOFF phải khớp lần chạy thật.
 5. **Settings còn thiếu driver** (xem `docs/SETTINGS.md` §6): backlight hook → BRIGHTNESS,
-   idle timer → SCREEN TIMEOUT, `board.Audio` → cả nhóm SOUND, flash+FAT → STORAGE và
+   idle timer → SCREEN TIMEOUT, nhạc chuông → các mục SOUND còn lại, flash+FAT → STORAGE và
    lưu cài đặt bền, lock screen + secure store → SECURITY. UI đã sẵn, chỉ cần hook.
 
 ## 7. Quy tắc khi làm việc trong repo này

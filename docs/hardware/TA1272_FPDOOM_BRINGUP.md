@@ -16,6 +16,8 @@ chỉ thanh ghi và trình tự lệnh là của fpdoom, và đã ghi nguồn �
 | Đèn nền qua PMIC (ADI) | ✅ | ✅ | ✅ | — | ❌ |
 | Bàn phím: bộ điều khiển quét của chip, dưới driver `mos_kpd` | ✅ | ✅ | ✅ | — | ❌ |
 | Bộ đếm hệ thống 1 ms (`0x4023000c`) | ✅ | ✅ | ✅ | — | ❌ |
+| Loa: codec và ampli SC2720 (`spk_sc2720.c`), FIFO VBC (`t117_audio.c`) | ✅ | ✅ | ✅ | ✅ (mô hình thanh ghi; giả lập) | ❌ |
+| Ngắt: vector, GIC-400, timer pike2 (`t117_irq.c`) | ✅ | ✅ | ✅ | — (giả lập) | ❌ |
 | Cấu hình chân từ pinmap của chính máy | ✅ | ✅ | ✅ | — | ❌ |
 | Trạng thái CPU lúc khởi động (MMU/D-cache tắt, I-cache bật, SYS mode) | ✅ | ✅ | ✅ | — | ❌ |
 | Chỉ gửi vùng thay đổi, bỏ qua khung không đổi (`ta1272_drivers.c`) | — | ✅ | ✅ | ✅ | ❌ |
@@ -101,7 +103,7 @@ máy trở lại bình thường.
 
 ## 4. Chưa có
 
-- **Âm thanh:** fpdoom cũng không có cho T117.
+- **Tai nghe, micro:** loa ngoài đã có driver (mục 14), hai phần này thì chưa.
 - **Đọc % pin:** đã có code (`docs/hardware/TA1272_BATTERY.md`), chưa kiểm trên máy.
 - **Thẻ nhớ:** fpdoom có `sdio.c` và `microfat`, nhưng chưa ghép vào OS.
 - **UART:** log chỉ nằm trong RAM.
@@ -363,39 +365,29 @@ Mặc định tắt. Phím 1 trên màn Chẩn đoán bật cho lần chạy nà
 tắt. Khi bật, vòng lặp chính cho CPU ngủ (`WFI`) 10 ms mỗi khi không có gì để vẽ
 và không có phím.
 
-Chỉ dùng các phần có trong kiến trúc ARM, không lấy gì từ firmware:
-- GIC tìm qua thanh ghi CP15 CBAR (distributor ở +0x1000, giao diện CPU ở
-  +0x2000, theo TRM của Cortex-A7 MPCore). Chuỗi `gic_phy.c` trong firmware cho
-  thấy máy có GIC.
-- Ngắt của Generic Timer: PPI 29 (secure) và 30 (non-secure).
-- Ngắt vẫn bị che trong CPU: không cần bảng vector, ngắt đang chờ chỉ để đánh
-  thức `WFI`.
+CPU được đánh thức bằng ngắt thật của timer pike2 (`0x40050000`, 32 768 Hz,
+ngắt GIC 60), cùng timer với phần loa. Bản trước dùng Generic Timer của
+Cortex-A7; timer đó không chạy trên dòng máy này (FP_Symbian đo CNTFRQ = 0 trên
+Nokia 215 4G bản 2024), nên bản trước luôn từ chối bật.
 
-Trước khi bật, máy kiểm: CBAR khác 0, GIC là của ARM (IIDR `0x43b`), Generic
-Timer chạy (đo theo bộ đếm 1 ms), và ngắt timer hiện "pending" ở GIC. Hỏng bước
-nào thì từ chối bật, và dòng "Tiết kiệm pin" trên Chẩn đoán ghi rõ bước đó. Nếu
-máy vẫn đứng sau khi bật, khởi động lại (payload chạy trong RAM, không lưu gì)
-và báo lại.
+Khi bật, máy mở clock của timer, đọc thử thanh ghi (chưa có clock thì báo lỗi,
+không treo), rồi chờ đúng hai ngắt đến. Không đủ thì tắt lại và dòng "Tiết kiệm
+pin" trên Chẩn đoán ghi lý do: `-1` timer không trả lời, `-2` không có ngắt. Mã:
+`src/platform/arm/t117_irq.c`.
 
-## 14. Âm thanh: vẫn chưa có
+### Màn đỏ "OS STOPPED"
 
-Không tìm thấy nguồn công khai nào cho phần âm thanh của UMS9117:
+Từ bản này payload có bảng vector riêng. Lỗi CPU (đọc địa chỉ chết, lệnh lạ)
+hiện màn đỏ với PC, LR, ADDR, STAT và ghi cả thanh ghi ra log USB, thay vì đứng
+im. Hãy chụp màn hình đó.
 
-| Cần | Trạng thái |
-|---|---|
-| Địa chỉ và cách lập trình VBC (DAC số) | UNKNOWN |
-| Kênh DMA cấp mẫu âm cho VBC | UNKNOWN |
-| Thanh ghi codec analog trong SC2720 (qua ADI) | UNKNOWN |
-| Bật ampli loa ngoài (firmware dùng chuỗi lệnh lưu trong NV, `__sprd_codec_ext_pa_ctl`) | UNKNOWN |
+## 14. Âm thanh
 
-- fpdoom trên UMS9117 không có âm thanh.
-- Driver âm thanh public domain duy nhất tìm được (fpmre/fpsms) viết cho
-  SC6531DA, chip khác, ngoại vi ở 0x82xxxxxx/0x8Axxxxxx. Dùng cho máy này là đoán
-  địa chỉ, nên không dùng.
+Đã có driver loa, trình phát MP3/WAV/MIDI và nhạc trong game. Mức bằng chứng:
+CODE IMPLEMENTED, HOST TESTED, chạy trong giả lập; **chưa DEVICE VERIFIED**.
 
-Phần mềm âm thanh (trộn tiếng, MIDI, `src/audio`) đã chạy trên bản web;
-`src/drivers/audio_vbc.c` giữ chỗ cho phần cứng và báo "silent" cho tới khi có
-nguồn đáng tin.
+Thử: Chẩn đoán, phím **3** (hợp âm 0,9 giây), rồi xem dòng "Loa:". Nguồn số
+liệu, bảng triệu chứng và cách thử: `docs/hardware/TA1272_AUDIO_RESEARCH.md`.
 
 ## 15. Rà soát mã 2026-12-23
 
